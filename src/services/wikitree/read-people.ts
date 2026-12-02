@@ -8,22 +8,24 @@ import {
   normalizeProfileKey,
   parseWikiTree,
   profileFields,
+  profilePageName,
   rawProfileSchema,
+  sourceId,
   wikiTreeFailure,
 } from './profile.js';
 import { wikiRequest } from './wiki-request.js';
 
-const id = z
-  .union([z.int(), z.string().regex(/^-?\d+$/)])
-  .transform(Number)
-  .pipe(z.int());
 const peopleEnvelope = z.tuple([
   z.object({
     status: z.string().regex(/^(?:|Maximum number of profiles \(\d+\) reached\.)$/),
-    resultByKey: z.record(z.string(), z.object({ Id: id.nullish(), status: z.string().nullish() })),
+    resultByKey: z.record(
+      z.string(),
+      z.object({ Id: sourceId.nullish(), status: z.string().nullish() }),
+    ),
     people: z.union([z.record(z.string(), rawProfileSchema), z.array(rawProfileSchema)]),
   }),
 ]);
+const redirectStatus = /^Redirected to ([1-9]\d*)\/([^/]+)$/u;
 
 /** Canonicalize a key at the service boundary, including non-tool consumers. */
 export function requireProfileKey(value: string | number): string {
@@ -52,6 +54,7 @@ export async function readPeople(
     ),
   );
 
+  const people = Object.values(page.people);
   const resolutions = new Map<string, number>();
   for (const key of keys) {
     const row = Object.hasOwn(page.resultByKey, key) ? page.resultByKey[key] : undefined;
@@ -65,6 +68,22 @@ export async function readPeople(
         retryable: false,
       });
     }
+    const redirect = row.status?.match(redirectStatus);
+    if (redirect) {
+      const id = Number(redirect[1]);
+      const name = redirect[2] ?? '';
+      const target = people.find((profile) => profile.Id === id);
+      if (
+        !Number.isSafeInteger(id) ||
+        id === row.Id ||
+        !profilePageName.test(name) ||
+        !target ||
+        (target.Name && target.Name !== name)
+      )
+        throw wikiTreeFailure();
+      resolutions.set(key, id);
+      continue;
+    }
     if (
       row.status &&
       !['Invalid profile', 'Private profile', 'Profile not found'].includes(row.status)
@@ -72,7 +91,7 @@ export async function readPeople(
       throw wikiTreeFailure();
     if (!row.status && row.Id && row.Id > 0) resolutions.set(key, row.Id);
   }
-  return { resolutions, people: Object.values(page.people), hasMore: page.status !== '' };
+  return { resolutions, people, hasMore: page.status !== '' };
 }
 
 /** Index rows by canonical person ID. */

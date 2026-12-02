@@ -26,12 +26,12 @@ const ancestor = profileSummarySchema
   .extend({
     generations_from_a: z
       .int()
-      .positive()
-      .describe('Shortest published ancestor distance from profile a.'),
+      .nonnegative()
+      .describe('Shortest published ancestor distance from profile a, or zero for a itself.'),
     generations_from_b: z
       .int()
-      .positive()
-      .describe('Shortest published ancestor distance from profile b.'),
+      .nonnegative()
+      .describe('Shortest published ancestor distance from profile b, or zero for b itself.'),
   })
   .describe('Shared ancestor with generation distance from both profiles.');
 
@@ -45,6 +45,10 @@ export const findCommonAncestorsOutput = z.object({
     .describe('How to find a visible starting profile or inspect gaps.'),
   a: profileSummarySchema.optional().describe('First starting profile.'),
   b: profileSummarySchema.optional().describe('Second starting profile.'),
+  same_profile: z
+    .literal(true)
+    .optional()
+    .describe('True when both keys resolve to the same visible profile.'),
   generations: z
     .int()
     .positive()
@@ -98,8 +102,24 @@ export async function findCommonAncestors(
   const b = resultB.value;
   if (!a || !b) return { source, found: false, guidance: missingRootGuidance };
 
+  const scope = {
+    source,
+    a: a.root,
+    b: b.root,
+    generations: input.generations,
+    searched_a: a.people.length,
+    searched_b: b.people.length,
+    open_ends_a: a.openEnds,
+    open_ends_b: b.openEnds,
+  };
+  if (a.root.id === b.root.id) return { ...scope, same_profile: true, common: [], nearest: [] };
+
   const right = new Map(b.people.map((row) => [row.id, row.degrees]));
+  right.set(b.root.id, 0);
   const common: z.infer<typeof ancestor>[] = [];
+  const rootDistance = right.get(a.root.id);
+  if (rootDistance !== undefined)
+    common.push({ ...a.root, generations_from_a: 0, generations_from_b: rootDistance });
   for (const { degrees, father_id: _father, mother_id: _mother, ...summary } of a.people) {
     const distanceB = right.get(summary.id);
     if (distanceB !== undefined)
@@ -108,16 +128,9 @@ export async function findCommonAncestors(
   common.sort((left, right) => distance(left) - distance(right) || left.id - right.id);
   const minimum = common[0];
   return {
-    source,
-    a: a.root,
-    b: b.root,
-    generations: input.generations,
+    ...scope,
     common,
     nearest: minimum ? common.filter((row) => distance(row) === distance(minimum)) : [],
-    searched_a: a.people.length,
-    searched_b: b.people.length,
-    open_ends_a: a.openEnds,
-    open_ends_b: b.openEnds,
     guidance: common.length
       ? undefined
       : 'No shared visible ancestors at the requested depth. Use genealogy_get_relatives to inspect open branches.',

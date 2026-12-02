@@ -7,6 +7,7 @@ import {
   parseWikiTree,
   profileFields,
   rawProfileSchema,
+  sourceId,
   summarize,
   wikiTreeFailure,
 } from './profile.js';
@@ -35,6 +36,7 @@ const envelope = z.tuple([
       .array(
         z.object({
           person: rawProfileSchema.extend({
+            IsRedirect: sourceId.pipe(z.union([z.literal(0), z.literal(1)])).nullish(),
             Parents: familyCollection.optional(),
             Siblings: familyCollection.optional(),
             Spouses: familyCollection.optional(),
@@ -60,15 +62,14 @@ function marriageDate(value: string | null | undefined) {
   return value && !value.startsWith('0000') ? value : undefined;
 }
 
-/** Retrieve immediate role links, classifying partial profiles under the active privacy policy. */
-export async function readFamily(key: string, withholdLiving: boolean, signal: AbortSignal) {
+async function requestFamily(key: string, signal: AbortSignal) {
   const [result] = parseWikiTree(
     envelope,
     await wikiRequest(
       'getRelatives',
       {
         keys: key,
-        fields: profileFields,
+        fields: `${profileFields},IsRedirect`,
         getParents: '1',
         getSiblings: '1',
         getSpouses: '1',
@@ -77,7 +78,26 @@ export async function readFamily(key: string, withholdLiving: boolean, signal: A
       signal,
     ),
   );
-  const root = result.items[0]?.person;
+  return result.items[0]?.person;
+}
+
+/** Retrieve immediate role links, classifying partial profiles under the active privacy policy. */
+export async function readFamily(key: string, withholdLiving: boolean, signal: AbortSignal) {
+  let root = await requestFamily(key, signal);
+  if (root?.IsRedirect === 1) {
+    const { resolutions, people, hasMore } = await readPeople(
+      [key],
+      { fields: 'Id,Name,Privacy,IsLiving,DeathDate,DeathDateDecade' },
+      signal,
+    );
+    if (hasMore) throw wikiTreeFailure();
+    const canonical = resolutions.get(key);
+    if (canonical === undefined) return;
+    if (canonical === root.Id) throw wikiTreeFailure();
+    if (!visiblePeople(people, withholdLiving).has(canonical)) return;
+    root = await requestFamily(String(canonical), signal);
+    if (root && (root.Id !== canonical || root.IsRedirect === 1)) throw wikiTreeFailure();
+  }
   if (!root || !isVisible(root, withholdLiving)) return;
   const fragments = collections.flatMap(([field, role]) =>
     Object.entries(root[field] ?? {}).map(([rawId, row]) => {

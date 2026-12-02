@@ -5,20 +5,21 @@
  */
 
 import { createApp } from '@cyanheads/mcp-ts-core';
+import { findCommonAncestorsTool } from './mcp-server/tools/definitions/find-common-ancestors.tool.js';
 import { findPersonTool } from './mcp-server/tools/definitions/find-person.tool.js';
-import { findCommonAncestorsTool } from './mcp-server/tools/definitions/genealogy_find_common_ancestors.tool.js';
-import { getProfilesTool } from './mcp-server/tools/definitions/genealogy_get_profiles.tool.js';
-import { getRelativesTool } from './mcp-server/tools/definitions/genealogy_get_relatives.tool.js';
-import { searchProfilesTool } from './mcp-server/tools/definitions/genealogy_search_profiles.tool.js';
+import { getProfilesTool } from './mcp-server/tools/definitions/get-profiles.tool.js';
 import { getRecordTool } from './mcp-server/tools/definitions/get-record.tool.js';
+import { getRelativesTool } from './mcp-server/tools/definitions/get-relatives.tool.js';
 import { getTranscriptionTool } from './mcp-server/tools/definitions/get-transcription.tool.js';
 import { listReferenceTool } from './mcp-server/tools/definitions/list-reference.tool.js';
+import { searchProfilesTool } from './mcp-server/tools/definitions/search-profiles.tool.js';
 import { searchRecordsTool } from './mcp-server/tools/definitions/search-records.tool.js';
 import { searchTranscriptionsTool } from './mcp-server/tools/definitions/search-transcriptions.tool.js';
 
 await createApp({
   name: 'genealogy-mcp-server',
   title: 'genealogy-mcp-server',
+  skills: 'skills',
   tools: [
     findPersonTool,
     searchProfilesTool,

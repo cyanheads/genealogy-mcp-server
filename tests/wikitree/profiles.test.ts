@@ -3,8 +3,8 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getProfilesTool } from '../../src/mcp-server/tools/definitions/genealogy_get_profiles.tool.js';
-import { searchProfilesTool } from '../../src/mcp-server/tools/definitions/genealogy_search_profiles.tool.js';
+import { getProfilesTool } from '../../src/mcp-server/tools/definitions/get-profiles.tool.js';
+import { searchProfilesTool } from '../../src/mcp-server/tools/definitions/search-profiles.tool.js';
 import { expectParity, mockWikiTree, peoplePage, person, resultText } from './fixtures.js';
 
 beforeEach(() => {
@@ -17,6 +17,46 @@ afterEach(() => {
 });
 
 describe('genealogy_search_profiles', () => {
+  it.each([
+    { mother_first_name: 'Fixture' },
+    { last_name_current: 'Fixture' },
+    { first_name: ' ', birth_date: '1809-02' },
+  ])('requires a nonblank first or last name for %o before fetching', async (input) => {
+    const fetchMock = mockWikiTree(() => [
+      { status: 'You must provide something to search with.' },
+    ]);
+    const result = await runToolContract(searchProfilesTool, input);
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
+      },
+    });
+    expect(resultText(result)).toContain('first_name or last_name');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('maps the WikiTree missing search terms status to a nonretryable validation error', async () => {
+    const fetchMock = mockWikiTree(() => [
+      { status: 'You must provide something to search with.' },
+    ]);
+    const result = await runToolContract(searchProfilesTool, { last_name: 'Fixture' });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.InvalidParams,
+          data: {
+            reason: 'search_name_required',
+            retryable: false,
+            recovery: { hint: 'Provide first_name or last_name as a nonblank name.' },
+          },
+        },
+      },
+    });
+    expect(resultText(result)).toContain('Provide first_name or last_name as a nonblank name.');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it('advances by the searched upstream window when a middle entry is omitted', async () => {
     const slots = [person(1), undefined, person(3), person(4), person(5)];
     mockWikiTree((q) => {
@@ -209,12 +249,59 @@ describe('genealogy_search_profiles', () => {
       isError: true,
       structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
     });
-    expect(resultText(invalid)).toContain('predicate');
+    expect(resultText(invalid)).toContain('first_name or last_name');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('genealogy_get_profiles', () => {
+  it('associates merged page names and numeric keys with the visible survivor', async () => {
+    const fetchMock = mockWikiTree(() =>
+      peoplePage(
+        {
+          'Fixture-2': { Id: 2 },
+          'Merged-1': { Id: 1, status: 'Redirected to 2/Fixture-2' },
+          '1': { Id: 1, status: 'Redirected to 2/Fixture-2' },
+          'Missing-1': { status: 'Invalid profile' },
+          'Hidden-1': { Id: 3, status: 'Redirected to 4/Fixture-4' },
+        },
+        [person(2), person(4, { IsLiving: 1 })],
+      ),
+    );
+    const result = await runToolContract(getProfilesTool, {
+      ids: ['Fixture-2', 'Merged-1', 1, 'Missing-1', 'Hidden-1'],
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      profiles: ['Fixture-2', 'Merged-1', 1].map((requested_id) => ({
+        requested_id,
+        id: 2,
+        wikitree_id: 'Fixture-2',
+      })),
+      not_found: ['Missing-1', 'Hidden-1'],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ people: [] }, { people: [person(2, { Name: 'Different-2' })] }])(
+    'rejects a redirect with a missing or inconsistent canonical row (%j)',
+    async ({ people }) => {
+      mockWikiTree(() =>
+        peoplePage({ 'Merged-1': { Id: 1, status: 'Redirected to 2/Fixture-2' } }, people),
+      );
+      const result = await runToolContract(getProfilesTool, { ids: ['Merged-1'] });
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: {
+          error: {
+            code: JsonRpcErrorCode.SerializationError,
+            data: { reason: 'invalid_response' },
+          },
+        },
+      });
+      expect(resultText(result)).not.toContain('Fixture-2');
+    },
+  );
   it('preserves source qualifications on dates and places', async () => {
     const fetchMock = mockWikiTree(() =>
       peoplePage({ 1: { Id: 1 } }, [

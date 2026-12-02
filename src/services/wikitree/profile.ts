@@ -3,7 +3,8 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 
-const pageName = /^[\p{L}\p{N}\p{M}_.’'()-]+-[1-9]\d*$/u;
+/** Bare WikiTree profile page names as sent in provider responses. */
+export const profilePageName = /^[\p{L}\p{N}\p{M}_.’'()-]+-[1-9]\d*$/u;
 const decimalId = /^\d+$/;
 
 /** Extract a WikiTree profile key without following links. */
@@ -12,24 +13,24 @@ export function normalizeProfileKey(input: string | number): string | undefined 
   if (decimalId.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0) {
     return String(Number(value));
   }
-  if (pageName.test(value)) return value;
+  if (profilePageName.test(value)) return value;
+  const url = URL.parse(value);
+  if (
+    !url ||
+    !['https:', 'http:'].includes(url.protocol) ||
+    !['www.wikitree.com', 'wikitree.com'].includes(url.hostname) ||
+    url.port ||
+    url.username ||
+    url.password ||
+    !url.pathname.startsWith('/wiki/')
+  )
+    return undefined;
   try {
-    const url = new URL(value);
-    if (
-      ['https:', 'http:'].includes(url.protocol) &&
-      ['www.wikitree.com', 'wikitree.com'].includes(url.hostname) &&
-      !url.port &&
-      !url.username &&
-      !url.password &&
-      url.pathname.startsWith('/wiki/')
-    ) {
-      const key = decodeURIComponent(url.pathname.slice(6));
-      if (pageName.test(key)) return key;
-    }
+    const key = decodeURIComponent(url.pathname.slice(6));
+    return profilePageName.test(key) ? key : undefined;
   } catch {
     return undefined;
   }
-  return undefined;
 }
 
 /** A numeric WikiTree ID, page name or canonical profile link. */
@@ -45,7 +46,8 @@ export const profileKeySchema = z
   .describe('WikiTree profile identifier.');
 
 const positiveId = z.int().positive();
-const sourceId = z
+/** WikiTree integer ID, sent as a JSON number or a decimal string. */
+export const sourceId = z
   .union([z.int(), z.string().regex(/^-?\d+$/)])
   .transform(Number)
   .pipe(z.int());
@@ -159,7 +161,7 @@ export function isVisible<T extends RawProfile>(
 export function summarize(
   profile: RawProfile & { Id: number },
 ): z.infer<typeof profileSummarySchema> {
-  const key = profile.Name && pageName.test(profile.Name) ? profile.Name : undefined;
+  const key = profile.Name && profilePageName.test(profile.Name) ? profile.Name : undefined;
   return {
     id: profile.Id,
     wikitree_id: key,

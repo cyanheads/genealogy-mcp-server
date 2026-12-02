@@ -1,6 +1,7 @@
 /** src/services/wikitree/search-profiles.ts — Paged, privacy-filtered WikiTree search. */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
 import {
   isVisible,
@@ -14,7 +15,7 @@ import {
 } from './profile.js';
 import { wikiRequest } from './wiki-request.js';
 
-const predicates = {
+const parameters = {
   first_name: 'FirstName',
   last_name: 'LastName',
   real_name: 'RealName',
@@ -28,9 +29,6 @@ const predicates = {
   father_last_name: 'fatherLastName',
   mother_first_name: 'motherFirstName',
   mother_last_name: 'motherLastName',
-} as const;
-const parameters = {
-  ...predicates,
   date_spread_years: 'dateSpread',
   date_include: 'dateInclude',
   century_typo: 'centuryTypo',
@@ -54,12 +52,13 @@ const date = blankAsUnset(
 );
 const sort = z.enum(['first', 'last', 'birth', 'death', 'manager']);
 const pageCap = 100;
+const nameRequirement = 'Provide first_name or last_name. Other filters narrow a name search.';
 
 /** Validated search predicates and upstream page position. */
 export const searchProfilesInput = z
   .object({
-    first_name: text.optional().describe('Given name to match.'),
-    last_name: text.optional().describe('Surname to match.'),
+    first_name: text.optional().describe('Given name to match. Required when last_name is absent.'),
+    last_name: text.optional().describe('Surname to match. Required when first_name is absent.'),
     real_name: text.optional().describe('Preferred given name to match.'),
     last_name_current: text.optional().describe('Current surname to match.'),
     birth_date: date.optional().describe('Birth year, year-month, or date to match.'),
@@ -106,13 +105,12 @@ export const searchProfilesInput = z
       .default(10)
       .describe('Maximum visible profiles on this page, capped at 100.'),
   })
+  .strict()
   .refine(
-    (input) =>
-      Object.keys(predicates).some(
-        (key) => Object.hasOwn(input, key) && input[key as keyof typeof predicates] !== undefined,
-      ),
-    'Provide a name, date, location, gender, or parent predicate.',
-  );
+    (input) => input.first_name !== undefined || input.last_name !== undefined,
+    nameRequirement,
+  )
+  .describe(nameRequirement);
 
 /** A profile page with an upstream continuation and visible-only totals. */
 export const searchProfilesOutput = z.object({
@@ -139,6 +137,9 @@ const searchPage = z.tuple([
     limit: z.int().positive(),
   }),
 ]);
+const missingSearchTerms = z.tuple([
+  z.object({ status: z.literal('You must provide something to search with.') }),
+]);
 
 /** Search WikiTree and advance by consumed upstream rows when privacy removes hits. */
 export async function searchProfiles(
@@ -162,14 +163,14 @@ export async function searchProfiles(
   let omitted = false;
   do {
     const limit = effectiveLimit - profiles.length;
-    const [page] = parseWikiTree(
-      searchPage,
-      await wikiRequest(
-        'searchPerson',
-        { ...params, start: String(start), limit: String(limit) },
-        signal,
-      ),
+    const reply = await wikiRequest(
+      'searchPerson',
+      { ...params, start: String(start), limit: String(limit) },
+      signal,
     );
+    if (missingSearchTerms.safeParse(reply).success)
+      throw invalidParams(nameRequirement, { reason: 'search_name_required' });
+    const [page] = parseWikiTree(searchPage, reply);
     if (
       page.start !== start ||
       page.matches.length > limit ||

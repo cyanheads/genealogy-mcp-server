@@ -1,4 +1,4 @@
-/** src/mcp-server/tools/definitions/genealogy_get_profiles.tool.ts — Read WikiTree Profiles. */
+/** @fileoverview Read WikiTree profiles in request order, with optional biographies or categories. */
 
 import { tool } from '@cyanheads/mcp-ts-core';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
@@ -7,7 +7,7 @@ import {
   getProfilesInput,
   getProfilesOutput,
 } from '../../../services/wikitree/get-profiles.js';
-import { wikiTreeDeadline } from '../../../services/wikitree/tool-output.js';
+import { wikiTreeDeadline } from '../../../services/wikitree/wiki-request.js';
 
 /** Read WikiTree Profiles. */
 export const getProfilesTool = tool('genealogy_get_profiles', {

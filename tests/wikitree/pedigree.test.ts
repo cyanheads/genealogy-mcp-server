@@ -3,8 +3,8 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { findCommonAncestorsTool } from '../../src/mcp-server/tools/definitions/genealogy_find_common_ancestors.tool.js';
-import { getRelativesTool } from '../../src/mcp-server/tools/definitions/genealogy_get_relatives.tool.js';
+import { findCommonAncestorsTool } from '../../src/mcp-server/tools/definitions/find-common-ancestors.tool.js';
+import { getRelativesTool } from '../../src/mcp-server/tools/definitions/get-relatives.tool.js';
 import { expectParity, mockWikiTree, peoplePage, person, resultText } from './fixtures.js';
 
 beforeEach(() => {
@@ -24,6 +24,90 @@ function ancestor(id: number, degrees: number, fields: Record<string, unknown> =
 }
 
 describe('genealogy_get_relatives', () => {
+  it('reads a canonical family in one request without resolving it separately', async () => {
+    const fetchMock = mockWikiTree((query) => {
+      expect(query.get('action')).toBe('getRelatives');
+      return [{ status: 0, items: [{ person: person(11, { IsRedirect: 0 }) }] }];
+    });
+    const result = await runToolContract(getRelativesTool, { id: 11, direction: 'family' });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({ root: { id: 11 }, people: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the canonical family of a merged profile before applying the requested offset', async () => {
+    const fetchMock = mockWikiTree((query) => {
+      const key = query.get('keys');
+      if (query.get('action') === 'getPeople') {
+        expect(key).toBe('Merged-1');
+        return peoplePage({ 'Merged-1': { Id: 1, status: 'Redirected to 2/Fixture-2' } }, [
+          person(2),
+        ]);
+      }
+      const root =
+        key === 'Merged-1'
+          ? person(1, { IsRedirect: 1 })
+          : person(2, { Children: [person(21), person(22), person(23, { IsLiving: 1 })] });
+      return [{ status: 0, items: [{ person: root }] }];
+    });
+    const result = await runToolContract(getRelativesTool, {
+      id: 'Merged-1',
+      direction: 'family',
+      offset: 1,
+      limit: 1,
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      root: { id: 2 },
+      people: [{ id: 22, roles: ['child'] }],
+      has_more: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('withholds a merged family when the surviving root is not visible', async () => {
+    const fetchMock = mockWikiTree((query) => {
+      expect(query.get('keys')).toBe('Merged-1');
+      return query.get('action') === 'getRelatives'
+        ? [{ status: 0, items: [{ person: person(1, { IsRedirect: 1 }) }] }]
+        : peoplePage({ 'Merged-1': { Id: 1, status: 'Redirected to 2/Fixture-2' } }, [
+            person(2, { IsLiving: 1 }),
+          ]);
+    });
+    const result = await runToolContract(getRelativesTool, {
+      id: 'Merged-1',
+      direction: 'family',
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({ found: false });
+    expect(resultText(result)).not.toContain('Fixture-2');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a redirected pedigree root across upstream pages', async () => {
+    const fetchMock = mockWikiTree((query) => {
+      expect(query.get('ancestors')).toBe('2');
+      const resolutions = { 'Merged-1': { Id: 1, status: 'Redirected to 2/Fixture-2' } };
+      const root = person(2, { Father: 21 });
+      return query.get('start') === '0'
+        ? peoplePage(resolutions, [root, ancestor(21, 1, { Father: 22 })], more)
+        : peoplePage(resolutions, [root, ancestor(22, 2)]);
+    });
+    const result = await runToolContract(getRelativesTool, {
+      id: 'Merged-1',
+      direction: 'ancestors',
+      offset: 1,
+      limit: 1,
+      generations: 2,
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      root: { id: 2 },
+      people: [{ id: 22, degrees: 2 }],
+      has_more: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
   it('stops after a verified continuation, preserving the visible prefix across offsets', async () => {
     const fetchMock = mockWikiTree((query) => {
       if (!query.has('descendants')) {
@@ -389,6 +473,45 @@ describe('genealogy_get_relatives', () => {
 });
 
 describe('genealogy_find_common_ancestors', () => {
+  it.each([
+    { a: 11, b: 21, distances: [1, 0] },
+    { a: 21, b: 11, distances: [0, 1] },
+  ])('reports the direct-line root ($a versus $b)', async ({ a, b, distances }) => {
+    mockWikiTree((query) =>
+      query.get('keys') === '11'
+        ? peoplePage({ 11: { Id: 11 } }, [
+            person(11, { Father: 21 }),
+            ancestor(21, 1, { Father: 31 }),
+            ancestor(31, 2),
+          ])
+        : peoplePage({ 21: { Id: 21 } }, [person(21, { Father: 31 }), ancestor(31, 1)]),
+    );
+    const result = await runToolContract(findCommonAncestorsTool, { a, b, generations: 2 });
+    expectParity(result);
+    const direct = { id: 21, generations_from_a: distances[0], generations_from_b: distances[1] };
+    expect(result.structuredContent).toMatchObject({
+      common: [direct, { id: 31 }],
+      nearest: [direct],
+    });
+  });
+
+  it('recognizes one canonical starting profile from different keys', async () => {
+    mockWikiTree((query) => {
+      const key = query.get('keys') ?? '';
+      return peoplePage({ [key]: { Id: 21 } }, [person(21, { Father: 31 }), ancestor(31, 1)]);
+    });
+    const result = await runToolContract(findCommonAncestorsTool, { a: 'Fixture-21', b: 21 });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      a: { id: 21 },
+      b: { id: 21 },
+      same_profile: true,
+      common: [],
+      nearest: [],
+      searched_a: 1,
+      searched_b: 1,
+    });
+  });
   it('keeps the typed denial from the second walk when cancelling the first walk', async () => {
     vi.stubGlobal('fetch', (url: URL, options: RequestInit) => {
       if (url.searchParams.get('keys') === '42') {
