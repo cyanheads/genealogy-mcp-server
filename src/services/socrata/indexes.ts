@@ -1,0 +1,214 @@
+/** @fileoverview Fixed portal, column and coverage mappings for the eight government indexes. */
+import type { SourceDescriptor } from '../genealogy/records.js';
+
+export interface Party {
+  first: string;
+  last: string;
+  middle?: string;
+  role: string;
+  suffix?: string;
+}
+export interface Index {
+  asOf: string;
+  dataset: string;
+  date: string;
+  description: string;
+  detail: string[];
+  id: string;
+  kind: string;
+  numericYear?: true;
+  observedRows: number;
+  parties: Party[];
+  places: string[];
+  portal: string;
+  protectedEvent?: true;
+  publisher: string;
+  year: string;
+  years?: [number, number];
+}
+const nyc = {
+  portal: 'data.cityofnewyork.us',
+  publisher: 'NYC Department of Records and Information Services',
+  asOf: '2026-07-09',
+  parties: [{ role: 'registered person', first: 'first_name', last: 'last_name' }],
+  date: 'year',
+  year: 'year',
+  places: ['county'],
+  detail: ['soundex', 'number', 'month', 'day'],
+};
+const ct = {
+  portal: 'data.ct.gov',
+  publisher: 'Connecticut State Library and State Vital Records Office',
+};
+const suffixYear = (column: string) => `substring(trim(${column}), length(trim(${column})) - 3, 4)`;
+
+export const indexes: Index[] = [
+  {
+    id: 'va_gravesites',
+    observedRows: 8423164,
+    portal: 'data.va.gov',
+    dataset: '3u66-fxug',
+    publisher: 'National Cemetery Administration',
+    kind: 'burial',
+    description:
+      'US veteran and family-member gravesites. Event year filters on the decedent’s death date.',
+    asOf: '2022-11-08',
+    parties: [
+      {
+        role: 'decedent',
+        first: 'd_first_name',
+        middle: 'd_mid_name',
+        last: 'd_last_name',
+        suffix: 'd_suffix',
+      },
+    ],
+    date: 'd_death_date',
+    year: 'substring(d_death_date,7,4)',
+    places: ['city', 'state'],
+    detail: [
+      'decedent_id',
+      'd_birth_date',
+      'cem_name',
+      'section_id',
+      'row_num',
+      'site_num',
+      'relationship',
+      'rank',
+      'branch',
+      'war',
+      'v_first_name',
+      'v_mid_name',
+      'v_last_name',
+      'v_suffix',
+    ],
+  },
+  {
+    id: 'ny_deaths',
+    observedRows: 1628499,
+    portal: 'health.data.ny.gov',
+    dataset: 'vafa-pf2s',
+    publisher: 'New York State Department of Health',
+    kind: 'death',
+    description: 'New York State genealogy death index.',
+    years: [1957, 1972],
+    asOf: '2023-03-21',
+    parties: [
+      { role: 'decedent', first: 'decedent_fn', middle: 'decedent_mn', last: 'decedent_ln' },
+    ],
+    date: 'dateof_death',
+    year: 'data_year',
+    numericYear: true,
+    places: [],
+    detail: ['data_year', 'stfileno', 'decedent_age', 'age_units', 'gender', 'residence_code'],
+  },
+  {
+    ...nyc,
+    id: 'nyc_deaths',
+    observedRows: 3725986,
+    dataset: '797j-9xvg',
+    kind: 'death',
+    description: 'New York City index to digitized death certificates.',
+    years: [1862, 1948],
+    numericYear: true,
+    detail: [...nyc.detail, 'age'],
+  },
+  {
+    ...ct,
+    id: 'ct_deaths',
+    observedRows: 2280965,
+    dataset: 'psf6-3vsu',
+    kind: 'death',
+    description: 'Connecticut statewide death index.',
+    years: [1897, 2001],
+    asOf: '2024-06-28',
+    parties: [{ role: 'decedent', first: 'firstname', last: 'lastname' }],
+    date: 'date',
+    year: 'substring(date,1,4)',
+    places: ['city'],
+    detail: [],
+  },
+  {
+    ...ct,
+    id: 'ct_marriages',
+    observedRows: 3322380,
+    dataset: 'fy7b-hj53',
+    kind: 'marriage',
+    description: 'Connecticut marriages indexed by either party.',
+    years: [1897, 2001],
+    asOf: '2026-11-23',
+    parties: [
+      { role: 'groom', first: 'groom_first_name', last: 'groom_surname' },
+      { role: 'bride', first: 'bride_first_name', last: 'bride_surname' },
+    ],
+    date: 'date',
+    year: suffixYear('date'),
+    places: ['city_town'],
+    detail: [],
+    protectedEvent: true,
+  },
+  {
+    ...nyc,
+    id: 'nyc_births',
+    observedRows: 2614956,
+    dataset: '5gq7-rgmv',
+    kind: 'birth',
+    description: 'New York City index to historical birth certificates.',
+    years: [1855, 1909],
+  },
+  {
+    ...nyc,
+    id: 'nyc_marriages',
+    observedRows: 5301431,
+    dataset: 'j62e-7maa',
+    kind: 'marriage',
+    description: 'New York City marriage certificate index, one party per row.',
+    years: [1866, 1937],
+    protectedEvent: true,
+  },
+  {
+    ...ct,
+    id: 'ct_divorces',
+    observedRows: 64149,
+    dataset: 'nec2-j5qx',
+    publisher: 'Connecticut State Library',
+    kind: 'divorce',
+    description:
+      'Connecticut divorce index. Year filters require one unambiguous terminal four-digit divorce year.',
+    years: [1655, 1953],
+    asOf: '2025-05-05',
+    parties: [
+      { role: 'husband', first: 'husb_first_name_s', last: 'husband_surname' },
+      { role: 'wife', first: 'wife_first_name_s', last: 'wife_former_name' },
+    ],
+    date: 'date_of_divorce',
+    year: suffixYear('date_of_divorce'),
+    places: ['town'],
+    detail: ['marriage_date', 'court', 'volume', 'page', 'link', 'notes_location'],
+    protectedEvent: true,
+  },
+];
+
+export function datasetMetadataUrl(index: Index) {
+  return `https://${index.portal}/api/views/${index.dataset}.json`;
+}
+export const socrataSources: SourceDescriptor[] = indexes.map((index) => ({
+  id: index.id,
+  kind: index.kind,
+  country: ['US'],
+  ...(index.years ? { year_from: index.years[0], year_to: index.years[1] } : {}),
+  publisher: index.publisher,
+  source_rows: index.observedRows,
+  count_date: '2026-12-01',
+  metadata_url: datasetMetadataUrl(index),
+  url: `https://${index.portal}/d/${index.dataset}`,
+  as_of: index.asOf,
+  access: 'live',
+  filters: [
+    'first_name',
+    'last_name',
+    'year_from',
+    'year_to',
+    ...(index.places.length ? ['place'] : []),
+  ],
+  description: index.description,
+}));

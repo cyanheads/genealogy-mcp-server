@@ -1,0 +1,187 @@
+/** src/services/wikitree/profile.ts — WikiTree profiles, privacy and identifiers. */
+
+import { z } from '@cyanheads/mcp-ts-core';
+import { serializationError } from '@cyanheads/mcp-ts-core/errors';
+
+const pageName = /^[\p{L}\p{N}\p{M}_.’'()-]+-[1-9]\d*$/u;
+const decimalId = /^\d+$/;
+
+/** Extract a WikiTree profile key without following links. */
+export function normalizeProfileKey(input: string | number): string | undefined {
+  const value = String(input).trim();
+  if (decimalId.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0) {
+    return String(Number(value));
+  }
+  if (pageName.test(value)) return value;
+  try {
+    const url = new URL(value);
+    if (
+      ['https:', 'http:'].includes(url.protocol) &&
+      ['www.wikitree.com', 'wikitree.com'].includes(url.hostname) &&
+      !url.port &&
+      !url.username &&
+      !url.password &&
+      url.pathname.startsWith('/wiki/')
+    ) {
+      const key = decodeURIComponent(url.pathname.slice(6));
+      if (pageName.test(key)) return key;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** A numeric WikiTree ID, page name or canonical profile link. */
+export const profileKeySchema = z
+  .union([
+    z.string().describe('WikiTree page name, numeric ID, or canonical profile link.'),
+    z.int().positive().describe('WikiTree numeric person ID.'),
+  ])
+  .refine(
+    (value) => normalizeProfileKey(value) !== undefined,
+    'Supply a positive WikiTree numeric ID, a page name such as Clemens-1, or its WikiTree profile link.',
+  )
+  .describe('WikiTree profile identifier.');
+
+const positiveId = z.int().positive();
+const sourceId = z
+  .union([z.int(), z.string().regex(/^-?\d+$/)])
+  .transform(Number)
+  .pipe(z.int());
+const sourceText = z.string().nullish();
+const sourceDate = z.string().regex(/^[1-9]\d{3}(?:-(?:0\d|1[0-2])(?:-(?:[0-2]\d|3[01]))?)?$/);
+const exactDate = z.iso.date().refine((value) => !value.startsWith('0000'));
+const deathDecade = /^[1-9]\d{2}0s$/;
+
+/** Profile and partial family-row fields requested from WikiTree. */
+export const rawProfileSchema = z.object({
+  Id: sourceId.nullish(),
+  Name: sourceText,
+  Privacy: sourceId.nullish(),
+  IsLiving: z
+    .union([z.literal(0), z.literal(1), z.literal('0'), z.literal('1'), z.boolean()])
+    .nullish(),
+  FirstName: sourceText,
+  RealName: sourceText,
+  MiddleName: sourceText,
+  LastNameAtBirth: sourceText,
+  LastNameCurrent: sourceText,
+  LastNameOther: sourceText,
+  Nicknames: sourceText,
+  Prefix: sourceText,
+  Suffix: sourceText,
+  BirthDate: sourceText,
+  DeathDate: sourceText,
+  BirthDateDecade: sourceText,
+  DeathDateDecade: sourceText,
+  BirthLocation: sourceText,
+  DeathLocation: sourceText,
+  Gender: sourceText,
+  DataStatus: z
+    .object({
+      BirthDate: sourceText,
+      DeathDate: sourceText,
+      BirthLocation: sourceText,
+      DeathLocation: sourceText,
+    })
+    .nullish(),
+  Father: sourceId.nullish(),
+  Mother: sourceId.nullish(),
+  bio: sourceText,
+  Meta: z.object({ Degrees: sourceId.pipe(z.int().nonnegative()) }).optional(),
+});
+
+export type RawProfile = z.infer<typeof rawProfileSchema>;
+
+/** Provider fields shared by search, lookup and traversal. */
+export const profileFields =
+  'Id,Name,Privacy,IsLiving,FirstName,RealName,MiddleName,LastNameAtBirth,LastNameCurrent,LastNameOther,Nicknames,Prefix,Suffix,BirthDate,DeathDate,BirthDateDecade,DeathDateDecade,BirthLocation,DeathLocation,Gender,Father,Mother';
+
+/** WikiTree's source attribution and shared profile response shape. */
+export const source = 'wikitree' as const;
+export const profileSummarySchema = z
+  .object({
+    id: positiveId.describe('Stable numeric WikiTree person ID.'),
+    wikitree_id: z.string().optional().describe('WikiTree page name, when shared.'),
+    name: z
+      .string()
+      .optional()
+      .describe('Display name assembled from the name fields WikiTree shares.'),
+    birth_date: z.string().optional().describe('Birth date or decade as shared by WikiTree.'),
+    death_date: z.string().optional().describe('Death date or decade as shared by WikiTree.'),
+    birth_location: z
+      .string()
+      .optional()
+      .describe('Birth location as recorded in the shared tree.'),
+    death_location: z
+      .string()
+      .optional()
+      .describe('Death location as recorded in the shared tree.'),
+    privacy_limited: z
+      .boolean()
+      .describe('Whether WikiTree restricts ordinary public profile fields.'),
+    url: z.string().optional().describe('Canonical HTTPS WikiTree link for attribution.'),
+  })
+  .describe('WikiTree profile summary with source attribution.');
+
+/** An upstream field set failed validation. Keep provider data out of errors and logs. */
+export function parseWikiTree<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw wikiTreeFailure();
+  return result.data;
+}
+
+/** WikiTree returned an unsuccessful or unrecognized response. */
+export function wikiTreeFailure() {
+  return serializationError(
+    'WikiTree returned an unexpected response. Retry the request or reduce the search scope.',
+    { reason: 'invalid_response', retryable: false },
+  );
+}
+
+/** Apply operator policy before shaping a profile or inspecting its links. */
+export function isVisible<T extends RawProfile>(
+  profile: T,
+  withholdLiving: boolean,
+): profile is T & { Id: number } {
+  if (!profile.Id || profile.Id < 0) return false;
+  if (!withholdLiving) return true;
+  if (profile.IsLiving != null)
+    return profile.IsLiving === false || profile.IsLiving === 0 || profile.IsLiving === '0';
+  return (
+    exactDate.safeParse(profile.DeathDate).success ||
+    deathDecade.test(profile.DeathDateDecade ?? '')
+  );
+}
+
+/** Build an attributable profile summary from fields the provider actually disclosed. */
+export function summarize(
+  profile: RawProfile & { Id: number },
+): z.infer<typeof profileSummarySchema> {
+  const key = profile.Name && pageName.test(profile.Name) ? profile.Name : undefined;
+  return {
+    id: profile.Id,
+    wikitree_id: key,
+    url: key ? `https://www.wikitree.com/wiki/${encodeURIComponent(key)}` : undefined,
+    name:
+      [
+        profile.Prefix,
+        profile.RealName || profile.FirstName,
+        profile.MiddleName,
+        profile.LastNameCurrent || profile.LastNameAtBirth,
+        profile.Suffix,
+      ]
+        .filter(Boolean)
+        .join(' ') || key,
+    birth_date: sourceDate.safeParse(profile.BirthDate).success
+      ? (profile.BirthDate ?? undefined)
+      : profile.BirthDateDecade || undefined,
+    death_date: sourceDate.safeParse(profile.DeathDate).success
+      ? (profile.DeathDate ?? undefined)
+      : profile.DeathDateDecade || undefined,
+    birth_location: profile.BirthLocation || undefined,
+    death_location: profile.DeathLocation || undefined,
+    privacy_limited: (profile.Privacy ?? 0) < 50,
+  };
+}

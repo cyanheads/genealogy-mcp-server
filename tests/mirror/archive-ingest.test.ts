@@ -1,0 +1,219 @@
+/** @fileoverview Archive metadata trust, byte-level parsing and durable within-file resume. */
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { defineMirror } from '@cyanheads/mcp-ts-core/mirror';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import {
+  archiveSync,
+  verifiedFileStats,
+  verifyArchiveMetadata,
+} from '../../src/services/mirror/archive-ingest.js';
+import { sourceStore } from '../../src/services/mirror/mirror-store.js';
+import { csv, installFixtureSignatures } from './archive-fixture.js';
+
+let restoreSignatures: () => unknown;
+const signal = () => new AbortController().signal;
+
+beforeEach(() => {
+  restoreSignatures = installFixtureSignatures();
+});
+
+afterEach(() => {
+  restoreSignatures();
+  vi.unstubAllGlobals();
+});
+
+function identity(body: string) {
+  return {
+    source: 'va_birls',
+    item: 'synthetic-BIRLS',
+    name: 'fixture main.csv',
+    date: '2024-12-24',
+    layout: 'birls_main' as const,
+    bytes: Buffer.byteLength(body),
+    md5: createHash('md5').update(body).digest('hex'),
+  };
+}
+
+function metadata(file: ReturnType<typeof identity>) {
+  return {
+    metadata: {
+      identifier: file.item,
+      publicdate: `${file.date}T00:00:00Z`,
+      licenseurl: 'https://creativecommons.org/publicdomain/mark/1.0/',
+    },
+    files: [{ name: file.name, size: String(file.bytes), md5: file.md5 }],
+  };
+}
+
+const oneRow = csv('birls_main', [['SSN-NEVER-PERSIST', 'Fixture', 'Person', '1880', '1950', 'F']]);
+
+it.each([
+  ['identity', 'synthetic-other'],
+  ['license', 'https://example.test/terms'],
+  ['date', '2024-12-25T00:00:00Z'],
+  ['digest', 'a'.repeat(32)],
+  ['duplicate', ''],
+] as const)('rejects changed metadata %s before downloading', async (change, value) => {
+  const file = identity(oneRow);
+  const response = metadata(file);
+  const candidate = response.files[0];
+  if (!candidate) throw new Error('Synthetic metadata fixture missing');
+  switch (change) {
+    case 'identity':
+      response.metadata.identifier = value;
+      break;
+    case 'license':
+      response.metadata.licenseurl = value;
+      break;
+    case 'date':
+      response.metadata.publicdate = value;
+      break;
+    case 'digest':
+      candidate.md5 = value;
+      break;
+    case 'duplicate':
+      response.files.push(candidate);
+      break;
+  }
+  const fetch = vi.fn(() => Response.json(response));
+  vi.stubGlobal('fetch', fetch);
+  await expect(verifyArchiveMetadata([file], signal())).rejects.toThrow(
+    /identity|terms|file metadata/,
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  'https://example.test/0/items/synthetic-BIRLS/fixture%20main.csv',
+  'http://ia123456.us.archive.org/0/items/synthetic-BIRLS/fixture%20main.csv',
+  'https://ia123456.us.archive.org/0/items/synthetic-BIRLS/other.csv',
+  'https://ia123456.us.archive.org/0/items/synthetic-BIRLS/fixture%20main.csv?token=excluded',
+])('rejects an unreviewed redirect without contacting it', async (location) => {
+  const fetch = vi.fn(() => new Response(null, { status: 302, headers: { location } }));
+  vi.stubGlobal('fetch', fetch);
+  const generator = archiveSync([identity(oneRow)], 'death')({ mode: 'init', signal: signal() });
+  await expect(generator.next()).rejects.toThrow(/redirected/);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('follows an exact HTTPS storage redirect and recognizes a split BOM', async () => {
+  const body = csv(
+    'birls_main',
+    [['SSN-NEVER-PERSIST', 'Fixture', 'Person', '1880', '1950', 'F']],
+    true,
+  );
+  const bytes = Buffer.from(body);
+  const fetch = vi.fn((url: URL) => {
+    if (url.hostname === 'archive.org')
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: 'https://ia123456.us.archive.org/0/items/synthetic-BIRLS/fixture%20main.csv',
+        },
+      });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of [bytes.subarray(0, 1), bytes.subarray(1, 2), bytes.subarray(2)])
+          controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    return new Response(stream);
+  });
+  vi.stubGlobal('fetch', fetch);
+  const gen = archiveSync([identity(body)], 'death')({ mode: 'init', signal: signal() });
+  const first = await gen.next();
+  expect(first.value).toMatchObject({
+    records: [{ id: '0:000000000001', body: expect.stringContaining('Fixture Person') }],
+    checkpoint: '01/[{"input":1,"accepted":1}]',
+  });
+  expect(JSON.stringify(first.value)).not.toContain('SSN-NEVER-PERSIST');
+  expect((await gen.next()).done).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('rejects a reordered reviewed header and never reports row data from parse errors', async () => {
+  const wrongHeader = oneRow.replace('SSN,FIRST_NM', 'FIRST_NM,SSN');
+  const malformedRow = oneRow.replace('"SSN-NEVER-PERSIST"', 'SSN-NEVER-PERSIST"');
+  for (const [body, message] of [
+    [wrongHeader, 'CSV header changed'],
+    [malformedRow, 'Could not decode reviewed CSV rows'],
+  ] as const) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Response(body)),
+    );
+    const gen = archiveSync([identity(body)], 'death')({ mode: 'init', signal: signal() });
+    const result = gen.next();
+    await expect(result).rejects.toHaveProperty('message', `${message} for fixture main.csv.`);
+    await expect(result).rejects.not.toHaveProperty('cause');
+    await expect(gen.next()).resolves.toEqual({ done: true, value: undefined });
+  }
+});
+
+it('retains the row cursor across an interruption and rehashes the entire file before completion', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'genealogy-ingest-test-'));
+  const store = sourceStore(join(root, 'resume.sqlite'));
+  try {
+    const rows = Array.from({ length: 1002 }, (_, index) => [
+      'SSN-NEVER-PERSIST',
+      'Fixture',
+      `Row${index + 1}`,
+      '1880',
+      '1950',
+      'F',
+    ]);
+    const body = csv('birls_main', rows);
+    const file = identity(body);
+    const fetch = vi.fn(() => new Response(body));
+    vi.stubGlobal('fetch', fetch);
+    const interruption = new AbortController();
+    const sourceSync = archiveSync([file], 'death');
+    const first = defineMirror({
+      name: 'va_birls',
+      store,
+      async *sync(context) {
+        for await (const page of sourceSync(context)) {
+          yield page;
+          interruption.abort();
+        }
+      },
+    });
+    await expect(
+      first.runSync({ mode: 'init', signal: interruption.signal }),
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(await store.count()).toBe(1000);
+    const partial = await store.readState();
+    expect(partial.cursor).toBe('{"file":0,"ordinal":1000,"accepted":1000}');
+    expect(partial.checkpoint).toBeUndefined();
+    expect(await first.ready()).toBe(false);
+
+    const resumed = defineMirror({ name: 'va_birls', store, sync: sourceSync });
+    fetch.mockReturnValueOnce(new Response(body.replace('"Row1"', '"Edit"')));
+    await expect(resumed.runSync({ mode: 'init', signal: signal() })).rejects.toThrow(
+      'Download size, digest or resume position did not match',
+    );
+    expect(await resumed.ready()).toBe(false);
+    expect(await store.count()).toBe(1000);
+    await resumed.runSync({ mode: 'init', signal: signal() });
+    expect(await store.count()).toBe(1002);
+    expect(await resumed.ready()).toBe(true);
+    expect(verifiedFileStats((await store.readState()).checkpoint)).toEqual([
+      { input: 1002, accepted: 1002 },
+    ]);
+    const db = await store.raw();
+    expect(db.prepare('SELECT ordinal, id FROM records ORDER BY rowid DESC LIMIT 2').all()).toEqual(
+      [
+        { ordinal: 1002, id: '0:000000001002' },
+        { ordinal: 1001, id: '0:000000001001' },
+      ],
+    );
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

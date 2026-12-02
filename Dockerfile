@@ -143,23 +143,10 @@ COPY --from=deps /usr/src/app/node_modules ./node_modules
 COPY --from=build /usr/src/app/dist ./dist
 COPY --from=build /usr/src/app/skills ./skills
 
-# Mirror CLI (MirrorService adopters only — Tier 3, opt-in):
-# Copy your mirror lifecycle scripts and emit a runtime tsconfig so Bun resolves
-# the @/ path alias against ./dist/ rather than ./src/.
-# See the api-mirror skill for the full recipe.
-#
-# COPY --from=build /usr/src/app/scripts/<your>-mirror-init.ts \
-#                   /usr/src/app/scripts/<your>-mirror-refresh.ts \
-#                   /usr/src/app/scripts/<your>-mirror-verify.ts \
-#                   /usr/src/app/scripts/_mirror-context.ts \
-#                   ./scripts/
-# RUN echo '{"compilerOptions":{"baseUrl":".","paths":{"@/*":["./dist/*"]}}}' > tsconfig.json
-
-# The 'oven/bun' image already provides a non-root user named 'bun'.
-# We will use this existing user for enhanced security.
-
-# Create and set permissions for the log directory, assigning ownership to the 'bun' user.
-RUN mkdir -p /var/log/genealogy-mcp-server && chown -R bun:bun /var/log/genealogy-mcp-server
+# Mount persistent storage here when enabling the optional archival indexes.
+ENV GENEALOGY_MIRROR_PATH=/var/lib/genealogy-mcp-server
+RUN mkdir -p /var/log/genealogy-mcp-server /var/lib/genealogy-mcp-server \
+    && chown bun:bun /var/log/genealogy-mcp-server /var/lib/genealogy-mcp-server
 
 # Switch to the non-root user
 USER bun

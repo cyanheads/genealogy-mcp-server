@@ -1,0 +1,142 @@
+/** src/services/wikitree/get-relatives.ts — Page family or pedigree results by visible row. */
+
+import { z } from '@cyanheads/mcp-ts-core';
+import { getServerConfig } from '../../config/server-config.js';
+import { profileKeySchema, profileSummarySchema, source } from './profile.js';
+import { marriageSchema, readFamily } from './read-family.js';
+import { requireProfileKey } from './read-people.js';
+import {
+  missingRootGuidance,
+  openEndSchema,
+  personWithLinksSchema,
+  walkPedigree,
+} from './walk-pedigree.js';
+
+const direction = z.enum(['ancestors', 'descendants', 'family']);
+const pageCap = 1_000;
+
+/** The family direction accepts only one generation and needs no generation input. */
+export const getRelativesInput = z
+  .object({
+    id: profileKeySchema.describe('WikiTree numeric ID, page name, or profile link.'),
+    direction: direction.describe('Follow parents, children, or immediate family roles.'),
+    generations: z
+      .int()
+      .min(1)
+      .max(25)
+      .optional()
+      .describe(
+        'Pedigree depth, default 3 and maximum 25 for ancestors or 10 for descendants. Omit for family.',
+      ),
+    offset: z
+      .int()
+      .nonnegative()
+      .default(0)
+      .describe('Visible row offset. Use next_offset from the previous result.'),
+    limit: z
+      .int()
+      .min(1)
+      .default(25)
+      .describe('Maximum visible relatives per page, capped at 1,000.'),
+  })
+  .superRefine((input, ctx) => {
+    if (input.generations === undefined) return;
+    if (input.direction === 'family')
+      ctx.addIssue({
+        code: 'custom',
+        path: ['generations'],
+        message: 'Omit generations for immediate family.',
+      });
+    if (input.direction === 'descendants' && input.generations > 10)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['generations'],
+        message: 'Request up to 10 generations of descendants.',
+      });
+  });
+
+const relative = personWithLinksSchema
+  .extend({
+    degrees: z
+      .int()
+      .positive()
+      .optional()
+      .describe('Generations from the root in the selected walk direction.'),
+    roles: z
+      .array(z.enum(['parent', 'child', 'sibling', 'spouse']))
+      .optional()
+      .describe('Immediate family roles relative to the root.'),
+  })
+  .describe('WikiTree relative with generation distance or family roles.');
+
+/** Relative rows and open ends, or generic recovery when a root cannot be shown. */
+export const getRelativesOutput = z.object({
+  source: z.literal(source).describe('The WikiTree shared tree.'),
+  found: z.literal(false).optional().describe('False when the starting profile cannot be shown.'),
+  guidance: z.string().optional().describe('How to find a visible starting profile.'),
+  notices: z.array(z.string()).optional().describe('Pagination adjustments.'),
+  root: profileSummarySchema.optional().describe('Visible profile that anchors the walk.'),
+  direction: direction.optional().describe('Direction traversed.'),
+  generations: z.int().positive().optional().describe('Depth requested for the pedigree walk.'),
+  offset: z.int().nonnegative().optional().describe('Visible row offset on this page.'),
+  limit: z.int().positive().optional().describe('Maximum visible relatives requested.'),
+  total_returned: z
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Number of visible relatives on this page.'),
+  has_more: z.boolean().optional().describe('Whether another visible page is available.'),
+  next_offset: z.int().nonnegative().optional().describe('Offset for the next page.'),
+  people: z.array(relative).optional().describe('Visible relatives on this page.'),
+  marriages: z
+    .array(marriageSchema)
+    .optional()
+    .describe('Marriage information for visible spouses on this page.'),
+  open_ends: z
+    .array(openEndSchema)
+    .optional()
+    .describe('Unavailable parent slots for the root and relevant people on this page.'),
+});
+
+/** Read immediate family or a completed ancestor/descendant walk, then page the visible result. */
+export async function getRelatives(
+  input: z.infer<typeof getRelativesInput>,
+  signal: AbortSignal,
+): Promise<z.infer<typeof getRelativesOutput>> {
+  const key = requireProfileKey(input.id);
+  const withholdLiving = getServerConfig().withholdLiving;
+  const generations = input.generations ?? 3;
+  const family =
+    input.direction === 'family' ? await readFamily(key, withholdLiving, signal) : undefined;
+  const walk =
+    input.direction === 'family'
+      ? family
+      : await walkPedigree(key, input.direction, generations, withholdLiving, signal);
+  if (!walk) return { source, found: false, guidance: missingRootGuidance };
+
+  const limit = Math.min(input.limit, pageCap);
+  const people = walk.people.slice(input.offset, input.offset + limit);
+  const visibleIds = new Set(people.map((row) => row.id));
+  const next = input.offset + people.length;
+  const hasMore = next < walk.people.length;
+  return {
+    source,
+    root: walk.root,
+    direction: input.direction,
+    generations: family ? undefined : generations,
+    offset: input.offset,
+    limit,
+    notices:
+      input.limit > pageCap
+        ? ['The requested page size was capped at 1,000 relatives.']
+        : undefined,
+    total_returned: people.length,
+    has_more: hasMore,
+    next_offset: hasMore ? next : undefined,
+    people,
+    marriages: family?.marriages.filter((marriage) => visibleIds.has(marriage.spouse_id)),
+    open_ends: walk.openEnds.filter(
+      (end) => end.child_id === walk.root.id || visibleIds.has(end.child_id),
+    ),
+  };
+}

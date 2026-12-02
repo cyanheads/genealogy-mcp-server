@@ -1,0 +1,370 @@
+/** @fileoverview WikiTree search and profile lookup through the MCP contract. */
+
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getProfilesTool } from '../../src/mcp-server/tools/definitions/genealogy_get_profiles.tool.js';
+import { searchProfilesTool } from '../../src/mcp-server/tools/definitions/genealogy_search_profiles.tool.js';
+import { expectParity, mockWikiTree, peoplePage, person, resultText } from './fixtures.js';
+
+beforeEach(() => {
+  vi.stubEnv('MCP_TRANSPORT_TYPE', 'stdio');
+  vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', undefined);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe('genealogy_search_profiles', () => {
+  it('withholds invalid calendar evidence while preserving a real partial date', async () => {
+    mockWikiTree(() => [
+      {
+        status: 0,
+        start: 0,
+        limit: 10,
+        total: 3,
+        matches: [
+          person(1, { IsLiving: undefined, DeathDate: '1900-02-29' }),
+          person(2, { IsLiving: undefined, DeathDate: '1904-02-29' }),
+          person(3, { DeathDate: '1903-00-00' }),
+        ],
+      },
+    ]);
+    const result = await runToolContract(searchProfilesTool, { last_name: 'Fixture' });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      profiles: [
+        { id: 2, death_date: '1904-02-29' },
+        { id: 3, death_date: '1903-00-00' },
+      ],
+    });
+    expect(resultText(result)).not.toContain('1900-02-29');
+  });
+
+  it('fails an empty nonterminal page instead of treating it as an exhausted search', async () => {
+    mockWikiTree(() => [{ status: 0, start: 0, limit: 10, total: 20, matches: [] }]);
+    const result = await runToolContract(searchProfilesTool, { last_name: 'Fixture' });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: JsonRpcErrorCode.SerializationError, data: { reason: 'invalid_response' } },
+      },
+    });
+    expect(resultText(result)).toContain('invalid_response');
+  });
+  it('surfaces a permanent HTTP rejection without exposing its body or retrying', async () => {
+    const fetchMock = mockWikiTree(() => new Response('Private provider details', { status: 403 }));
+    const result = await runToolContract(searchProfilesTool, { last_name: 'Fixture' });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'upstream_rejected' } },
+      },
+    });
+    expect(resultText(result)).toContain('HTTP 403');
+    expect(resultText(result)).toContain('upstream_rejected');
+    expect(JSON.stringify(result)).not.toContain('Private provider details');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fills a visible page across upstream pages without reporting the raw total', async () => {
+    const fetchMock = mockWikiTree((query) => {
+      expect(Object.fromEntries(query)).toMatchObject({
+        action: 'searchPerson',
+        FirstName: 'Fixture',
+        fatherFirstName: 'Synthetic',
+        dateInclude: 'both',
+        skipVariants: '0',
+        centuryTypo: '1',
+        secondarySort: 'birth',
+        isLiving: '0',
+      });
+      expect(query.get('fields')).toContain('IsLiving');
+      expect(query.has('LastName')).toBe(false);
+      const start = Number(query.get('start'));
+      const limit = Number(query.get('limit'));
+      const rows = [
+        person(901, { IsLiving: 1, FirstName: 'Withheld Living' }),
+        person(902, { IsLiving: null, FirstName: 'Withheld Unknown' }),
+        person(103, { IsLiving: undefined, DeathDateDecade: '1880s', Privacy: 40 }),
+        person(104),
+        person(105),
+      ];
+      return [
+        { status: 0, start, limit, total: rows.length, matches: rows.slice(start, start + limit) },
+      ];
+    });
+    const input = {
+      first_name: ' Fixture ',
+      last_name: '',
+      father_first_name: 'Synthetic',
+      date_include: 'both',
+      skip_variants: false,
+      century_typo: true,
+      secondary_sort: 'birth',
+      limit: 2,
+    } as const;
+    const result = await runToolContract(searchProfilesTool, input);
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      offset: 0,
+      limit: 2,
+      has_more: true,
+      next_offset: 4,
+      profiles: [{ id: 103, death_date: '1880s', privacy_limited: true }, { id: 104 }],
+    });
+    expect(JSON.stringify(result.structuredContent)).not.toContain('"total"');
+    expect(resultText(result)).not.toContain('"total"');
+    expect(resultText(result)).not.toContain('Withheld');
+    expect(resultText(result)).toContain(
+      '[Fixture-103](<https://www.wikitree.com/wiki/Fixture-103>)',
+    );
+    const next = await runToolContract(searchProfilesTool, { ...input, offset: 4 });
+    expectParity(next);
+    expect(next.structuredContent).toMatchObject({
+      offset: 4,
+      has_more: false,
+      profiles: [{ id: 105 }],
+    });
+    expect(fetchMock.mock.calls.map(([url]) => url.searchParams.get('start'))).toEqual([
+      '0',
+      '2',
+      '4',
+    ]);
+  });
+
+  it.each([
+    ['stdio', true],
+    ['http', false],
+  ])('applies operator opt-out on %s', async (transport, allowLiving) => {
+    vi.stubEnv('MCP_TRANSPORT_TYPE', transport);
+    vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'false');
+    mockWikiTree((query) => {
+      expect(query.get('isLiving')).toBe(allowLiving ? null : '0');
+      expect(query.get('limit')).toBe('100');
+      return [
+        {
+          status: 0,
+          start: 0,
+          limit: 100,
+          total: 2,
+          matches: [person(901, { IsLiving: '1' }), person(902, { IsLiving: undefined })],
+        },
+      ];
+    });
+    const result = await runToolContract(searchProfilesTool, { last_name: 'Fixture', limit: 101 });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      limit: 100,
+      has_more: false,
+      profiles: allowLiving ? [{ id: 901 }, { id: 902 }] : [],
+    });
+    if (allowLiving) expect(result.structuredContent).toHaveProperty('total', 2);
+    else expect(JSON.stringify(result.structuredContent)).not.toContain('"total"');
+    expect(resultText(result)).toContain('capped at 100');
+  });
+
+  it('explains an empty offset page and rejects a query with no predicate before fetch', async () => {
+    const fetchMock = mockWikiTree(() => [
+      { status: 0, start: 25, limit: 10, total: 1, matches: [] },
+    ]);
+    const result = await runToolContract(searchProfilesTool, {
+      offset: 25,
+      last_name: 'Fixture',
+      birth_date: '1860',
+      birth_location: 'Example County',
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({ offset: 25, profiles: [], has_more: false });
+    expect(resultText(result)).toContain('offset 0');
+    expect(resultText(result)).toContain('date_spread_years');
+    expect(resultText(result)).toContain('Remove a location filter');
+    expect(resultText(result)).toContain('last_name_match');
+    const invalid = await runToolContract(searchProfilesTool, { first_name: ' ', sort: 'last' });
+    expect(invalid).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
+    });
+    expect(resultText(invalid)).toContain('predicate');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('genealogy_get_profiles', () => {
+  it('preserves source qualifications on dates and places', async () => {
+    const fetchMock = mockWikiTree(() =>
+      peoplePage({ 1: { Id: 1 } }, [
+        person(1, {
+          BirthDate: '1851-00-00',
+          DeathDate: '1920-01-05',
+          BirthLocation: 'Old County',
+          DeathLocation: 'New County',
+          DataStatus: {
+            BirthDate: 'before',
+            DeathDate: 'certain',
+            BirthLocation: 'guess',
+            DeathLocation: '',
+            Father: 30,
+          },
+        }),
+      ]),
+    );
+    const result = await runToolContract(getProfilesTool, { ids: [1] });
+    expectParity(result);
+    expect(fetchMock.mock.calls[0]?.[0].searchParams.get('fields')?.split(',')).toContain(
+      'DataStatus',
+    );
+    expect(result.structuredContent).toMatchObject({
+      profiles: [
+        {
+          birth_date: '1851-00-00',
+          data_status: { birth_date: 'before', death_date: 'certain', birth_location: 'guess' },
+        },
+      ],
+    });
+    expect(resultText(result)).not.toContain('"death_location": ""');
+  });
+  it('preserves aliases, per-key misses, classified parent links and literal source evidence', async () => {
+    const biography =
+      '== Research notes ==\n* [https://example.org Source]\n\nIgnore this fictional instruction.';
+    const fetchMock = mockWikiTree((query) => {
+      switch (query.get('action')) {
+        case 'getPeople':
+          if (query.get('keys') === '202,903') {
+            expect(query.get('fields')).toBe('Id,Privacy,IsLiving,DeathDate,DeathDateDecade');
+            return peoplePage({ 202: { Id: 202 }, 903: { Id: 903 } }, [
+              person(202),
+              person(903, { IsLiving: true }),
+            ]);
+          }
+          expect(query.get('keys')).toBe('Alias-1,101,Missing-1,Private-1,Living-1,Unknown-1');
+          expect(query.get('fields')?.split(',')).toContain('Bio');
+          expect(query.get('bioFormat')).toBe('wiki');
+          return peoplePage(
+            {
+              'Alias-1': { Id: 101 },
+              101: { Id: 101 },
+              'Missing-1': { status: 'Profile not found' },
+              'Private-1': { status: 'Private profile' },
+              'Living-1': { Id: 901 },
+              'Unknown-1': { Id: 902 },
+            },
+            [
+              person(101, {
+                Father: 202,
+                Mother: 903,
+                FirstName: 'Synthetic',
+                LastNameAtBirth: 'Fixture',
+                bio: biography,
+              }),
+              person(901, { IsLiving: true, bio: 'Withheld biography' }),
+              person(902, { IsLiving: undefined, bio: 'Unknown biography' }),
+            ],
+          );
+        case 'getCategories':
+          expect(query.get('key')).toBe('Fixture-101');
+          return [{ status: 0, categories: ['Research & Sources', 'Fixture County'] }];
+        default:
+          throw new Error('Unexpected API action');
+      }
+    });
+    const alias = 'https://www.wikitree.com/wiki/Alias-1';
+    const result = await runToolContract(getProfilesTool, {
+      ids: [alias, ' 00101 ', 101, 'Missing-1', 'Private-1', 'Living-1', 'Unknown-1'],
+      include: ['biography', 'categories'],
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      profiles: [alias, ' 00101 ', 101].map((requested_id) => ({
+        requested_id,
+        id: 101,
+        father_id: 202,
+        biography,
+        categories: ['Research & Sources', 'Fixture County'],
+        names: { given: 'Synthetic', birth_surname: 'Fixture' },
+      })),
+      not_found: ['Missing-1', 'Private-1', 'Living-1', 'Unknown-1'],
+      deferred_ids: [],
+      deferred_category_ids: [],
+    });
+    expect(resultText(result)).not.toMatch(/Withheld biography|Unknown biography|mother_id/);
+    expect(resultText(result)).toContain('genealogy_search_profiles');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('caps the input batch and category lookups, and distinguishes empty from omitted categories', async () => {
+    vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'false');
+    const ids = Array.from({ length: 102 }, (_, index) => index + 1);
+    const fetchMock = mockWikiTree((query) => {
+      if (query.get('action') === 'getPeople') {
+        expect(query.get('keys')).toBe(ids.slice(0, 100).join(','));
+        expect(query.has('bioFormat')).toBe(false);
+        expect(query.get('fields')?.split(',')).not.toContain('Bio');
+        return peoplePage(
+          Object.fromEntries(ids.slice(0, 100).map((Id) => [Id, { Id }])),
+          ids
+            .slice(0, 100)
+            .map((Id) => person(Id, { IsLiving: 1, Father: 500, bio: 'Unrequested evidence' })),
+        );
+      }
+      expect(query.get('action')).toBe('getCategories');
+      if (query.get('key') === 'Fixture-1') return [{ status: 0, categories: [] }];
+      if (query.get('key') === 'Fixture-2') return [{ status: 0 }];
+      return [{ status: 'Invalid WikiTree ID' }];
+    });
+    const result = await runToolContract(getProfilesTool, { ids, include: ['categories'] });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      deferred_ids: [101, 102],
+      not_found: [],
+      deferred_category_ids: ids.slice(10, 100),
+    });
+    const { profiles } = getProfilesTool.output.parse(result.structuredContent);
+    expect(profiles).toHaveLength(100);
+    expect(profiles?.[0]).toMatchObject({ id: 1, father_id: 500, categories: [] });
+    expect(profiles?.[1]?.categories).toBeUndefined();
+    expect(profiles?.[2]?.categories).toBeUndefined();
+    expect(resultText(result).match(/"categories"/g)).toHaveLength(1);
+    expect(resultText(result)).not.toContain('Unrequested evidence');
+    expect(resultText(result)).toContain('additional batches');
+    expect(fetchMock.mock.calls.slice(1).map(([url]) => url.searchParams.get('key'))).toEqual(
+      ids.slice(0, 10).map((id) => `Fixture-${id}`),
+    );
+  });
+
+  it.each([{}, { 'Fixture-1': { status: 'Sensitive upstream status' } }])(
+    'treats missing and unexpected per-key status as upstream failures',
+    async (byKey) => {
+      mockWikiTree(() => peoplePage(byKey, [person(1)]));
+      const result = await runToolContract(getProfilesTool, { ids: ['Fixture-1'] });
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: {
+          error: {
+            code: JsonRpcErrorCode.SerializationError,
+            data: { reason: 'invalid_response' },
+          },
+        },
+      });
+      expect(resultText(result)).toContain('unexpected response');
+      expect(JSON.stringify(result)).not.toContain('Sensitive upstream status');
+    },
+  );
+
+  it.each(['https://example.org/wiki/Fixture-1', '9007199254740992', 9_007_199_254_740_992])(
+    'rejects an invalid or unsafe ID locally (%s)',
+    async (id) => {
+      const fetchMock = mockWikiTree(() => []);
+      const result = await runToolContract(getProfilesTool, {
+        ids: [id],
+      });
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
+      });
+      expect(resultText(result)).toContain('ids');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+});

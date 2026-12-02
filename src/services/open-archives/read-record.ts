@@ -1,0 +1,145 @@
+/** @fileoverview Normalize A2A singleton/array nodes without inventing person-event links. */
+import { z } from '@cyanheads/mcp-ts-core';
+import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { archiveReply, publicUrl } from './client.js';
+import { recordDate } from './record-date.js';
+import { relations } from './reference.js';
+
+const obj = z.record(z.string(), z.json());
+const nodes = z
+  .union([obj, z.array(obj)])
+  .nullish()
+  .transform((v) => (Array.isArray(v) ? v : v ? [v] : []));
+const record = z.object({
+  Person: nodes,
+  Event: nodes,
+  RelationEP: nodes,
+  RelationPP: nodes,
+  Source: obj,
+});
+type Obj = z.infer<typeof obj>;
+function text(v: unknown) {
+  return typeof v === 'string' && v.trim() ? v : undefined;
+}
+function dict(v: unknown): Obj {
+  const r = obj.safeParse(v);
+  return r.success ? r.data : {};
+}
+function a2aDate(value: unknown) {
+  const date = dict(value);
+  return recordDate(date.Year, date.Month, date.Day, text(date.LiteralDate) ?? text(value));
+}
+function label(value: unknown) {
+  const term = text(value);
+  if (!term) return;
+  const translated = relations.find((r) => r.value === term.replace(/^other:/u, ''))?.label_en;
+  return translated ? { value: term, label_en: translated } : { value: term };
+}
+export function recordKey(input: string) {
+  let id = input.trim();
+  if (URL.canParse(id)) {
+    const u = new URL(id);
+    if (
+      u.protocol === 'https:' &&
+      ['www.openarchieven.nl', 'www.openarchieven.be', 'www.openarchieven.eu'].includes(
+        u.hostname,
+      ) &&
+      !u.username &&
+      !u.password
+    )
+      id = u.pathname.slice(1);
+  }
+  const m = /^([a-z0-9_-]+):([A-Za-z0-9._~-]+)$/iu.exec(id);
+  if (!m?.[1] || !m[2])
+    throw invalidParams(
+      'Use archive_code:identifier or the canonical URL from genealogy_search_records.',
+    );
+  return { id, archive: m[1], identifier: m[2] };
+}
+export async function readArchiveRecord(input: string, signal: AbortSignal) {
+  const { id, archive, identifier } = recordKey(input);
+  const source = 'openarchieven' as const;
+  let data: z.infer<typeof record>;
+  let canonicalId = id;
+  try {
+    const reply = await archiveReply('records/show', { archive, identifier, lang: 'nl' }, signal);
+    canonicalId = recordKey(
+      `${reply.url.searchParams.get('archive')}:${reply.url.searchParams.get('identifier')}`,
+    ).id;
+    data = record.parse(reply.body);
+  } catch (e) {
+    if (e instanceof McpError && e.code === JsonRpcErrorCode.NotFound)
+      return {
+        source,
+        record_id: id,
+        found: false,
+        guidance:
+          'Search genealogy_search_records with source=openarchieven for another record ID.',
+      };
+    throw e;
+  }
+  const ref = dict(data.Source.SourceReference);
+  const allScans = nodes.parse(dict(data.Source.SourceAvailableScans).Scan);
+  const links = [
+    ...new Set(
+      [
+        publicUrl(data.Source.SourceDigitalOriginal),
+        ...allScans.flatMap((s) => [publicUrl(s.Uri), publicUrl(s.UriViewer)]),
+      ].filter((v): v is string => !!v),
+    ),
+  ];
+  const citation = {
+    type: label(data.Source.SourceType),
+    institution: ref.InstitutionName,
+    archive_number: ref.Archive,
+    collection: ref.Collection,
+    registry_number: ref.RegistryNumber,
+    scan_url: allScans.map((s) => publicUrl(s.Uri)).find(Boolean),
+    links,
+    source_metadata: data.Source,
+  };
+  const events = data.Event.map((e, index) => ({
+    id: e['@eid'],
+    type: label(e.EventType),
+    date: a2aDate(e.EventDate),
+    place: e.EventPlace ?? (index === 0 ? data.Source.SourcePlace : undefined),
+    remarks: e.EventRemark ?? data.Source.SourceRemark,
+    attributes: e,
+  }));
+  const persons = data.Person.map((p) => {
+    const n = dict(p.PersonName);
+    const joined = [
+      n.PersonNameFirstName,
+      n.PersonNamePatronym,
+      n.PersonNamePrefixLastName,
+      n.PersonNameLastName,
+    ]
+      .map(text)
+      .filter(Boolean)
+      .join(' ');
+    const id = text(p['@pid']);
+    const roles = data.RelationEP.filter((r) => id !== undefined && r.PersonKeyRef === id)
+      .map((r) => label(r.RelationType))
+      .filter(Boolean);
+    return {
+      id,
+      name: joined || text(p.PersonName),
+      name_parts: p.PersonName,
+      roles,
+      birth_date: a2aDate(p.BirthDate),
+      birth_place: p.BirthPlace ?? undefined,
+      attributes: p,
+    };
+  });
+  return {
+    source,
+    record_id: canonicalId,
+    found: true,
+    citation,
+    event: events[0],
+    additional_events: events.slice(1),
+    persons,
+    relations: [...data.RelationEP, ...data.RelationPP],
+    url: `https://www.openarchieven.nl/${canonicalId}`,
+  };
+}

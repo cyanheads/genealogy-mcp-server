@@ -1,0 +1,289 @@
+/** @fileoverview Mirror builds, publication and MCP searches against disposable SQLite stores. */
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
+import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
+import { ArchiveIdentityError } from '../../src/services/mirror/archive-ingest.js';
+import { buildMirror, verifyMirror } from '../../src/services/mirror/mirror-build.js';
+import { mirrorRoot, readJson } from '../../src/services/mirror/mirror-snapshot.js';
+import { expectInvalid, expectParity, resultText } from '../records/fixtures.js';
+import {
+  csv,
+  fixtureArchive,
+  installFixtureSignatures,
+  omittedMarkers,
+} from './archive-fixture.js';
+
+let directory: string;
+let restoreSignatures: () => unknown;
+const signal = () => new AbortController().signal;
+const ohio = { source: 'oh_births', last_name: "O'North" };
+
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'genealogy-mirror-test-'));
+  vi.stubEnv('GENEALOGY_MIRROR_PATH', directory);
+  vi.stubEnv('GENEALOGY_MIRROR_ENABLED', 'true');
+  vi.stubEnv('MCP_TRANSPORT_TYPE', 'stdio');
+  vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', undefined);
+  vi.setSystemTime(new Date('2026-06-15T12:00:00.000Z'));
+  restoreSignatures = installFixtureSignatures();
+});
+
+afterEach(async () => {
+  restoreSignatures();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  await rm(directory, { recursive: true, force: true });
+});
+
+it.each([
+  ['false', 'mirror_disabled', 'Select an available live source'],
+  ['true', 'mirror_not_ready', 'Initialize a compatible mirror'],
+])(
+  'reports a typed recovery when enabled=%s and no snapshot exists',
+  async (enabled, reason, hint) => {
+    vi.stubEnv('GENEALOGY_MIRROR_ENABLED', enabled);
+    const result = await runToolContract(searchRecordsTool, ohio);
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: { reason, recovery: { hint: expect.stringContaining(hint) } },
+        },
+      },
+    });
+    expect(resultText(result)).toContain(reason);
+    expect(resultText(result)).toContain(hint);
+  },
+);
+
+it('publishes all stores and applies FTS, policy, exact count and stable pagination before formatting', async () => {
+  const archive = fixtureArchive();
+  const manifest = await buildMirror('refresh', signal());
+  expect(Object.keys(manifest.sources)).toHaveLength(12);
+  expect(manifest.sources.oh_births).toMatchObject({
+    total: 10,
+    fileCounts: expect.arrayContaining([{ input: 10, accepted: 7, excluded: 3 }]),
+  });
+  expect(manifest.sources.va_birls).toMatchObject({
+    total: 8,
+    overlap: {
+      collapsed: 1,
+      cross_file_candidates: 3,
+      unequal_public_rows: 1,
+      same_file_multiplicity: 1,
+      missing_keys: 2,
+      input_rows: 9,
+      retained: 8,
+    },
+  });
+  const verified = await verifyMirror(signal());
+  expect(verified.sources.va_birls?.total).toBe(8);
+  const files = await readdir(mirrorRoot(), { recursive: true });
+  for (const file of files.filter(
+    (name) => name.endsWith('.sqlite') || name.endsWith('.sqlite-wal'),
+  )) {
+    const persisted = await readFile(join(mirrorRoot(), file));
+    for (const marker of omittedMarkers) expect(persisted.includes(marker)).toBe(false);
+  }
+
+  const references = await runToolContract(listReferenceTool, { topic: 'sources' });
+  expectParity(references);
+  expect(references.structuredContent).toMatchObject({
+    data: expect.arrayContaining([
+      expect.objectContaining({ id: 'oh_births', ready: true, loaded_rows: 10 }),
+    ]),
+  });
+  const query = {
+    ...ohio,
+    first_name: 'marie EVA',
+    year_from: 1924,
+    year_to: 1925,
+    place: 'new town',
+  };
+  const downloadsBeforeSearch = archive.downloads.length;
+  for (const [offset, name] of [
+    [0, "Éva-Marie O'North"],
+    [1, 'Marie Éva O’North'],
+  ] as const) {
+    const result = await runToolContract(searchRecordsTool, { ...query, limit: 1, offset });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      total: 2,
+      limit: 1,
+      offset,
+      has_more: offset === 0,
+      records: [
+        {
+          persons: [{ name, role: 'child' }],
+          details: {
+            release: {
+              url: expect.stringContaining('archive.org/details/'),
+              date: expect.any(String),
+            },
+          },
+        },
+      ],
+    });
+    if (offset === 0) expect(result.structuredContent).toHaveProperty('next_offset', 1);
+    else expect(result.structuredContent).not.toHaveProperty('next_offset');
+  }
+  const past = await runToolContract(searchRecordsTool, { ...query, offset: 4, limit: 3000 });
+  expectParity(past);
+  expect(past.structuredContent).toMatchObject({
+    total: 2,
+    offset: 4,
+    limit: 2000,
+    has_more: false,
+    records: [],
+  });
+  expect(resultText(past)).toContain('up to 2000 rows');
+  const empty = await runToolContract(searchRecordsTool, { ...query, last_name: 'Northw' });
+  expectParity(empty);
+  expect(empty.structuredContent).toMatchObject({ total: 0, records: [], has_more: false });
+  expect(resultText(empty)).toContain('widening the year range');
+  expectInvalid(
+    await runToolContract(searchRecordsTool, { ...ohio, last_name: '---' }),
+    'letter or number',
+  );
+  expectInvalid(await runToolContract(searchRecordsTool, { ...ohio, offset: -1 }), 'offset');
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'va_birls',
+      last_name: 'Pair',
+      place: 'Town',
+    }),
+    'unsupported',
+    'unsupported_filter',
+  );
+  const birls = await runToolContract(searchRecordsTool, { source: 'va_birls', last_name: 'Pair' });
+  expectParity(birls);
+  expect(birls.structuredContent).toMatchObject({
+    total: 1,
+    records: [{ details: { also_in_release: { file: expect.stringContaining('update') } } }],
+  });
+  expect(resultText(birls)).not.toContain('BIRLS-HIDDEN');
+  const separateParties = await runToolContract(searchRecordsTool, {
+    source: 'hi_marriages',
+    first_name: 'First',
+    last_name: 'Groom',
+  });
+  expectParity(separateParties);
+  expect(separateParties.structuredContent).toMatchObject({ total: 0, records: [] });
+  expect(archive.downloads).toHaveLength(downloadsBeforeSearch);
+});
+
+it('serves local opt-out only over stdio and marks provisional Missouri rows', async () => {
+  fixtureArchive();
+  vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'false');
+  await buildMirror('refresh', signal());
+  const local = await runToolContract(searchRecordsTool, { ...ohio, first_name: 'OH HIDDEN' });
+  expectParity(local);
+  expect(local.structuredContent).toMatchObject({ total: 3 });
+  for (const source of ['mo_births', 'mo_deaths']) {
+    const provisional = await runToolContract(searchRecordsTool, {
+      source,
+      last_name: 'Person',
+      year_from: 2022,
+    });
+    expectParity(provisional);
+    expect(provisional.structuredContent).toMatchObject({
+      total: 1,
+      records: [{ details: { provisional: true } }],
+    });
+    expect(resultText(provisional)).toContain('may contain errors or omissions');
+  }
+  vi.stubEnv('MCP_TRANSPORT_TYPE', 'http');
+  const hosted = await runToolContract(searchRecordsTool, ohio);
+  expect(hosted).toMatchObject({
+    isError: true,
+    structuredContent: { error: { data: { reason: 'mirror_not_ready' } } },
+  });
+  await buildMirror('refresh', signal());
+  const suppressed = await runToolContract(searchRecordsTool, { ...ohio, first_name: 'OH HIDDEN' });
+  expectParity(suppressed);
+  expect(suppressed.structuredContent).toMatchObject({ total: 0, records: [] });
+});
+
+it('resumes an interrupted first generation and atomically replaces it only after identity checks', async () => {
+  const archive = fixtureArchive();
+  const [main, update] = archive.files.filter((file) => file.source === 'va_birls');
+  if (!main || !update) throw new Error('Synthetic BIRLS files missing');
+  const controller = new AbortController();
+  archive.setIntercept((file) => {
+    if (file.name !== update.name) return;
+    controller.abort();
+    return new Response(null, { status: 503 });
+  });
+  await expect(buildMirror('refresh', controller.signal)).rejects.toHaveProperty(
+    'name',
+    'AbortError',
+  );
+  const pointer = join(mirrorRoot(), 'active.json');
+  expect(readJson(pointer)).toBeUndefined();
+  const stage = readJson(join(mirrorRoot(), 'building.json'));
+  expect(stage).toEqual(expect.stringMatching(/^generation-/));
+
+  let attempts = 0;
+  archive.setIntercept((file) => {
+    if (file.name !== update.name || ++attempts !== 1) return;
+    return new Response(null, { status: 429, headers: { 'Retry-After': '0' } });
+  });
+  await buildMirror('refresh', signal());
+  expect(attempts).toBe(2);
+  expect(archive.downloads.filter((file) => file === main.name)).toHaveLength(1);
+  expect(readJson(pointer)).toBe(stage);
+
+  const changed = csv('birls_update', [['Fixture', 'Changed', '', '1880', '1950', '', 'F']]);
+  archive.bytes.set(update.name, changed);
+  let pointerDuringFailure: unknown;
+  archive.setIntercept((file) => {
+    if (file.name !== update.name) return;
+    pointerDuringFailure = readJson(pointer);
+    return new Response(changed.replace('Changed', 'Corrupt'));
+  });
+  await expect(buildMirror('refresh', signal())).rejects.toThrow(ArchiveIdentityError);
+  expect(pointerDuringFailure).toBe(stage);
+  expect(readJson(pointer)).toBe(stage);
+  expect(await verifyMirror(signal())).toMatchObject({ sources: { va_birls: { total: 8 } } });
+
+  archive.setIntercept();
+  await buildMirror('refresh', signal());
+  expect(readJson(pointer)).not.toBe(stage);
+  const newest = await runToolContract(searchRecordsTool, {
+    source: 'va_birls',
+    last_name: 'Changed',
+  });
+  expectParity(newest);
+  expect(newest.structuredContent).toMatchObject({ total: 1 });
+});
+
+it('verifies a reviewed heading even when a UTF-8 BOM precedes the first quoted column', async () => {
+  const archive = fixtureArchive();
+  const main = archive.files.find((file) => file.layout === 'birls_main');
+  if (!main) throw new Error('Synthetic BIRLS main file missing');
+  archive.bytes.set(
+    main.name,
+    csv(
+      'birls_main',
+      [['BIRLS-HIDDEN-MAIN', 'Fixture', 'Comma, "Quoted"', '1880-01-02', '1950-03-04', 'F']],
+      true,
+    ),
+  );
+  await buildMirror('refresh', signal());
+  const result = await runToolContract(searchRecordsTool, {
+    source: 'va_birls',
+    last_name: 'Comma Quoted',
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    total: 1,
+    records: [{ persons: [{ name: 'Fixture Comma, "Quoted"', role: 'veteran' }] }],
+  });
+});

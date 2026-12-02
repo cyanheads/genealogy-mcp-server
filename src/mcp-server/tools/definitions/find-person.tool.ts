@@ -1,0 +1,64 @@
+/** @fileoverview Federated discovery with separate profile and documentary results. */
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { discover } from '../../../services/genealogy/discovery.js';
+import {
+  formatData,
+  optionalText,
+  readOnly,
+  year,
+} from '../../../services/genealogy/tool-fields.js';
+
+const outcome = z
+  .object({
+    source: z.string().describe('Attributable provider.'),
+    status: z
+      .enum(['ok', 'unavailable', 'skipped'])
+      .describe('Coverage or availability of the search.'),
+    reason: z.string().optional().describe('Reason for an unavailable or skipped source.'),
+    rows: z
+      .array(z.record(z.string(), z.unknown()))
+      .optional()
+      .describe('Visible source-native matches.'),
+    total: z.number().int().optional().describe('Visible match count when the source supplies it.'),
+    as_of: z.string().optional().describe('Snapshot publication date.'),
+    has_more: z.boolean().optional().describe('Further matches can be read by source search.'),
+    applied_filters: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe('Effective source query.'),
+    notices: z
+      .array(z.string())
+      .optional()
+      .describe('Source-specific notices and applicable coverage.'),
+  })
+  .describe('One attributed provider outcome.');
+export const findPersonTool = tool('genealogy_find_person', {
+  description:
+    'Find a person across WikiTree profiles and archival and US indexes. Returns up to ten results per eligible source with coverage and availability. Names in different sources may refer to different people.',
+  annotations: readOnly,
+  input: z.object({
+    first_name: optionalText.describe('Given name.'),
+    last_name: optionalText.describe('Family name.'),
+    birth_year: year.describe('Approximate birth year.'),
+    death_year: year.describe('Approximate death year.'),
+    place: optionalText.describe(
+      'Birthplace on WikiTree, event place on supporting record sources.',
+    ),
+    country: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z]{2}$/u)
+      .optional()
+      .describe('Two-letter country code for record coverage, such as US or NL.'),
+  }),
+  output: z.object({
+    query: z.record(z.string(), z.unknown()).describe('Search terms supplied by the caller.'),
+    profiles: outcome,
+    records: z.array(outcome).describe('One separate outcome per record index.'),
+    coverage: z
+      .array(z.record(z.string(), z.unknown()))
+      .describe('Geographic and historical coverage of each source.'),
+  }),
+  handler: (input, ctx) => discover(input, ctx.signal),
+  format: formatData,
+});

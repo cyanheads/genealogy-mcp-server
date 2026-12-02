@@ -1,0 +1,96 @@
+/** src/services/wikitree/read-people.ts — Validated getPeople responses and canonical key resolution. */
+
+import { z } from '@cyanheads/mcp-ts-core';
+import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import type { RawProfile } from './profile.js';
+import {
+  isVisible,
+  normalizeProfileKey,
+  parseWikiTree,
+  profileFields,
+  rawProfileSchema,
+  wikiTreeFailure,
+} from './profile.js';
+import { wikiRequest } from './wiki-request.js';
+
+const id = z
+  .union([z.int(), z.string().regex(/^-?\d+$/)])
+  .transform(Number)
+  .pipe(z.int());
+const peopleEnvelope = z.tuple([
+  z.object({
+    status: z.string().regex(/^(?:|Maximum number of profiles \(\d+\) reached\.)$/),
+    resultByKey: z.record(z.string(), z.object({ Id: id.nullish(), status: z.string().nullish() })),
+    people: z.union([z.record(z.string(), rawProfileSchema), z.array(rawProfileSchema)]),
+  }),
+]);
+
+/** Canonicalize a key at the service boundary, including non-tool consumers. */
+export function requireProfileKey(value: string | number): string {
+  const key = normalizeProfileKey(value);
+  if (key === undefined)
+    throw validationError('Supply a positive WikiTree numeric ID, page name, or profile link.');
+  return key;
+}
+
+/** Read profiles or one upstream walk page, validating per-key status even on aggregate success. */
+export async function readPeople(
+  keys: string[],
+  options: Record<string, string>,
+  signal: AbortSignal,
+) {
+  const [page] = parseWikiTree(
+    peopleEnvelope,
+    await wikiRequest(
+      'getPeople',
+      {
+        keys: [...new Set(keys)].join(','),
+        fields: profileFields,
+        ...options,
+      },
+      signal,
+    ),
+  );
+
+  const resolutions = new Map<string, number>();
+  for (const key of keys) {
+    const row = Object.hasOwn(page.resultByKey, key) ? page.resultByKey[key] : undefined;
+    if (!row) throw wikiTreeFailure();
+    if (
+      row.status &&
+      !['Invalid profile', 'Private profile', 'Profile not found'].includes(row.status)
+    )
+      throw wikiTreeFailure();
+    if (!row.status && row.Id && row.Id > 0) resolutions.set(key, row.Id);
+  }
+  return { resolutions, people: Object.values(page.people), hasMore: page.status !== '' };
+}
+
+/** Index rows by canonical person ID. */
+export function visiblePeople(people: RawProfile[], withholdLiving: boolean) {
+  return new Map(
+    people
+      .filter((profile) => isVisible(profile, withholdLiving))
+      .map((profile) => [profile.Id, profile]),
+  );
+}
+
+/** Resolve relationships in one provider batch before publishing their numeric IDs. */
+export async function resolveVisibleLinks(ids: Set<number>, signal: AbortSignal) {
+  const resolved = new Map<number, number>();
+  const keys = [...ids].map(String);
+  for (let start = 0; start < keys.length; start += 100) {
+    const { people, resolutions, hasMore } = await readPeople(
+      keys.slice(start, start + 100),
+      { fields: 'Id,Privacy,IsLiving,DeathDate,DeathDateDecade' },
+      signal,
+    );
+    if (hasMore) throw wikiTreeFailure();
+    const visible = visiblePeople(people, true);
+    for (const [key, canonical] of resolutions) {
+      const profile = visible.get(canonical);
+      if (profile && (profile.Privacy ?? 0) >= 50) resolved.set(Number(key), canonical);
+    }
+  }
+  return resolved;
+}

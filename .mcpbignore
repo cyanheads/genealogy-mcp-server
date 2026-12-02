@@ -12,6 +12,7 @@
 /scripts/
 /tests/
 /docs/
+/data/
 /changelog/
 /coverage/
 /.vitest/
