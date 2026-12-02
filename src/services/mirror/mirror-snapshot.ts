@@ -7,7 +7,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { open, readdir, rename, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { getServerConfig } from '../../config/server-config.js';
+import { getServerConfig, mirrorPath } from '../../config/server-config.js';
 import { mirrorSources } from './mirror-sources.js';
 import { lockSnapshot } from './snapshot-lock.js';
 
@@ -56,8 +56,7 @@ export type SourceSnapshot = z.infer<typeof sourceSnapshotSchema>;
 
 /** Separate protected and local-only opt-out generation namespaces. */
 export function mirrorRoot(): string {
-  const config = getServerConfig();
-  return join(config.mirrorPath, config.withholdLiving ? 'protected' : 'local-unprotected');
+  return join(mirrorPath(), getServerConfig().withholdLiving ? 'protected' : 'local-unprotected');
 }
 
 /** Read a small local JSON file; a missing marker means there is no snapshot or stage. */

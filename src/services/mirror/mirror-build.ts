@@ -111,6 +111,29 @@ function sameFiles(
   );
 }
 
+/** Whether a published generation was built under this cutoff from the same files for every source. */
+function snapshotMatches(
+  snapshot: Snapshot,
+  cutoff: number | undefined,
+  files: readonly MirrorFile[],
+  compareBytes: boolean,
+): boolean {
+  return (
+    snapshot.cutoff === cutoff &&
+    mirrorSources.every(({ id }) => {
+      const source = snapshot.sources[id];
+      return (
+        source !== undefined &&
+        sameFiles(
+          source.files,
+          files.filter((file) => file.source === id),
+          compareBytes,
+        )
+      );
+    })
+  );
+}
+
 /** Validate upstream metadata and publish all 12 verified, locally searchable stores together. */
 export async function buildMirror(
   mode: 'init' | 'refresh',
@@ -127,22 +150,7 @@ export async function buildMirror(
     const active = readSnapshot(root, withholdLiving);
     const cutoff = withholdLiving ? new Date().getUTCFullYear() - 100 : undefined;
     const selected = selectMirrorFiles(cutoff);
-    if (
-      mode === 'init' &&
-      active &&
-      active.manifest.cutoff === cutoff &&
-      mirrorSources.every(({ id }) => {
-        const source = active.manifest.sources[id];
-        return (
-          source &&
-          sameFiles(
-            source.files,
-            selected.filter((file) => file.source === id),
-            false,
-          )
-        );
-      })
-    ) {
+    if (mode === 'init' && active && snapshotMatches(active.manifest, cutoff, selected, false)) {
       await reclaimRetiredStores(root, withholdLiving, signal);
       return active.manifest;
     }
@@ -152,20 +160,7 @@ export async function buildMirror(
       signal,
       mode === 'refresh' || active !== undefined,
     );
-    if (
-      active?.manifest.cutoff === cutoff &&
-      active &&
-      mirrorSources.every(({ id }) => {
-        const source = active.manifest.sources[id];
-        return (
-          source &&
-          sameFiles(
-            source.files,
-            mirrorFiles.filter((file) => file.source === id),
-          )
-        );
-      })
-    ) {
+    if (active && snapshotMatches(active.manifest, cutoff, mirrorFiles, true)) {
       await reclaimRetiredStores(root, withholdLiving, signal);
       return active.manifest;
     }

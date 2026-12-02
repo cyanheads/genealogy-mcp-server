@@ -46,14 +46,14 @@
     "genealogy_mirror_path": {
       "type": "string",
       "title": "Archival mirror directory",
-      "description": "Absolute path to the mirror directory. Leave blank to use the default.",
+      "description": "Absolute path to the mirror directory, shared with the mirror CLI. Defaults to ~/.genealogy-mcp-server/mirror.",
       "default": "",
       "required": false
     },
     "genealogy_withhold_living": {
       "type": "string",
       "title": "Withhold living-person records",
-      "description": "Keep the historical privacy policy enabled. Explicit false is for private local stdio only.",
+      "description": "Withholds living people and birth, marriage, and divorce entries from the last 100 years. Only an explicit false over stdio turns it off.",
       "default": "true",
       "required": false
     }
