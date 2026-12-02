@@ -78,7 +78,7 @@ function visibleDistances(
   for (const row of people.values()) {
     for (const parentId of [row.Father, row.Mother]) {
       const parent = parentId ? people.get(parentId) : undefined;
-      if (!parent || (parent.Privacy != null && parent.Privacy < 50)) continue;
+      if (!parent || (parent.Privacy ?? 0) < 50) continue;
       const [from, to] = direction === 'ancestors' ? [row.Id, parent.Id] : [parent.Id, row.Id];
       const adjacent = edges.get(from);
       if (adjacent) adjacent.push(to);
@@ -99,19 +99,25 @@ function visibleDistances(
   return distances;
 }
 
-/** Follow upstream continuation, then validate the full path before returning connected rows. */
+type VisiblePage = { offset: number; limit: number };
+
+/** Read enough verified relatives for a page, or exhaust the walk when no page is given. */
 export async function walkPedigree(
   key: string,
   direction: 'ancestors' | 'descendants',
   generations: number,
   withholdLiving: boolean,
   signal: AbortSignal,
+  pageRequest?: VisiblePage,
 ) {
+  // Keep the upstream stride independent of the requested output size so offsets share one ordering.
+  const stride = pageRequest ? 100 : pageSize;
   const raw: RawProfile[] = [];
+  const published = new Map<number, { row: VisibleProfile; degrees: number }>();
   let root: VisibleProfile | undefined;
   let start = 0;
   let more: boolean;
-  const seen = new Set<number>();
+  const seen = new Map<number, RawProfile>();
   do {
     const page = await readPeople(
       [key],
@@ -119,7 +125,7 @@ export async function walkPedigree(
         [direction]: String(generations),
         fields:
           'Id,Name,Privacy,IsLiving,FirstName,RealName,MiddleName,LastNameAtBirth,LastNameCurrent,Prefix,Suffix,BirthDate,DeathDate,BirthDateDecade,DeathDateDecade,BirthLocation,DeathLocation,Father,Mother,Meta',
-        limit: String(pageSize),
+        limit: String(stride),
         start: String(start),
       },
       signal,
@@ -136,35 +142,60 @@ export async function walkPedigree(
     }
     let newIds = 0;
     for (const row of page.people) {
-      if (row.Id && !seen.has(row.Id)) {
+      const prior = row.Id ? seen.get(row.Id) : undefined;
+      if (row.Id && !prior) {
         newIds++;
-        seen.add(row.Id);
+        seen.set(row.Id, row);
+      } else if (withholdLiving && prior) {
+        const visible = isVisible(row, true);
+        if (
+          visible !== isVisible(prior, true) ||
+          (visible &&
+            ((row.Privacy ?? 0) >= 50 !== (prior.Privacy ?? 0) >= 50 ||
+              row.Father !== prior.Father ||
+              row.Mother !== prior.Mother))
+        ) {
+          throw incompleteWalk();
+        }
       }
       raw.push(row);
     }
     more = page.hasMore;
     if (more && !newIds) throw incompleteWalk();
-    start += pageSize;
+    start += stride;
+    if (!root) throw incompleteWalk();
+    if (pageRequest || !more) {
+      signal.throwIfAborted();
+      const visible = visiblePeople(raw, withholdLiving);
+      const distance = withholdLiving
+        ? visibleDistances(root.Id, visible, direction, generations)
+        : undefined;
+      for (const row of raw) {
+        if (!isVisible(row, withholdLiving) || row.Id === root.Id) continue;
+        const upstreamDepth = row.Meta?.Degrees;
+        if (upstreamDepth === undefined || upstreamDepth < 1 || upstreamDepth > generations) {
+          throw incompleteWalk();
+        }
+        const degrees = distance ? distance.get(row.Id) : upstreamDepth;
+        if (degrees === undefined) continue;
+        const previous = published.get(row.Id);
+        // Updating a known row preserves its position when later input proves another path.
+        if (!previous || degrees < previous.degrees) published.set(row.Id, { row, degrees });
+      }
+      if (pageRequest && published.size > pageRequest.offset + pageRequest.limit) break;
+    }
   } while (more);
   if (!root) throw incompleteWalk();
 
-  const visible = visiblePeople(raw, withholdLiving);
-  const distance = visibleDistances(root.Id, visible, direction, generations);
-  const published = new Map<number, { row: VisibleProfile; degrees: number }>();
-  for (const row of raw) {
-    if (!isVisible(row, withholdLiving) || row.Id === root.Id) continue;
-    const upstreamDepth = row.Meta?.Degrees;
-    if (upstreamDepth === undefined || upstreamDepth < 1 || upstreamDepth > generations)
-      throw incompleteWalk();
-    const degrees = withholdLiving ? distance.get(row.Id) : upstreamDepth;
-    if (degrees === undefined) continue;
-    const previous = published.get(row.Id);
-    if (!previous || degrees < previous.degrees) published.set(row.Id, { row, degrees });
-  }
+  const ordered = [...published.values()];
+  const selected = pageRequest
+    ? ordered.slice(pageRequest.offset, pageRequest.offset + pageRequest.limit)
+    : ordered;
+  const hasMore = pageRequest ? pageRequest.offset + selected.length < ordered.length : false;
 
   const offWalkParentIds = new Set<number>();
   if (withholdLiving && direction === 'descendants') {
-    for (const row of [root, ...[...published.values()].map(({ row }) => row)]) {
+    for (const row of [root, ...selected.map(({ row }) => row)]) {
       for (const parent of [row.Father, row.Mother]) {
         if (parent && parent > 0 && !seen.has(parent)) offWalkParentIds.add(parent);
       }
@@ -178,10 +209,11 @@ export async function walkPedigree(
     return row && (row.Privacy ?? 0) >= 50 ? row.Id : offWalkParents.get(id);
   };
   const openEnds = describeParents(root, parentLink).openEnds;
-  const people = [...published.values()].map(({ row, degrees }) => {
+  const people = selected.map(({ row, degrees }) => {
     const details = describeParents(row, parentLink);
     if (direction === 'descendants' || degrees < generations) openEnds.push(...details.openEnds);
     return { ...details.person, degrees };
   });
-  return { root: summarize(root), people, openEnds };
+  signal.throwIfAborted();
+  return { root: summarize(root), people, openEnds, hasMore };
 }

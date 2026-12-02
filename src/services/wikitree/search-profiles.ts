@@ -182,7 +182,9 @@ export async function searchProfiles(
       else omitted = true;
     }
     total = page.total;
-    start += page.matches.length;
+    // WikiTree can omit profiles inside a search window; their positions still count toward start.
+    if (page.matches.length < Math.min(limit, Math.max(0, total - start))) omitted = true;
+    start += limit;
     hasMore = page.matches.length > 0 && start < total;
   } while (hasMore && profiles.length < effectiveLimit);
 

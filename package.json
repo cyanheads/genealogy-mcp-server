@@ -56,7 +56,11 @@
     "vital-records",
     "mcp",
     "mcp-server",
-    "model-context-protocol"
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads"
   ],
   "author": "Casey Hand <casey@caseyjhand.com> (https://caseyjhand.com)",
   "homepage": "https://github.com/cyanheads/genealogy-mcp-server#readme",

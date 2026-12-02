@@ -4,21 +4,57 @@
   "version": "0.1.0",
   "description": "Search WikiTree family trees, Open Archives records and transcriptions, and US vital, veteran, and burial indexes via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/genealogy-mcp-server#readme",
   "repository": "https://github.com/cyanheads/genealogy-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["genealogy", "family-history", "wikitree", "open-archives", "vital-records", "mcp", "mcp-server", "model-context-protocol"],
+  "keywords": [
+    "genealogy",
+    "family-history",
+    "wikitree",
+    "open-archives",
+    "vital-records",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads"
+  ],
   "mcpServers": {
     "genealogy-mcp-server": {
       "command": "npx",
       "args": ["-y", "@cyanheads/genealogy-mcp-server"],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "GENEALOGY_MIRROR_ENABLED": "${user_config.genealogy_mirror_enabled}",
+        "GENEALOGY_MIRROR_PATH": "${user_config.genealogy_mirror_path}",
+        "GENEALOGY_WITHHOLD_LIVING": "${user_config.genealogy_withhold_living}"
       }
+    }
+  },
+  "userConfig": {
+    "genealogy_mirror_enabled": {
+      "type": "string",
+      "title": "Enable archival mirror",
+      "description": "Set to true to search the optional local SQLite indexes after initializing the mirror.",
+      "default": "false"
+    },
+    "genealogy_mirror_path": {
+      "type": "string",
+      "title": "Archival mirror directory",
+      "description": "Absolute path to the mirror directory. Leave blank to use the default.",
+      "default": ""
+    },
+    "genealogy_withhold_living": {
+      "type": "string",
+      "title": "Withhold living-person records",
+      "description": "Keep the historical privacy policy enabled. Explicit false is for private local stdio only.",
+      "default": "true"
     }
   }
 }

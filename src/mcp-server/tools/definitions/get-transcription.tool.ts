@@ -7,7 +7,11 @@ export const getTranscriptionTool = tool('genealogy_get_transcription', {
     'Read a transcribed Open Archives page in full, with the holding archive, inventory reference and scan link. Supply an ID from genealogy_search_transcriptions.',
   annotations: readOnly,
   input: z.object({
-    id: z.string().trim().min(1).describe('Page ID or canonical Open Archives transcription URL.'),
+    id: z
+      .string()
+      .trim()
+      .min(1)
+      .describe('Page ID or canonical URL from genealogy_search_transcriptions.'),
   }),
   output: z.object({
     source: z.string().describe('Transcription provider.'),
@@ -29,7 +33,7 @@ export const getTranscriptionTool = tool('genealogy_get_transcription', {
       .optional()
       .describe('Inventory number, title and URL.'),
     url: z.string().optional().describe('Public page URL.'),
-    scan_url: z.string().optional().describe('Source scan viewer URL.'),
+    scan_url: z.string().optional().describe('Source scan viewer URL, when supplied.'),
   }),
   handler: (input, ctx) => readTranscription(input.id, ctx.signal),
   format: formatData,

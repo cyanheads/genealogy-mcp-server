@@ -37,7 +37,7 @@ export function expectParity(
 ) {
   expect(result.isError, resultText(result)).not.toBe(true);
   const text = resultText(result);
-  const json = /^\x60\x60\x60json\n([\s\S]*?)\n\x60\x60\x60(?:\n|$)/.exec(text)?.[1];
+  const json = /^(`{3,})json\n([\s\S]*?)\n\1(?:\n|$)/u.exec(text)?.[2];
   expect(json).toBeDefined();
   expect(JSON.parse(json ?? '')).toEqual(JSON.parse(JSON.stringify(result.structuredContent)));
 }

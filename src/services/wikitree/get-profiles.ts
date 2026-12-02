@@ -25,13 +25,13 @@ export const getProfilesInput = z.object({
     .array(profileKeySchema)
     .nonempty()
     .describe(
-      'WikiTree numeric IDs, page names, or profile links in order. The first 100 are processed.',
+      'WikiTree numeric IDs, page names, or profile links from genealogy_search_profiles. The first 100 are processed in order.',
     ),
   include: z
     .array(z.enum(['biography', 'categories']))
     .optional()
     .describe(
-      'Optional evidence. Categories are fetched for the first ten distinct resolved profiles.',
+      'Choose biography for wiki-markup text or categories for category titles. Categories cover the first ten distinct resolved profiles.',
     ),
 });
 

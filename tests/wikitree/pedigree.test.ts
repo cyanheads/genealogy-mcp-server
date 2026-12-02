@@ -24,6 +24,117 @@ function ancestor(id: number, degrees: number, fields: Record<string, unknown> =
 }
 
 describe('genealogy_get_relatives', () => {
+  it('stops after a verified continuation, preserving the visible prefix across offsets', async () => {
+    const fetchMock = mockWikiTree((query) => {
+      if (!query.has('descendants')) {
+        const key = Number(query.get('keys'));
+        expect([90, 91]).toContain(key);
+        return peoplePage({ [key]: { Id: key } }, [person(key)]);
+      }
+      const start = Number(query.get('start'));
+      const stride = Number(query.get('limit'));
+      if (start === 0)
+        return peoplePage(
+          { 1: { Id: 1 } },
+          [
+            person(1),
+            ancestor(2, 2, { Father: 6 }),
+            ancestor(3, 1, { Father: 1, Mother: 90 }),
+            ancestor(4, 1, { Father: 1, Mother: 91 }),
+          ],
+          more,
+        );
+      if (start === stride)
+        return peoplePage({ 1: { Id: 1 } }, [ancestor(5, 1, { Father: 1, IsLiving: 1 })], more);
+      if (start === 2 * stride)
+        return peoplePage({ 1: { Id: 1 } }, [ancestor(6, 1, { Father: 1 })], more);
+      return new Response(null, { status: 403 });
+    });
+    const input = { id: 1, direction: 'descendants', limit: 1 } as const;
+    const first = await runToolContract(getRelativesTool, input);
+    expectParity(first);
+    expect(first.structuredContent).toMatchObject({
+      people: [{ id: 3, mother_id: 90 }],
+      has_more: true,
+      next_offset: 1,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const second = await runToolContract(getRelativesTool, { ...input, offset: 1 });
+    expectParity(second);
+    expect(second.structuredContent).toMatchObject({
+      people: [{ id: 4 }],
+      has_more: true,
+      next_offset: 2,
+    });
+    const third = await runToolContract(getRelativesTool, { ...input, offset: 2, limit: 1 });
+    expectParity(third);
+    expect(third.structuredContent).toMatchObject({
+      people: [{ id: 2, father_id: 6 }],
+      has_more: true,
+      next_offset: 3,
+    });
+    expect(
+      fetchMock.mock.calls.filter(([url]) => url.searchParams.has('descendants')),
+    ).toHaveLength(7);
+    expect(
+      fetchMock.mock.calls
+        .filter(([url]) => !url.searchParams.has('descendants'))
+        .map(([url]) => url.searchParams.get('keys')),
+    ).toEqual(['90', '91']);
+  });
+
+  it('returns a nonretryable permission error for a provider-declined traversal', async () => {
+    const fetchMock = mockWikiTree(() =>
+      peoplePage({ 'Fixture-7': { Id: 7, status: 'Ancestor/Descendant permission denied.' } }, [
+        person(-1, { FirstName: 'Private person data' }),
+      ]),
+    );
+    const result = await runToolContract(getRelativesTool, {
+      id: 'Fixture-7',
+      direction: 'descendants',
+      generations: 10,
+    });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.Forbidden,
+          data: {
+            reason: 'pedigree_permission_denied',
+            retryable: false,
+            recovery: { hint: expect.stringContaining('public WikiTree profile') },
+          },
+        },
+      },
+    });
+    expect(resultText(result)).toContain('different starting profile');
+    expect(resultText(result)).not.toContain('Private person data');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects conflicting privacy evidence for a repeated profile before publishing it', async () => {
+    mockWikiTree((query) => {
+      if (query.get('start') === '0')
+        return peoplePage({ 1: { Id: 1 } }, [person(1), ancestor(2, 1, { Father: 1 })], more);
+      return peoplePage({ 1: { Id: 1 } }, [
+        ancestor(2, 1, { Father: 1, IsLiving: 1 }),
+        ancestor(3, 1, { Father: 1 }),
+      ]);
+    });
+    const result = await runToolContract(getRelativesTool, {
+      id: 1,
+      direction: 'descendants',
+      limit: 1,
+    });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { data: { reason: 'walk_incomplete' } },
+      },
+    });
+    expect(resultText(result)).not.toContain('Fixture-2');
+  });
+
   it('applies a single deadline across continuation pages', async () => {
     const deadline = new AbortController();
     const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -91,7 +202,7 @@ describe('genealogy_get_relatives', () => {
         action: 'getPeople',
         keys: '1',
         ancestors: '3',
-        limit: '1000',
+        limit: '100',
       });
       expect(query.get('fields')).toContain('Meta');
       if (query.get('start') === '0')
@@ -104,7 +215,7 @@ describe('genealogy_get_relatives', () => {
           ],
           more,
         );
-      expect(query.get('start')).toBe('1000');
+      expect(query.get('start')).toBe('100');
       return peoplePage({ 1: { Id: 1 } }, [
         ancestor(3, 2, { Father: 4 }),
         ancestor(4, 3, { Father: 1 }),
@@ -278,6 +389,39 @@ describe('genealogy_get_relatives', () => {
 });
 
 describe('genealogy_find_common_ancestors', () => {
+  it('keeps the typed denial from the second walk when cancelling the first walk', async () => {
+    vi.stubGlobal('fetch', (url: URL, options: RequestInit) => {
+      if (url.searchParams.get('keys') === '42') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage(
+              {
+                42: { Id: 42, status: 'Ancestor/Descendant permission denied.' },
+              },
+              [],
+            ),
+          ),
+        );
+      }
+      const signal = options.signal;
+      return new Promise<Response>((_, reject) => {
+        if (signal?.aborted) reject(signal.reason);
+        else signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const result = await runToolContract(findCommonAncestorsTool, { a: 41, b: 42 });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.Forbidden,
+          data: { reason: 'pedigree_permission_denied', retryable: false },
+        },
+      },
+    });
+    expect(resultText(result)).toContain('different starting profile');
+  });
+
   it('excludes a shared visible ancestor reached only through a hidden profile on one side', async () => {
     mockWikiTree((query) => {
       if (query.get('keys') === '41') {

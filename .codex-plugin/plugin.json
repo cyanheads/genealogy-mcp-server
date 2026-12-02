@@ -3,14 +3,27 @@
   "version": "0.1.0",
   "description": "Search WikiTree family trees, Open Archives records and transcriptions, and US vital, veteran, and burial indexes via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/genealogy-mcp-server#readme",
   "repository": "https://github.com/cyanheads/genealogy-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["genealogy", "family-history", "wikitree", "open-archives", "vital-records", "mcp", "mcp-server", "model-context-protocol"],
+  "keywords": [
+    "genealogy",
+    "family-history",
+    "wikitree",
+    "open-archives",
+    "vital-records",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads"
+  ],
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "genealogy-mcp-server",

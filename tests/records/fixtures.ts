@@ -24,7 +24,7 @@ export function resultText(result: Result) {
 export function expectParity(result: Result) {
   const text = resultText(result);
   expect(result.isError, text).not.toBe(true);
-  const markdown = /^(`{3,})json\n([\s\S]*)\n\1$/u.exec(text);
+  const markdown = /^(`{3,})json\n([\s\S]*?)\n\1(?:\n|$)/u.exec(text);
   expect(JSON.parse(markdown?.[2] ?? '')).toEqual(
     JSON.parse(JSON.stringify(result.structuredContent)),
   );

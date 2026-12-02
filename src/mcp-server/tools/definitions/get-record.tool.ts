@@ -11,7 +11,7 @@ export const getRecordTool = tool('genealogy_get_record', {
       .string()
       .trim()
       .min(1)
-      .describe('archive_code:identifier or canonical Open Archives record URL.'),
+      .describe('archive_code:identifier or canonical URL from genealogy_search_records.'),
   }),
   output: z.object({
     source: z.string().describe('Record provider.'),
@@ -26,7 +26,7 @@ export const getRecordTool = tool('genealogy_get_record', {
     event: z
       .record(z.string(), z.unknown())
       .optional()
-      .describe('First event and original attributes.'),
+      .describe('First event and original attributes, when the record has an event.'),
     additional_events: z
       .array(z.record(z.string(), z.unknown()))
       .optional()

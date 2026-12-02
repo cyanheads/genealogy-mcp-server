@@ -95,7 +95,7 @@ function defaultCsv(file: MirrorFile) {
     case 'mn_modern':
       return csv(file.layout, [['Fixture', 'Person', '1919', 'MN-HIDDEN']]);
     case 'vt':
-      return csv(file.layout, [['Fixture', 'Person', '1919', 'VT-HIDDEN', '']]);
+      return '\ufeffFirstName,LastName,DOD_Year,Father Last Name\r\nFixture,Person,1919,VT-HIDDEN",\r\n';
     case 'oh':
       if (!file.name.includes('1921-1925'))
         return csv(file.layout, [['Fixture', 'Person', '1919', 'New Town']]);

@@ -8,8 +8,12 @@ import { missingRootGuidance, openEndSchema, walkPedigree } from './walk-pedigre
 
 /** Starting profiles and maximum ancestor depth for both walks. */
 export const findCommonAncestorsInput = z.object({
-  a: profileKeySchema.describe('First WikiTree numeric ID, page name, or profile link.'),
-  b: profileKeySchema.describe('Second WikiTree numeric ID, page name, or profile link.'),
+  a: profileKeySchema.describe(
+    'First WikiTree numeric ID, page name, or profile link from genealogy_search_profiles.',
+  ),
+  b: profileKeySchema.describe(
+    'Second WikiTree numeric ID, page name, or profile link from genealogy_search_profiles.',
+  ),
   generations: z
     .int()
     .min(1)

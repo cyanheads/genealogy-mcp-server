@@ -17,6 +17,29 @@ afterEach(() => {
 });
 
 describe('genealogy_search_profiles', () => {
+  it('advances by the searched upstream window when a middle entry is omitted', async () => {
+    const slots = [person(1), undefined, person(3), person(4), person(5)];
+    mockWikiTree((q) => {
+      const start = Number(q.get('start')),
+        limit = Number(q.get('limit'));
+      return [
+        {
+          status: 0,
+          start,
+          limit,
+          total: slots.length,
+          matches: slots.slice(start, start + limit).filter(Boolean),
+        },
+      ];
+    });
+    const result = await runToolContract(searchProfilesTool, { last_name: 'Fixture', limit: 3 });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      profiles: [{ id: 1 }, { id: 3 }, { id: 4 }],
+      next_offset: 4,
+      has_more: true,
+    });
+  });
   it('withholds invalid calendar evidence while preserving a real partial date', async () => {
     mockWikiTree(() => [
       {

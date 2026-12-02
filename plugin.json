@@ -19,6 +19,10 @@
     "vital-records",
     "mcp",
     "mcp-server",
-    "model-context-protocol"
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads"
   ]
 }

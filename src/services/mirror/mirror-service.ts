@@ -5,12 +5,11 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { invalidParams, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-import type { SqlValue } from '@cyanheads/mcp-ts-core/mirror';
 import { getServerConfig } from '../../config/server-config.js';
 import { type RecordPage, type RecordQuery, recordSchema } from '../genealogy/records.js';
+import { readMirrorRows, reserveMirrorReader } from './mirror-reader.js';
 import { mirrorRoot, readSnapshot } from './mirror-snapshot.js';
 import { mirrorSources } from './mirror-sources.js';
-import { sourceStore } from './mirror-store.js';
 import { nameTokens } from './project-row.js';
 import { lockSnapshot } from './snapshot-lock.js';
 
@@ -29,12 +28,6 @@ export function mirrorStatus(source: string): { total: number; as_of: string } |
 export function mirrorReady(): boolean {
   const config = getServerConfig();
   return config.mirrorEnabled && readSnapshot(mirrorRoot(), config.withholdLiving) !== undefined;
-}
-
-interface StoredRow {
-  body: string;
-  duplicate_file_index: number | null;
-  file_index: number;
 }
 
 function matchExpression(input: RecordQuery): string {
@@ -71,6 +64,8 @@ export async function searchMirror(input: RecordQuery, signal: AbortSignal): Pro
       reason: 'mirror_disabled',
       source: descriptor.id,
     });
+  using _reader = await reserveMirrorReader(signal);
+  signal.throwIfAborted();
   const root = mirrorRoot();
   using pin = existsSync(root) ? await lockSnapshot(root, 'read', signal) : undefined;
   const entry = pin && readSnapshot(root, config.withholdLiving)?.manifest.sources[descriptor.id];
@@ -80,81 +75,60 @@ export async function searchMirror(input: RecordQuery, signal: AbortSignal): Pro
       { reason: 'mirror_not_ready', source: descriptor.id },
     );
   }
-  const conditions = ['rowid IN (SELECT rowid FROM records_fts WHERE records_fts MATCH ?)'];
-  const args: SqlValue[] = [matchExpression(input)];
-  if (input.year_from !== undefined) {
-    conditions.push('year >= ?');
-    args.push(input.year_from);
-  }
-  if (input.year_to !== undefined) {
-    conditions.push('year <= ?');
-    args.push(input.year_to);
-  }
-  const where = conditions.join(' AND ');
-  const store = sourceStore(join(root, entry.storage, `${descriptor.id}.sqlite`));
-  try {
-    const db = await store.raw();
-    signal.throwIfAborted();
-    const { total, rows } = db.transaction(() => {
-      const total = db
-        .prepare<{ total: number }>(`SELECT COUNT(*) AS total FROM records WHERE ${where}`)
-        .get(...args);
-      if (!total) throw new Error('Mirror count query did not return a row.');
-      const rows = db
-        .prepare<StoredRow>(`
-        SELECT body, file_index, duplicate_file_index FROM records WHERE ${where}
-        ORDER BY rowid LIMIT ? OFFSET ?
-      `)
-        .all(...args, input.limit, input.offset);
-      return { total: total.total, rows };
-    });
-    signal.throwIfAborted();
-    let provisional = false;
-    const records = rows.map((row) => {
-      const record = recordSchema.parse(JSON.parse(row.body));
-      const file = entry.files[row.file_index];
-      if (!file) throw new Error('Mirror record refers to an unknown release.');
-      const url = `https://archive.org/details/${encodeURIComponent(file.item)}`;
-      record.url = url;
-      record.details.release = { date: file.date, file: file.name, url };
-      if (row.duplicate_file_index !== null) {
-        const duplicate = entry.files[row.duplicate_file_index];
-        if (!duplicate) throw new Error('Mirror record refers to an unknown duplicate release.');
-        record.details.also_in_release = {
-          date: duplicate.date,
-          file: duplicate.name,
-          url: `https://archive.org/details/${encodeURIComponent(duplicate.item)}`,
-        };
-      }
-      if (file.name.includes('Provisional')) {
-        provisional = true;
-        record.details.provisional = true;
-      }
-      return record;
-    });
-    const next = input.offset + records.length;
-    const has_more = next < total;
-    const notices = [];
-    if (provisional)
-      notices.push(
-        `Missouri’s provisional 2022 ${descriptor.kind} index may contain errors or omissions.`,
-      );
-    if (total === 0)
-      notices.push(
-        'Try widening the year range, removing a place filter, or searching with fewer name words.',
-      );
-    return {
-      source: descriptor.id,
-      total,
+  const { total, rows } = await readMirrorRows(
+    {
+      path: join(root, entry.storage, `${descriptor.id}.sqlite`),
+      match: matchExpression(input),
       limit: input.limit,
       offset: input.offset,
-      as_of: entry.asOf,
-      has_more,
-      ...(has_more && { next_offset: next }),
-      records,
-      ...(notices.length && { notices }),
-    };
-  } finally {
-    await store.close();
-  }
+      yearFrom: input.year_from,
+      yearTo: input.year_to,
+    },
+    signal,
+  );
+  let provisional = false;
+  const records = rows.map((row) => {
+    const record = recordSchema.parse(JSON.parse(row.body));
+    const file = entry.files[row.file_index];
+    if (!file) throw new Error('Mirror record refers to an unknown release.');
+    const url = `https://archive.org/details/${encodeURIComponent(file.item)}`;
+    record.url = url;
+    record.details.release = { date: file.date, file: file.name, url };
+    if (row.duplicate_file_index !== null) {
+      const duplicate = entry.files[row.duplicate_file_index];
+      if (!duplicate) throw new Error('Mirror record refers to an unknown duplicate release.');
+      record.details.also_in_release = {
+        date: duplicate.date,
+        file: duplicate.name,
+        url: `https://archive.org/details/${encodeURIComponent(duplicate.item)}`,
+      };
+    }
+    if (file.name.includes('Provisional')) {
+      provisional = true;
+      record.details.provisional = true;
+    }
+    return record;
+  });
+  const next = input.offset + records.length;
+  const has_more = next < total;
+  const notices = [];
+  if (provisional)
+    notices.push(
+      `Missouri’s provisional 2022 ${descriptor.kind} index may contain errors or omissions.`,
+    );
+  if (total === 0)
+    notices.push(
+      'Try widening the year range, removing a place filter, or searching with fewer name words.',
+    );
+  return {
+    source: descriptor.id,
+    total,
+    limit: input.limit,
+    offset: input.offset,
+    as_of: entry.asOf,
+    has_more,
+    ...(has_more && { next_offset: next }),
+    records,
+    ...(notices.length && { notices }),
+  };
 }

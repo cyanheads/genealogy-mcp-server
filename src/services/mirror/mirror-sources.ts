@@ -224,19 +224,19 @@ export const mirrorFiles: MirrorFile[] = [
       'Reclaim_The_Records_-_2016_Minnesota_Death_file.csv',
       54815972,
       '9df75630a4b92632559a05ea2709befe',
-      'mn_modern',
+      'mn_2019',
     ],
     [
       'Reclaim_The_Records_-_2017_Minnesota_Death_file.csv',
       56499796,
       'ad8b0678be1b0937f35f4585cfa9310f',
-      'mn_modern',
+      'mn_2019',
     ],
     [
       'Reclaim_The_Records_-_2018_Minnesota_Death_file.csv',
       58098899,
       '5197e422e1d64dadda1d39ea849f394e',
-      'mn_modern',
+      'mn_2019',
     ],
     [
       'Reclaim_The_Records_-_2019_Minnesota_Death_file.csv',

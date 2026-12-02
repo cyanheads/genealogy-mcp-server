@@ -1,5 +1,6 @@
 /** @fileoverview Search Open Archives transcribed pages by phrase or wildcard and filter by archive or inventory span. */
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   formatData,
   limit,
@@ -11,8 +12,17 @@ import {
 import { searchTranscriptions } from '../../../services/open-archives/transcriptions.js';
 export const searchTranscriptionsTool = tool('genealogy_search_transcriptions', {
   description:
-    'Search Open Archives transcribed pages by phrase or wildcard and filter by archive or inventory span. Pass a result ID to genealogy_get_transcription for full text.',
+    'Search the text of Open Archives pages by word, phrase, or wildcard. Filter by holding archive or inventory years and pass an ID to genealogy_get_transcription for the full page. Continue with next_offset when present.',
   annotations: readOnly,
+  errors: [
+    {
+      reason: 'page_out_of_range',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'The requested offset exceeds the accessible transcription search window.',
+      recovery: 'Narrow by archive, inventory, or years and restart at offset zero.',
+      thrownBy: 'service',
+    },
+  ],
   input: z.object({
     query: z
       .string()

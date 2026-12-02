@@ -21,6 +21,26 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "GENEALOGY_MIRROR_ENABLED",
+          "description": "Set to true to search the optional local SQLite indexes after initializing the mirror.",
+          "format": "string",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "GENEALOGY_MIRROR_PATH",
+          "description": "Absolute path to the mirror directory. Leave blank to use the default.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "GENEALOGY_WITHHOLD_LIVING",
+          "description": "Keep the historical privacy policy enabled. Explicit false is for private local stdio only.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {
@@ -62,6 +82,12 @@
           "default": "/mcp"
         },
         {
+          "name": "MCP_PUBLIC_URL",
+          "description": "Public origin for deployments behind a TLS-terminating reverse proxy.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
           "name": "MCP_AUTH_MODE",
           "description": "Authentication mode to use: 'none', 'jwt', or 'oauth'.",
           "format": "string",
@@ -74,6 +100,19 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "GENEALOGY_MIRROR_ENABLED",
+          "description": "Set to true to search the optional local SQLite indexes after initializing the mirror.",
+          "format": "string",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "GENEALOGY_MIRROR_PATH",
+          "description": "Absolute path to the mirror directory. Leave blank to use the default.",
+          "format": "string",
+          "isRequired": false
         }
       ],
       "transport": {

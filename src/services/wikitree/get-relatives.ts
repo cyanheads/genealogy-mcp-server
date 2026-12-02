@@ -18,7 +18,9 @@ const pageCap = 1_000;
 /** The family direction accepts only one generation and needs no generation input. */
 export const getRelativesInput = z
   .object({
-    id: profileKeySchema.describe('WikiTree numeric ID, page name, or profile link.'),
+    id: profileKeySchema.describe(
+      'WikiTree numeric ID, page name, or profile link from genealogy_search_profiles.',
+    ),
     direction: direction.describe('Follow parents, children, or immediate family roles.'),
     generations: z
       .int()
@@ -87,7 +89,12 @@ export const getRelativesOutput = z.object({
     .describe('Number of visible relatives on this page.'),
   has_more: z.boolean().optional().describe('Whether another visible page is available.'),
   next_offset: z.int().nonnegative().optional().describe('Offset for the next page.'),
-  people: z.array(relative).optional().describe('Visible relatives on this page.'),
+  people: z
+    .array(relative)
+    .optional()
+    .describe(
+      'Visible relatives on this page. Pedigree rows are ordered by the upstream page where their visible path is first established.',
+    ),
   marriages: z
     .array(marriageSchema)
     .optional()
@@ -98,7 +105,7 @@ export const getRelativesOutput = z.object({
     .describe('Unavailable parent slots for the root and relevant people on this page.'),
 });
 
-/** Read immediate family or a completed ancestor/descendant walk, then page the visible result. */
+/** Read immediate family or one page of a privacy-verified pedigree. */
 export async function getRelatives(
   input: z.infer<typeof getRelativesInput>,
   signal: AbortSignal,
@@ -106,19 +113,23 @@ export async function getRelatives(
   const key = requireProfileKey(input.id);
   const withholdLiving = getServerConfig().withholdLiving;
   const generations = input.generations ?? 3;
+  const limit = Math.min(input.limit, pageCap);
   const family =
     input.direction === 'family' ? await readFamily(key, withholdLiving, signal) : undefined;
-  const walk =
+  const pedigree =
     input.direction === 'family'
-      ? family
-      : await walkPedigree(key, input.direction, generations, withholdLiving, signal);
+      ? undefined
+      : await walkPedigree(key, input.direction, generations, withholdLiving, signal, {
+          offset: input.offset,
+          limit,
+        });
+  const walk = family ?? pedigree;
   if (!walk) return { source, found: false, guidance: missingRootGuidance };
 
-  const limit = Math.min(input.limit, pageCap);
-  const people = walk.people.slice(input.offset, input.offset + limit);
+  const people = pedigree?.people ?? walk.people.slice(input.offset, input.offset + limit);
   const visibleIds = new Set(people.map((row) => row.id));
   const next = input.offset + people.length;
-  const hasMore = next < walk.people.length;
+  const hasMore = pedigree?.hasMore ?? next < walk.people.length;
   return {
     source,
     root: walk.root,

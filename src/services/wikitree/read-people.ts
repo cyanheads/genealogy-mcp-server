@@ -1,7 +1,7 @@
 /** src/services/wikitree/read-people.ts — Validated getPeople responses and canonical key resolution. */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { forbidden, validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { RawProfile } from './profile.js';
 import {
   isVisible,
@@ -56,6 +56,15 @@ export async function readPeople(
   for (const key of keys) {
     const row = Object.hasOwn(page.resultByKey, key) ? page.resultByKey[key] : undefined;
     if (!row) throw wikiTreeFailure();
+    if (
+      row.status === 'Ancestor/Descendant permission denied.' &&
+      (options.ancestors || options.descendants)
+    ) {
+      throw forbidden('WikiTree declined permission to traverse the starting profile.', {
+        reason: 'pedigree_permission_denied',
+        retryable: false,
+      });
+    }
     if (
       row.status &&
       !['Invalid profile', 'Private profile', 'Profile not found'].includes(row.status)

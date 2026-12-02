@@ -3,9 +3,14 @@
   "name": "genealogy-mcp-server",
   "version": "0.1.0",
   "description": "Search WikiTree family trees, Open Archives records and transcriptions, and US vital, veteran, and burial indexes via MCP. STDIO or Streamable HTTP.",
-  "author": { "name": "cyanheads" },
+  "author": {
+    "name": "cyanheads"
+  },
   "homepage": "https://github.com/cyanheads/genealogy-mcp-server#readme",
-  "repository": { "type": "git", "url": "https://github.com/cyanheads/genealogy-mcp-server" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cyanheads/genealogy-mcp-server"
+  },
   "license": "Apache-2.0",
   "server": {
     "type": "node",
@@ -16,14 +21,41 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "NODE_ENV": "production",
+        "GENEALOGY_MIRROR_ENABLED": "${user_config.genealogy_mirror_enabled}",
+        "GENEALOGY_MIRROR_PATH": "${user_config.genealogy_mirror_path}",
+        "GENEALOGY_WITHHOLD_LIVING": "${user_config.genealogy_withhold_living}"
       }
     }
   },
   "compatibility": {
-    "runtimes": { "node": ">=24.0.0" }
+    "runtimes": {
+      "node": ">=24.0.0"
+    }
   },
   "tools_generated": true,
   "prompts_generated": true,
-  "user_config": {}
+  "user_config": {
+    "genealogy_mirror_enabled": {
+      "type": "string",
+      "title": "Enable archival mirror",
+      "description": "Set to true to search the optional local SQLite indexes after initializing the mirror.",
+      "default": "false",
+      "required": false
+    },
+    "genealogy_mirror_path": {
+      "type": "string",
+      "title": "Archival mirror directory",
+      "description": "Absolute path to the mirror directory. Leave blank to use the default.",
+      "default": "",
+      "required": false
+    },
+    "genealogy_withhold_living": {
+      "type": "string",
+      "title": "Withhold living-person records",
+      "description": "Keep the historical privacy policy enabled. Explicit false is for private local stdio only.",
+      "default": "true",
+      "required": false
+    }
+  }
 }

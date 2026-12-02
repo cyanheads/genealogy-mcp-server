@@ -261,6 +261,8 @@ async function* filePages(
   const parser = parse({
     encoding: 'latin1',
     max_record_size: 1024 * 1024,
+    // The Vermont export is unquoted and contains literal quotes inside fields.
+    quote: file.layout === 'vt' ? false : undefined,
     skip_empty_lines: true,
     relax_column_count: file.layout === 'vt',
   });
@@ -309,6 +311,8 @@ async function* filePages(
   function decode(field: string): string {
     if (!/[^\p{ASCII}]/u.test(field)) return field;
     const bytes = Buffer.from(field, 'latin1');
+    // The Minnesota 2020 YTD release uses Windows-1252 throughout.
+    if (file.layout === 'mn_modern') return windows1252.decode(bytes);
     try {
       return utf8.decode(bytes);
     } catch {
@@ -332,6 +336,9 @@ async function* filePages(
         !(file.layout === 'vt' && row.length === width + 1 && row[width] === '')
       ) {
         throw new ArchiveIdentityError(`Unexpected CSV column count for ${file.name}.`);
+      }
+      if (file.layout === 'vt' && row.some((field) => field.trimStart().startsWith('"'))) {
+        throw new ArchiveIdentityError(`Unexpected quoted Vermont CSV field in ${file.name}.`);
       }
       ordinal++;
       if (ordinal <= resume.ordinal) continue;

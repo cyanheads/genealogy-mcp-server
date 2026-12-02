@@ -7,6 +7,14 @@ import {
 } from '@cyanheads/mcp-ts-core/errors';
 import { type Pacer, withRetry } from '@cyanheads/mcp-ts-core/utils';
 
+/** Error details may carry a delay or an HTTP date supplied by the provider. */
+function retryAdvice(value: string | null): string | undefined {
+  if (value === null) return undefined;
+  if (/^\d+$/.test(value)) return Number.isSafeInteger(Number(value)) ? value : undefined;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toUTCString() === value ? value : undefined;
+}
+
 /** HTTP status is retained for provider-specific misses without echoing URLs or upstream bodies. */
 export function requestJson(
   url: URL,
@@ -85,7 +93,7 @@ export function requestJsonResponse(url: URL, pacer: Pacer, signal: AbortSignal,
                 status,
                 reason,
                 retryable,
-                retryAfter: response.headers.get('retry-after') ?? undefined,
+                retryAfter: retryAdvice(response.headers.get('retry-after')),
               });
             }
             body = await response.text();

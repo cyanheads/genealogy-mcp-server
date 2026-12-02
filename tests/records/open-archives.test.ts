@@ -72,12 +72,13 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
           Source: {
             SourceType: 'Doopboek',
             SourcePlace: { Place: 'Fixture County' },
-            SourceDigitalOriginal: scan,
+            SourceDigitalOriginal: 'javascript:alert(1)',
             SourceReference: {
               InstitutionName: 'Fixture Archive',
               Archive: '4',
               Collection: 'Baptisms',
               RegistryNumber: '17',
+              url: 'https://example.org/opaque-metadata',
             },
             SourceAvailableScans: { Scan: { Uri: scan, UriViewer: viewer } },
           },
@@ -138,6 +139,12 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
   if (!args?.url) throw new Error('Search did not return the record URL.');
   const detail = await runToolContract(getRecordTool, { record_id: args.url });
   expectParity(detail);
+  const citations = resultText(detail).split('\n\n').at(-1);
+  expect(citations?.split('\n')).toEqual([
+    '[Source](<https://www.openarchieven.nl/abc:fixture-17>)',
+    `[Scan](<${scan}>)`,
+    `[Source citation](<${viewer}>)`,
+  ]);
   expect(detail.structuredContent).toMatchObject({
     record_id: 'abc:fixture-17',
     found: true,
@@ -266,16 +273,37 @@ it('keeps search date positions when the provider sends a missing year or month'
   ]);
 });
 
-it('reports permanent HTTP failures without the requested name or upstream body', async () => {
-  const fetch = mockFetch(() => new Response('Private source body', { status: 403 }));
+it('reports permanent HTTP failures without the requested name, upstream body or invalid retry advice', async () => {
+  const fetch = mockFetch(
+    () =>
+      new Response('Private source body', {
+        status: 403,
+        headers: { 'Retry-After': 'Private header value' },
+      }),
+  );
   const result = await runToolContract(searchRecordsTool, {
     source: 'openarchieven',
     last_name: 'PrivateFixture',
   });
   expectInvalid(result, 'Open Archives returned HTTP 403', 'upstream_rejected');
-  expect(JSON.stringify(result)).not.toMatch(/PrivateFixture|Private source body/);
+  expect(JSON.stringify(result)).not.toMatch(
+    /PrivateFixture|Private source body|Private header value/,
+  );
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it.each(['120', 'Sun, 06 Nov 1994 08:49:37 GMT'])(
+  'preserves valid provider retry advice %s',
+  async (value) => {
+    mockFetch(() => new Response(null, { status: 403, headers: { 'Retry-After': value } }));
+    const result = await runToolContract(searchRecordsTool, {
+      source: 'openarchieven',
+      last_name: 'Fixture',
+    });
+    expect(result.structuredContent).toMatchObject({ error: { data: { retryAfter: value } } });
+    expect(resultText(result)).toContain(value);
+  },
+);
 
 it('distinguishes invalid archive arguments, out-of-window and empty pages, and missing IDs', async () => {
   const fetch = mockFetch((url) => {
@@ -401,6 +429,10 @@ it('searches the transcription window and round-trips a search ID and full text'
   if (!match) throw new Error('Search did not return the transcription ID.');
   const detail = await runToolContract(getTranscriptionTool, { id: match.id });
   expectParity(detail);
+  expect(resultText(detail)).toContain(
+    '\n`````\n\n[Source](<https://www.openarchieven.nl/transcripties/toon/fixture-17>)',
+  );
+  expect(resultText(detail)).toContain('\n[Scan](<https://example.org/scan/21>)');
   expect(detail.structuredContent).toMatchObject({
     found: true,
     id: 'fixture-17',

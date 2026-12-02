@@ -26,7 +26,13 @@ export const listReferenceTool = tool('genealogy_list_reference', {
   description:
     'Look up source coverage and availability, valid identifiers, date and privacy conventions, archive codes, filter vocabularies, query syntax or page limits.',
   annotations: readOnly,
-  input: z.object({ topic: z.enum(topics).describe('Reference table to retrieve.') }),
+  input: z.object({
+    topic: z
+      .enum(topics)
+      .describe(
+        'Use sources for coverage, supported filters and availability, limits for pagination, or another topic for its accepted values and conventions.',
+      ),
+  }),
   output: z.object({
     source: z.string().describe('Source of the reference data.'),
     topic: z.enum(topics).describe('Requested reference topic.'),

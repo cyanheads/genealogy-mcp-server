@@ -13,7 +13,7 @@ import {
 } from '../../../services/genealogy/tool-fields.js';
 export const searchRecordsTool = tool('genealogy_search_records', {
   description:
-    'Search one archive or vital, veteran, or burial index by person and event year. Use genealogy_list_reference for source coverage and filters. Open Archives record IDs can be read with genealogy_get_record.',
+    'Search one source for documentary records by person and event year. Use genealogy_list_reference with topic=sources to choose an archive or vital, veteran, or burial index and check its filters. Use next_offset to continue or pass an Open Archives record ID to genealogy_get_record.',
   annotations: readOnly,
   input: z.object({
     source: z
@@ -78,7 +78,8 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       reason: 'mirror_not_ready',
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'A complete compatible snapshot is unavailable.',
-      recovery: 'Initialize a compatible mirror or choose a live source.',
+      recovery:
+        'Initialize a compatible mirror or use genealogy_list_reference with topic=sources to choose an available source.',
       thrownBy: 'service',
     },
   ],
