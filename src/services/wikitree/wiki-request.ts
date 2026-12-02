@@ -1,4 +1,4 @@
-/** src/services/wikitree/wiki-request.ts — Shared public WikiTree transport and quota. */
+/** src/services/wikitree/wiki-request.ts — Shared public WikiTree transport, quota and call deadline. */
 
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import { requestJson } from '../genealogy/upstream.js';
@@ -13,6 +13,11 @@ const pacer = createPacer({
   ],
   cooldown: { baseMs: 1_000, maxMs: 30_000 },
 });
+
+/** Bound the full WikiTree operation, including quota waits and all continuation pages. */
+export function wikiTreeDeadline(signal: AbortSignal) {
+  return AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
+}
 
 /** Read an API action with the fixed application identity. */
 export function wikiRequest(

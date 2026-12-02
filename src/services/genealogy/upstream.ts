@@ -50,8 +50,7 @@ export function requestJsonResponse(url: URL, pacer: Pacer, signal: AbortSignal,
               if (![301, 302, 303, 307, 308].includes(response.status)) break;
               await response.body?.cancel();
               const location = response.headers.get('location');
-              const next =
-                location && URL.canParse(location, target) ? new URL(location, target) : undefined;
+              const next = location ? URL.parse(location, target) : null;
               if (
                 !next ||
                 redirects >= 4 ||

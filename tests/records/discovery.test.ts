@@ -13,6 +13,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it('fans out only to covered sources and keeps profile evidence independent of an unavailable archive', async () => {
@@ -86,6 +87,32 @@ it('fans out only to covered sources and keeps profile evidence independent of a
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
+it('reports a record source whose own deadline expired as unavailable instead of failing the search', async () => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+    ms === 48_000
+      ? AbortSignal.abort(new DOMException('The operation timed out.', 'TimeoutError'))
+      : timeout(ms),
+  );
+  mockFetch((url) => {
+    expect(url.origin).toBe('https://api.wikitree.com');
+    return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    last_name: 'Fixture',
+    country: 'nl',
+  });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+  expect(data.profiles).toMatchObject({ source: 'wikitree', status: 'ok' });
+  expect(data.records.find((entry) => entry.source === 'openarchieven')).toEqual({
+    source: 'openarchieven',
+    status: 'unavailable',
+    reason: 'upstream_timeout',
+  });
+});
+
 it('rejects invalid discovery arguments before I/O', async () => {
   const fetch = mockFetch(() => []);
   expectInvalid(await runToolContract(findPersonTool, { first_name: ' ' }), 'at least one');
@@ -100,6 +127,113 @@ it('rejects invalid discovery arguments before I/O', async () => {
   const invalid = await runToolContract(findPersonTool, { first_name: 'Ada', country: 'USA' });
   expectInvalid(invalid, 'country');
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('widens approximate event years before testing source coverage and echoes effective years', async () => {
+  const fetch = mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    if (url.pathname.includes('797j-9xvg')) {
+      expect(url.searchParams.get('$where')).toContain('year between 1947 and 1948');
+      if (url.searchParams.has('$offset')) return [{ first_name: 'Ada', year: '1948' }];
+      return [{ matches: '1' }];
+    }
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    country: 'US',
+    birth_year: 1910,
+    death_year: 1949,
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    records: expect.arrayContaining([
+      expect.objectContaining({
+        source: 'nyc_births',
+        status: 'ok',
+        applied_filters: expect.objectContaining({ year_from: 1908, year_to: 1909 }),
+      }),
+      expect.objectContaining({
+        source: 'nyc_deaths',
+        status: 'ok',
+        applied_filters: expect.objectContaining({ year_from: 1947, year_to: 1948 }),
+        rows: [
+          expect.objectContaining({
+            record_type: 'death',
+            event_date: expect.objectContaining({ raw: '1948', year: 1948 }),
+          }),
+        ],
+      }),
+    ]),
+  });
+  expect(fetch.mock.calls.some(([url]) => url.pathname.includes('797j-9xvg'))).toBe(true);
+});
+
+it('skips unsupported NYC places without suppressing other discovery providers', async () => {
+  const fetch = mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    expect(url.origin).not.toBe('https://data.cityofnewyork.us');
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    country: 'US',
+    birth_year: 1900,
+    death_year: 1921,
+    place: 'New York',
+  });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+  expect(data.profiles.status).toBe('ok');
+  for (const source of ['nyc_births', 'nyc_deaths', 'nyc_marriages'])
+    expect(data.records).toContainEqual({ source, status: 'skipped', reason: 'unsupported_place' });
+  expect(data.records).toContainEqual(
+    expect.objectContaining({
+      source: 'ct_deaths',
+      status: 'ok',
+      applied_filters: expect.objectContaining({ place: 'New York' }),
+    }),
+  );
+  expect(fetch.mock.calls.some(([url]) => url.origin === 'https://data.ct.gov')).toBe(true);
+});
+
+it('finds Connecticut deaths before the catalogue start and shows both kinds of coverage', async () => {
+  const fetch = mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    if (url.pathname === '/resource/psf6-3vsu.json') {
+      const included = url.searchParams.get('$where')?.includes("between '1895' and '1899'");
+      return url.searchParams.has('$offset')
+        ? included
+          ? [{ firstname: 'Ida', lastname: 'Blanchard', date: '1895-04-17', city: 'Killingly' }]
+          : []
+        : [{ matches: included ? '1' : '0' }];
+    }
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ida',
+    last_name: 'Blanchard',
+    death_year: 1897,
+    country: 'US',
+  });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+  expect(data.records.find(({ source }) => source === 'ct_deaths')).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_from: 1895, year_to: 1899 },
+    rows: [{ persons: [{ name: 'Ida Blanchard' }], event_date: { year: 1895 } }],
+  });
+  expect(data.coverage.find(({ source }) => source === 'ct_deaths')).toMatchObject({
+    year_from: 1897,
+    searchable_year_from: 1806,
+    searchable_year_to: 2001,
+  });
+  expect(
+    fetch.mock.calls.filter(([url]) => url.pathname === '/resource/psf6-3vsu.json'),
+  ).toHaveLength(2);
 });
 
 it.each([
@@ -123,6 +257,24 @@ it.each([
         data: expect.arrayContaining([
           expect.objectContaining({ id: 'wikitree', access: 'live' }),
           expect.objectContaining({
+            id: 'ct_deaths',
+            year_from: 1897,
+            searchable_year_from: 1806,
+            searchable_year_to: 2001,
+          }),
+          ...['nyc_births', 'nyc_deaths', 'nyc_marriages'].map((id) =>
+            expect.objectContaining({
+              id,
+              filters: expect.arrayContaining(['certificate_number', 'soundex']),
+              place_values: expect.arrayContaining([
+                'Brooklyn',
+                'Kings County',
+                'New York County',
+                'Staten Island',
+              ]),
+            }),
+          ),
+          expect.objectContaining({
             id: 'ct_marriages',
             source_rows: 3322380,
             count_date: '2026-12-01',
@@ -133,9 +285,11 @@ it.each([
             id: 'oh_births',
             published_year_to: 2020,
             year_to: Math.min(2020, new Date().getUTCFullYear() - 101),
+            privacy_year_to: new Date().getUTCFullYear() - 101,
           }),
         ]),
       });
+      expect(resultText(result)).toContain('verified indexed event-year bounds');
     }
     expect(fetch).not.toHaveBeenCalled();
   },

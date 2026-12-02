@@ -3,6 +3,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
 import { readTranscription } from '../../../services/open-archives/transcriptions.js';
 export const getTranscriptionTool = tool('genealogy_get_transcription', {
+  title: 'Read Open Archives Transcription',
   description:
     'Read a transcribed Open Archives page in full, with the holding archive, inventory reference and scan link. Supply an ID from genealogy_search_transcriptions.',
   annotations: readOnly,

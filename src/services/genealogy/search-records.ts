@@ -1,27 +1,65 @@
 /** @fileoverview Dispatch one deep search after validating the chosen source's filter contract. */
 import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
-import { mirrorSources, searchMirror } from '../mirror/mirror-service.js';
+import { searchMirror } from '../mirror/mirror-service.js';
+import { mirrorSources } from '../mirror/mirror-sources.js';
+import { protectedSource } from '../mirror/project-row.js';
 import { archiveSource, searchArchiveRecords } from '../open-archives/search-records.js';
-import { socrataSources } from '../socrata/indexes.js';
+import { indexes, nycCounty, socrataSources } from '../socrata/indexes.js';
 import { searchIndex } from '../socrata/search-index.js';
 import { searchProfilesInput } from '../wikitree/search-profiles.js';
 import type { RecordQuery, SourceDescriptor } from './records.js';
 
 export const recordSources = [archiveSource, ...socrataSources, ...mirrorSources];
 const historicalSources = new Set([
-  'ct_marriages',
-  'nyc_marriages',
-  'ct_divorces',
-  'oh_births',
-  'mo_births',
-  'hi_marriages',
+  ...indexes.filter((index) => index.protectedEvent).map((index) => index.id),
+  ...mirrorSources.map((source) => source.id).filter(protectedSource),
 ]);
-/** Latest searchable year under this operator's living-person policy. */
-export function effectiveYearTo(source: SourceDescriptor) {
+/** The latest year visible under the active historical privacy policy. */
+export function historicalYearTo(source: SourceDescriptor) {
   return historicalSources.has(source.id) && getServerConfig().withholdLiving
-    ? Math.min(source.year_to ?? Infinity, new Date().getUTCFullYear() - 101)
-    : source.year_to;
+    ? new Date().getUTCFullYear() - 101
+    : undefined;
+}
+
+/** Keep catalogue dates distinct from verified year bounds and the active privacy cutoff. */
+export function recordYearCoverage(source: SourceDescriptor) {
+  const cutoff = historicalYearTo(source);
+  const yearTo = cutoff === undefined ? source.year_to : Math.min(source.year_to ?? cutoff, cutoff);
+  return {
+    year_from: source.year_from,
+    year_to: yearTo,
+    ...(yearTo !== source.year_to && { published_year_to: source.year_to }),
+    searchable_year_from: source.searchable_year_from,
+    searchable_year_to: source.searchable_year_to,
+    privacy_year_to: cutoff,
+  };
+}
+
+type YearRange = Pick<RecordQuery, 'year_from' | 'year_to'>;
+
+function outsideYears(range: YearRange, start: number | undefined, end: number | undefined) {
+  return (
+    (start !== undefined && (range.year_to ?? Infinity) < start) ||
+    (end !== undefined && (range.year_from ?? 0) > end)
+  );
+}
+
+/** Year constraints that can safely decide a query before searching the source. */
+export function recordYearExclusion(source: SourceDescriptor, range: YearRange) {
+  if (source.access === 'mirror' && !getServerConfig().mirrorEnabled) return;
+  const { searchable_year_from: start, searchable_year_to: end } = source;
+  if (start !== undefined && end !== undefined && outsideYears(range, start, end))
+    return { reason: 'years_outside_coverage', year_from: start, year_to: end } as const;
+  const cutoff = historicalYearTo(source);
+  if (cutoff !== undefined && outsideYears(range, undefined, cutoff))
+    return { reason: 'years_outside_privacy', year_to: cutoff } as const;
+  return;
+}
+
+/** Resolve an accepted place to its effective query value, or return undefined if unsupported. */
+export function resolveRecordPlace(source: SourceDescriptor, place: string) {
+  return source.place_values ? nycCounty(place) : place;
 }
 const descriptorById = new Map(recordSources.map((source) => [source.id, source]));
 export const profileSource: SourceDescriptor = {
@@ -64,22 +102,48 @@ export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
         `Filter ${key} is unsupported for ${source.id}. Available filters: ${source.filters.join(', ')}.`,
         { reason: 'unsupported_filter', field: key },
       );
-  if (!q.query && !q.first_name && !q.last_name)
-    throw invalidParams('Supply a name or an Open Archives query.');
+  if (!q.query && !q.first_name && !q.last_name) {
+    if (!q.certificate_number) throw invalidParams('Supply a name or an Open Archives query.');
+    if (!q.place || q.year_from === undefined || q.year_from !== q.year_to)
+      throw invalidParams(
+        'A certificate lookup without names requires a borough and a single year.',
+        { reason: 'certificate_scope_required' },
+      );
+  }
   if ((q.query && (q.first_name || q.last_name)) || (q.event_place && q.place))
     throw invalidParams(
       'Supply either a query or name fields, and use only one event-place filter.',
     );
   if (q.year_from !== undefined && q.year_to !== undefined && q.year_from > q.year_to)
     throw invalidParams('year_from must be no later than year_to.');
+  const exclusion = recordYearExclusion(source, q);
+  if (exclusion)
+    throw invalidParams(
+      exclusion.reason === 'years_outside_coverage'
+        ? `The ${source.id} index covers ${exclusion.year_from}–${exclusion.year_to}.`
+        : `Historical privacy filtering permits known event years through ${exclusion.year_to}.`,
+      exclusion,
+    );
+  const cutoff = historicalYearTo(source);
+  const place = q.place === undefined ? undefined : resolveRecordPlace(source, q.place);
+  if (q.place !== undefined && place === undefined)
+    throw invalidParams(
+      `Use one of these places for ${source.id}: ${source.place_values?.join(', ')}.`,
+      { reason: 'unsupported_place', field: 'place' },
+    );
   const cap = recordLimit(source);
-  const input = { ...q, limit: Math.min(q.limit, cap) };
+  const input = { ...q, place, limit: Math.min(q.limit, cap) };
   const scoped = AbortSignal.any([signal, AbortSignal.timeout(48_000)]);
   const page = await (source.id === 'openarchieven'
     ? searchArchiveRecords(input, scoped)
     : source.access === 'mirror'
       ? searchMirror(input, scoped)
-      : searchIndex(input, scoped));
+      : searchIndex(input, scoped, cutoff));
+  if (!page.total && outsideYears(input, source.year_from, source.year_to))
+    page.notices = [
+      ...(page.notices ?? []),
+      `The requested years fall outside the catalogue span (${source.year_from ?? 'unknown'}–${source.year_to ?? 'unknown'}). The search ran over the available years in the request.`,
+    ];
   if (input.limit !== q.limit)
     page.notices = [
       ...(page.notices ?? []),

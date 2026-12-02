@@ -33,14 +33,17 @@ const outcome = z
   })
   .describe('One attributed provider outcome.');
 export const findPersonTool = tool('genealogy_find_person', {
+  title: 'Find Person Across Sources',
   description:
     'Find candidate matches across WikiTree, Open Archives, and US indexes with at least one given name or surname. Returns up to ten matches per eligible source. Continue with genealogy_search_profiles for WikiTree or genealogy_search_records for one record index. Matches across sources can refer to different people.',
   annotations: readOnly,
   input: z.object({
     first_name: optionalText.describe('Given name.'),
     last_name: optionalText.describe('Family name.'),
-    birth_year: year.describe('Approximate birth year.'),
-    death_year: year.describe('Approximate death year.'),
+    birth_year: year.describe('Approximate birth year. Birth indexes search within two years.'),
+    death_year: year.describe(
+      'Approximate death year. Death and burial indexes search within two years.',
+    ),
     place: optionalText.describe(
       'Birthplace on WikiTree, event place on supporting record sources.',
     ),

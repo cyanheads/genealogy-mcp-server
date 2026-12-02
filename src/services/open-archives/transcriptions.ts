@@ -27,6 +27,12 @@ const page = z.object({
   page: z.union([z.string(), z.number()]),
 });
 const hit = page.extend({ snippets: z.array(z.string()).default([]) });
+const searchPage = z.object({
+  response: z.object({
+    number_found: z.number().int().nonnegative(),
+    docs: z.array(hit).optional(),
+  }),
+});
 const detail = page.extend({ transcript: z.string(), source_url: z.string().nullish() });
 function normalizedGroup(g: z.infer<typeof group>) {
   return { number: String(g.nr), title: g.title ?? undefined, url: publicUrl(g.url) };
@@ -70,29 +76,22 @@ export async function searchTranscriptions(q: TranscriptQuery, signal: AbortSign
       reason: 'page_out_of_range',
     });
   const limit = Math.min(q.limit, 100, 10000 - q.offset);
-  const { response: r } = z
-    .object({
-      response: z.object({
-        number_found: z.number().int().nonnegative(),
-        docs: z.array(hit).optional(),
-      }),
-    })
-    .parse(
-      await archiveJson(
-        'transcriptions/search',
-        {
-          q: q.query,
-          archive_code: q.archive_code,
-          archive_number: q.archive_number,
-          inventory_number: q.inventory_number,
-          year_start: q.year_from,
-          year_end: q.year_to,
-          number_show: limit,
-          start: q.offset,
-        },
-        signal,
-      ),
-    );
+  const { response: r } = searchPage.parse(
+    await archiveJson(
+      'transcriptions/search',
+      {
+        q: q.query,
+        archive_code: q.archive_code,
+        archive_number: q.archive_number,
+        inventory_number: q.inventory_number,
+        year_start: q.year_from,
+        year_end: q.year_to,
+        number_show: limit,
+        start: q.offset,
+      },
+      signal,
+    ),
+  );
   if (!r.docs && q.offset < r.number_found)
     throw serializationError('Open Archives omitted a populated transcription page.');
   const pages = (r.docs ?? []).map((h) => ({ ...normalize(h), snippets: h.snippets }));
@@ -123,17 +122,15 @@ export async function searchTranscriptions(q: TranscriptQuery, signal: AbortSign
 }
 export async function readTranscription(raw: string, signal: AbortSignal) {
   let id = raw.trim();
-  if (URL.canParse(id)) {
-    const u = new URL(id);
-    if (
-      u.protocol === 'https:' &&
-      u.hostname === 'www.openarchieven.nl' &&
-      !u.username &&
-      !u.password &&
-      u.pathname.startsWith('/transcripties/toon/')
-    )
-      id = u.pathname.slice('/transcripties/toon/'.length);
-  }
+  const u = URL.parse(id);
+  if (
+    u?.protocol === 'https:' &&
+    u.hostname === 'www.openarchieven.nl' &&
+    !u.username &&
+    !u.password &&
+    u.pathname.startsWith('/transcripties/toon/')
+  )
+    id = u.pathname.slice('/transcripties/toon/'.length);
   if (!/^[A-Za-z0-9._~-]+$/u.test(id))
     throw invalidParams(
       'Use a transcription ID or canonical page URL from genealogy_search_transcriptions.',

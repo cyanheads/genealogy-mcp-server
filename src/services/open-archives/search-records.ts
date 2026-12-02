@@ -4,7 +4,13 @@ import { invalidParams, serializationError } from '@cyanheads/mcp-ts-core/errors
 import type { RecordPage, RecordQuery, SourceDescriptor } from '../genealogy/records.js';
 import { archiveJson, publicUrl } from './client.js';
 import { recordDate } from './record-date.js';
-import { archiveReference, relations, resolveLabel } from './reference.js';
+import {
+  archiveReference,
+  eventLabels,
+  relationLabels,
+  relations,
+  resolveLabel,
+} from './reference.js';
 export const archiveSource: SourceDescriptor = {
   id: 'openarchieven',
   kind: 'archival records',
@@ -50,6 +56,13 @@ const docSchema = z.object({
   sourcetype: z.string().nullish(),
   url: z.string().nullish(),
 });
+const searchPage = z.object({
+  response: z.object({
+    number_found: z.number().int().nonnegative(),
+    docs: z.array(docSchema).optional(),
+  }),
+});
+/** Page sizes arrive capped at the API's 100-row maximum by the shared record search. */
 export async function searchArchiveRecords(
   input: RecordQuery,
   signal: AbortSignal,
@@ -66,7 +79,6 @@ export async function searchArchiveRecords(
       { reason: 'page_out_of_range' },
     );
   let name = input.query ?? [input.first_name, input.last_name].filter(Boolean).join(' ');
-  if (!name) throw invalidParams('Supply a name or an Open Archives query.');
   if (input.year_from !== undefined || input.year_to !== undefined) {
     if (input.query && /\b\d{4}\b/u.test(input.query))
       throw invalidParams('Use years in the query or the structured year fields, once.');
@@ -75,7 +87,6 @@ export async function searchArchiveRecords(
     const years = from === to ? String(from) : `${String(from).padStart(4, '0')}-${to}`;
     name += ` ${years}`;
   }
-  const limit = Math.min(input.limit, 100);
   const sourceType = input.source_type
     ? resolveLabel(
         input.source_type,
@@ -86,49 +97,44 @@ export async function searchArchiveRecords(
   const role = input.relation_type
     ? resolveLabel(input.relation_type, relations, 'relation_types')
     : undefined;
-  const { response } = z
-    .object({
-      response: z.object({
-        number_found: z.number().int().nonnegative(),
-        docs: z.array(docSchema).optional(),
-      }),
-    })
-    .parse(
-      await archiveJson(
-        'records/search',
-        {
-          name,
-          archive_code: input.archive_code,
-          sourcetype: sourceType,
-          relationtype: role,
-          eventplace: input.event_place ?? input.place,
-          birthplace: input.birth_place,
-          country_code: input.country?.toLowerCase(),
-          sort: input.sort,
-          number_show: limit,
-          start: input.offset,
-          lang: 'nl',
-        },
-        signal,
-      ),
-    );
+  const { response } = searchPage.parse(
+    await archiveJson(
+      'records/search',
+      {
+        name,
+        archive_code: input.archive_code,
+        sourcetype: sourceType,
+        relationtype: role,
+        eventplace: input.event_place ?? input.place,
+        birthplace: input.birth_place,
+        country_code: input.country?.toLowerCase(),
+        sort: input.sort,
+        number_show: input.limit,
+        start: input.offset,
+        lang: 'nl',
+      },
+      signal,
+    ),
+  );
   if (!response.docs && input.offset < response.number_found)
     throw serializationError('Open Archives omitted a populated records page.');
   const records = (response.docs ?? []).map((r) => {
     const d = r.eventdate;
     const role = r._relationtype || r.relationtype || 'Registered';
+    const event = r._eventtype || r.eventtype;
     const details: Record<string, string> = { archive_code: r.archive_code };
     for (const [key, value] of Object.entries({
       archive: r.archive,
       institution: r.archive_org,
       source_type: r.sourcetype,
-      role_en: relations.find((x) => x.value === role)?.label_en,
+      role_en: relationLabels.get(role),
+      event_type_en: event ? eventLabels.get(event) : undefined,
       pid: r.pid,
     }))
       if (value) details[key] = value;
     const id = `${r.archive_code}:${r.identifier}`;
     return {
-      record_type: r._eventtype || r.eventtype || r.sourcetype || 'archival record',
+      record_type: event || r.sourcetype || 'archival record',
       persons: [{ name: r.personname, role }],
       event_date: recordDate(d?.year, d?.month, d?.day),
       event_place: Array.isArray(r.eventplace)
@@ -144,12 +150,15 @@ export async function searchArchiveRecords(
   const next = input.offset + records.length;
   const has_more = records.length > 0 && next < response.number_found && next <= 10000;
   const notices: string[] = [];
-  if (limit !== input.limit) notices.push('Open Archives returns up to 100 records per page.');
   if (!records.length)
     notices.push(
       response.number_found
         ? 'Restart at a smaller offset.'
         : 'No records matched. Widen the years or remove an archive or place. See genealogy_list_reference with topic=search_syntax.',
+    );
+  if (response.number_found === 0 && role)
+    notices.push(
+      'Open Archives also returns zero matches for an unknown role. Check the exact Dutch spelling and capitalization or use a label from genealogy_list_reference with topic=relation_types.',
     );
   if (next > 10000 && next < response.number_found)
     notices.push(
@@ -159,7 +168,7 @@ export async function searchArchiveRecords(
     source: archiveSource.id,
     total: response.number_found,
     offset: input.offset,
-    limit,
+    limit: input.limit,
     has_more,
     next_offset: has_more ? next : undefined,
     records,

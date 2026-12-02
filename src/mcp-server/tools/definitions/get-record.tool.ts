@@ -1,17 +1,31 @@
 /** @fileoverview Read an Open Archives record by its ID or canonical URL. */
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
+import { archiveCodeRecovery } from '../../../services/open-archives/client.js';
 import { readArchiveRecord } from '../../../services/open-archives/read-record.js';
 export const getRecordTool = tool('genealogy_get_record', {
+  title: 'Read Open Archives Record',
   description:
     'Read an Open Archives record by its ID or canonical URL. Returns its source citation, scan links, people, events and relationships. Obtain an ID with genealogy_search_records.',
   annotations: readOnly,
+  errors: [
+    {
+      reason: 'unknown_reference_value',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'The archive code in the record ID or URL is unknown.',
+      recovery: archiveCodeRecovery,
+      thrownBy: 'service',
+    },
+  ],
   input: z.object({
     record_id: z
       .string()
       .trim()
       .min(1)
-      .describe('archive_code:identifier or canonical URL from genealogy_search_records.'),
+      .describe(
+        'archive_code:identifier or an Open Archives HTTPS record URL, including a language suffix (/nl, /en, /de, or /fr). The archive code is case-insensitive.',
+      ),
   }),
   output: z.object({
     source: z.string().describe('Record provider.'),

@@ -3,7 +3,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { archiveReply, publicUrl } from './client.js';
 import { recordDate } from './record-date.js';
-import { relations } from './reference.js';
+import { relationLabels } from './reference.js';
 
 const obj = z.record(z.string(), z.json());
 const nodes = z
@@ -32,29 +32,26 @@ function a2aDate(value: unknown) {
 function label(value: unknown) {
   const term = text(value);
   if (!term) return;
-  const translated = relations.find((r) => r.value === term.replace(/^other:/u, ''))?.label_en;
+  const translated = relationLabels.get(term.replace(/^other:/u, ''));
   return translated ? { value: term, label_en: translated } : { value: term };
 }
 export function recordKey(input: string) {
   let id = input.trim();
-  if (URL.canParse(id)) {
-    const u = new URL(id);
-    if (
-      u.protocol === 'https:' &&
-      ['www.openarchieven.nl', 'www.openarchieven.be', 'www.openarchieven.eu'].includes(
-        u.hostname,
-      ) &&
-      !u.username &&
-      !u.password
-    )
-      id = u.pathname.slice(1);
-  }
+  const u = URL.parse(id);
+  if (
+    u?.protocol === 'https:' &&
+    ['www.openarchieven.nl', 'www.openarchieven.be', 'www.openarchieven.eu'].includes(u.hostname) &&
+    !u.username &&
+    !u.password
+  )
+    id = u.pathname.slice(1).replace(/\/(?:nl|en|de|fr)$/u, '');
   const m = /^([a-z0-9_-]+):([A-Za-z0-9._~-]+)$/iu.exec(id);
   if (!m?.[1] || !m[2])
     throw invalidParams(
       'Use archive_code:identifier or the canonical URL from genealogy_search_records.',
     );
-  return { id, archive: m[1], identifier: m[2] };
+  const archive = m[1].toLowerCase();
+  return { id: `${archive}:${m[2]}`, archive, identifier: m[2] };
 }
 export async function readArchiveRecord(input: string, signal: AbortSignal) {
   const { id, archive, identifier } = recordKey(input);

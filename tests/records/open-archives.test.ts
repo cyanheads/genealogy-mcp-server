@@ -5,6 +5,7 @@ import { getRecordTool } from '../../src/mcp-server/tools/definitions/get-record
 import { getTranscriptionTool } from '../../src/mcp-server/tools/definitions/get-transcription.tool.js';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 import { searchTranscriptionsTool } from '../../src/mcp-server/tools/definitions/search-transcriptions.tool.js';
+import { resolveLabel } from '../../src/services/open-archives/reference.js';
 import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.js';
 
 afterEach(() => {
@@ -93,6 +94,7 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
           RelationEP: [
             { PersonKeyRef: 'P1', EventKeyRef: 'E2', RelationType: 'other:Kind' },
             { PersonKeyRef: 'unresolved', EventKeyRef: 'E1', RelationType: 'Vader' },
+            { PersonKeyRef: 'P1', EventKeyRef: 'E1', RelationType: 'other:Dopeling' },
           ],
           RelationPP: { PersonKeyRef1: 'P1', PersonKeyRef2: 'unresolved', RelationType: 'Moeder' },
         };
@@ -106,7 +108,7 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
     last_name: 'Fixture',
     year_from: 1880,
     year_to: 1890,
-    archive_code: 'abc',
+    archive_code: 'AbC',
     source_type: 'BAPTISM REGISTER',
     relation_type: 'Child',
     event_place: 'Fixture County',
@@ -158,15 +160,164 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
     event: { id: 'E1', place: { Place: 'Fixture County' } },
     additional_events: [{ id: 'E2', type: { value: 'Geboorte' } }],
     persons: [
-      { id: 'P1', name: 'Ada Fixture', roles: [{ value: 'other:Kind', label_en: 'Child' }] },
+      {
+        id: 'P1',
+        name: 'Ada Fixture',
+        roles: [
+          { value: 'other:Kind', label_en: 'Child' },
+          { value: 'other:Dopeling', label_en: 'Baptized' },
+        ],
+      },
     ],
     relations: [
       { EventKeyRef: 'E2' },
       { PersonKeyRef: 'unresolved' },
+      { PersonKeyRef: 'P1', EventKeyRef: 'E1' },
       { PersonKeyRef2: 'unresolved' },
     ],
   });
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  ['dOPELING', 'Dopeling', 'Baptized', 'Doop', 'Baptism'],
+  ['Buried', 'Begravene', 'Buried', 'Begraven', 'Burial'],
+  ['Travelers', 'Reiziger', 'Travelers', 'Vertrek', 'Departure'],
+  ['Relatie', 'Relatie', 'Relation', 'Immigratie', undefined],
+])(
+  'filters role %s and retains Dutch source fields and known English labels',
+  async (inputRole, role, roleEn, event, eventEn) => {
+    const fetch = mockFetch((url) => {
+      expect(url.pathname).toBe('/1.1/records/search.json');
+      expect(url.searchParams.get('relationtype')).toBe(role);
+      expect(url.searchParams.get('lang')).toBe('nl');
+      return {
+        response: {
+          number_found: 1,
+          docs: [
+            {
+              archive_code: 'abc',
+              identifier: 'Fixture-17',
+              personname: 'Ada Fixture',
+              archive: 'Stadsarchief',
+              archive_org: 'Stadsarchief (organisatie)',
+              sourcetype: 'Parochieregister',
+              relationtype: 'Weergavenaam',
+              _relationtype: role,
+              _eventtype: event,
+            },
+          ],
+        },
+      };
+    });
+    const result = await runToolContract(searchRecordsTool, {
+      source: 'openarchieven',
+      last_name: 'Fixture',
+      relation_type: inputRole,
+    });
+    expectParity(result);
+    const { records } = searchRecordsTool.output.parse(result.structuredContent);
+    expect(records).toMatchObject([
+      {
+        record_type: event,
+        persons: [{ role }],
+        details: {
+          archive: 'Stadsarchief',
+          institution: 'Stadsarchief (organisatie)',
+          source_type: 'Parochieregister',
+          role_en: roleEn,
+        },
+      },
+    ]);
+    expect(records[0]?.details?.event_type_en).toBe(eventEn);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('adds labels to an unfiltered row without borrowing a role from a different row', async () => {
+  mockFetch((url) => {
+    expect(url.searchParams.has('relationtype')).toBe(false);
+    return {
+      response: {
+        number_found: 2,
+        docs: [
+          {
+            archive_code: 'abc',
+            identifier: 'A',
+            personname: 'Ada Fixture',
+            _relationtype: 'Dopeling',
+            _eventtype: 'Doop',
+          },
+          {
+            archive_code: 'abc',
+            identifier: 'B',
+            personname: 'Bea Fixture',
+            _relationtype: 'Vader van de bruidegom',
+            _eventtype: 'Immigratie',
+          },
+        ],
+      },
+    };
+  });
+  const result = await runToolContract(searchRecordsTool, {
+    source: 'openarchieven',
+    last_name: 'Fixture',
+  });
+  expectParity(result);
+  const { records } = searchRecordsTool.output.parse(result.structuredContent);
+  expect(records.map((r) => r.details)).toEqual([
+    { archive_code: 'abc', role_en: 'Baptized', event_type_en: 'Baptism' },
+    { archive_code: 'abc' },
+  ]);
+});
+
+it.each(['Vader van de bruidegom', 'onbekende rol'])(
+  'forwards the exact unlisted role %s without widening the query',
+  async (role) => {
+    const fetch = mockFetch((url) => {
+      expect(url.pathname).toBe('/1.1/records/search.json');
+      expect(url.searchParams.get('relationtype')).toBe(role);
+      return { response: { number_found: 0 } };
+    });
+    const result = await runToolContract(searchRecordsTool, {
+      source: 'openarchieven',
+      last_name: 'Fixture',
+      relation_type: role,
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({ total: 0, records: [], has_more: false });
+    expect(resultText(result)).toContain('exact Dutch spelling and capitalization');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('rejects ambiguous aliases while giving canonical Dutch role values precedence', () => {
+  const entries = [
+    { value: 'Rol A', label_en: 'Shared' },
+    { value: 'Rol B', label_en: 'Shared' },
+    { value: 'Rol C', label_en: 'Rol A' },
+  ];
+  expect(resolveLabel('rol a', entries, 'relation_types')).toBe('Rol A');
+  expect(() => resolveLabel('Shared', entries, 'relation_types')).toThrow(
+    expect.objectContaining({ data: { reason: 'unknown_reference_value' } }),
+  );
+});
+
+it('keeps the source type vocabulary strict when a role can pass through', async () => {
+  const fetch = mockFetch((url) => {
+    expect(url.pathname).toBe('/1.1/stats/sources.json');
+    return [{ sourcetype: 'Doopboek', sourcetypeenglish: 'Baptism register', count: '12' }];
+  });
+  const result = await runToolContract(searchRecordsTool, {
+    source: 'openarchieven',
+    last_name: 'Fixture',
+    relation_type: 'Vader van de bruidegom',
+    source_type: 'Unknown source type',
+  });
+  expectInvalid(result, 'topic=source_types', 'unknown_reference_value');
+  expect(fetch.mock.calls.some(([url]) => url.pathname.endsWith('/records/search.json'))).toBe(
+    false,
+  );
 });
 
 it('reads a same-origin replacement record and returns its canonical identifier', async () => {
@@ -186,6 +337,76 @@ it('reads a same-origin replacement record and returns its canonical identifier'
     citation: { registry_number: '17' },
   });
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('keeps identifier case through query-language URLs and chained replacement records', async () => {
+  const fetch = mockFetch((url) => {
+    expect(url.origin + url.pathname).toBe('https://api.openarchieven.nl/1.1/records/show.json');
+    expect(url.searchParams.get('archive')).toBe('abc');
+    const identifier = url.searchParams.get('identifier');
+    if (identifier === 'Old-17' || identifier === 'Next-17') {
+      const replacement = new URL(url);
+      replacement.searchParams.set('identifier', identifier === 'Old-17' ? 'Next-17' : 'Final-17');
+      return Response.redirect(replacement, 302);
+    }
+    expect(identifier).toBe('Final-17');
+    return { Source: {} };
+  });
+  const result = await runToolContract(getRecordTool, {
+    record_id: 'https://www.openarchieven.nl/abc:Old-17?lang=fr',
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    found: true,
+    record_id: 'abc:Final-17',
+    url: 'https://www.openarchieven.nl/abc:Final-17',
+  });
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  'AbC:Fixture-17',
+  'https://www.openarchieven.nl/AbC:Fixture-17/en',
+  'https://www.openarchieven.be/AbC:Fixture-17/fr',
+  'https://www.openarchieven.eu/AbC:Fixture-17/de',
+  'https://www.openarchieven.nl/AbC:Fixture-17/nl?lang=fr',
+])('reads %s using its canonical archive and original identifier', async (record_id) => {
+  const fetch = mockFetch((url) => {
+    expect(url.origin + url.pathname).toBe('https://api.openarchieven.nl/1.1/records/show.json');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      archive: 'abc',
+      identifier: 'Fixture-17',
+      lang: 'nl',
+    });
+    return { Source: {} };
+  });
+  const result = await runToolContract(getRecordTool, { record_id });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    found: true,
+    record_id: 'abc:Fixture-17',
+    url: 'https://www.openarchieven.nl/abc:Fixture-17',
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('rejects unsupported record URL paths and retains the canonical key on an allowed miss', async () => {
+  const fetch = mockFetch(() => new Response(null, { status: 410 }));
+  for (const record_id of [
+    'https://www.openarchieven.nl/abc:Fixture-17/es',
+    'https://www.openarchieven.nl/abc:Fixture-17/en/extra',
+    'https://example.org/abc:Fixture-17/en',
+    'https://user@www.openarchieven.nl/abc:Fixture-17/en',
+  ]) {
+    expectInvalid(await runToolContract(getRecordTool, { record_id }), 'canonical URL');
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  const missing = await runToolContract(getRecordTool, {
+    record_id: 'https://www.openarchieven.nl/AbC:Fixture-17/fr',
+  });
+  expectParity(missing);
+  expect(missing.structuredContent).toMatchObject({ found: false, record_id: 'abc:Fixture-17' });
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('normalizes A2A dates and birthplaces while preserving source attributes and person links', async () => {
@@ -322,11 +543,6 @@ it('distinguishes invalid archive arguments, out-of-window and empty pages, and 
     'only one event-place filter',
   );
   expectInvalid(
-    await runToolContract(searchRecordsTool, { ...args, relation_type: 'Unknown role' }),
-    'topic=relation_types',
-    'unknown_reference_value',
-  );
-  expectInvalid(
     await runToolContract(getRecordTool, { record_id: 'https://example.org/abc:missing' }),
     'canonical URL',
   );
@@ -341,6 +557,38 @@ it('distinguishes invalid archive arguments, out-of-window and empty pages, and 
   expectParity(missing);
   expect(missing.structuredContent).toMatchObject({ found: false, record_id: 'abc:missing' });
   expect(resultText(missing)).toContain('genealogy_search_records');
+});
+
+it('names the input and archive-code recovery when the archive filter or key is invalid', async () => {
+  const fetch = mockFetch(() => ({ error_code: 1, error_description: 'Invalid archive' }));
+  const search = await runToolContract(searchRecordsTool, {
+    source: 'openarchieven',
+    query: 'Ada',
+    archive_code: 'UNKNOWN',
+  });
+  const transcript = await runToolContract(searchTranscriptionsTool, {
+    query: 'Ada',
+    archive_code: 'UNKNOWN',
+  });
+  const detail = await runToolContract(getRecordTool, { record_id: 'UNKNOWN:Fixture-17' });
+  for (const [result, field] of [
+    [search, 'archive_code'],
+    [transcript, 'archive_code'],
+    [detail, 'record_id'],
+  ] as const) {
+    expectInvalid(result, 'archive code', 'unknown_reference_value');
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        data: {
+          field,
+          provider_code: 1,
+          recovery: { hint: expect.stringContaining('topic=archives') },
+        },
+      },
+    });
+    expect(resultText(result)).toContain('topic=archives');
+  }
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 it('searches the transcription window and round-trips a search ID and full text', async () => {
@@ -377,7 +625,7 @@ it('searches the transcription window and round-trips a search ID and full text'
   });
   const args = {
     query: '"Ada Fixture" doct*',
-    archive_code: 'abc',
+    archive_code: 'AbC',
     archive_number: '4',
     inventory_number: '17-b',
     year_from: 1880,

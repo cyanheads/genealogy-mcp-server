@@ -2,10 +2,10 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { getServerConfig } from '../../../config/server-config.js';
 import {
-  effectiveYearTo,
   profileSource,
   recordLimit,
   recordSources,
+  recordYearCoverage,
 } from '../../../services/genealogy/search-records.js';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
 import { mirrorStatus } from '../../../services/mirror/mirror-service.js';
@@ -23,6 +23,7 @@ const topics = [
   'limits',
 ] as const;
 export const listReferenceTool = tool('genealogy_list_reference', {
+  title: 'Look Up Genealogy Reference',
   description:
     'Look up source coverage and availability, valid identifiers, date and privacy conventions, archive codes, filter vocabularies, query syntax or page limits.',
   annotations: readOnly,
@@ -59,7 +60,15 @@ export const listReferenceTool = tool('genealogy_list_reference', {
           : [],
       };
     }
-    if (topic === 'relation_types') return { source: 'openarchieven', topic, data: relations };
+    if (topic === 'relation_types')
+      return {
+        source: 'openarchieven',
+        topic,
+        data: relations,
+        notices: [
+          'These Dutch roles have known aliases. Other Dutch roles can be searched using their exact spelling and capitalization.',
+        ],
+      };
     if (topic === 'sources')
       return {
         source: 'genealogy',
@@ -68,10 +77,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
           const status = s.access === 'mirror' ? mirrorStatus(s.id) : undefined;
           return {
             ...s,
-            ...(effectiveYearTo(s) !== s.year_to && {
-              published_year_to: s.year_to,
-              year_to: effectiveYearTo(s),
-            }),
+            ...recordYearCoverage(s),
             ready: s.access === 'mirror' ? Boolean(status) : undefined,
             loaded_rows: status?.total,
             as_of: status?.as_of ?? s.as_of,
@@ -79,6 +85,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
         }),
         notices: [
           'WikiTree covers a worldwide shared tree. Documentary records cover participating archives and selected US indexes. A missing match cannot exclude a record elsewhere.',
+          'year_from and year_to summarize catalogue coverage, with published_year_to retaining the original end when privacy lowers year_to. searchable_year_from and searchable_year_to identify verified indexed event-year bounds where available. privacy_year_to is the policy cutoff.',
         ],
       };
     const config = getServerConfig();
@@ -96,7 +103,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
             {
               source: 'openarchieven',
               identifiers:
-                'archive_code:identifier for records, opaque page ID for transcriptions. Copy from a matching search row.',
+                'Copy archive_code:identifier or the Open Archives record URL from a search row. Archive codes are case-insensitive. Record URLs can include a /nl, /en, /de or /fr suffix. For transcriptions, copy the opaque page ID.',
             },
             {
               source: 'indexes',

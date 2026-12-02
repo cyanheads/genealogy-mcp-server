@@ -9,12 +9,21 @@ import {
   readOnly,
   year,
 } from '../../../services/genealogy/tool-fields.js';
+import { archiveCodeRecovery } from '../../../services/open-archives/client.js';
 import { searchTranscriptions } from '../../../services/open-archives/transcriptions.js';
 export const searchTranscriptionsTool = tool('genealogy_search_transcriptions', {
+  title: 'Search Open Archives Transcriptions',
   description:
     'Search the text of Open Archives pages by word, phrase, or wildcard. Filter by holding archive or inventory years and pass an ID to genealogy_get_transcription for the full page. Continue with next_offset when present.',
   annotations: readOnly,
   errors: [
+    {
+      reason: 'unknown_reference_value',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'The holding archive code is unknown.',
+      recovery: archiveCodeRecovery,
+      thrownBy: 'service',
+    },
     {
       reason: 'page_out_of_range',
       code: JsonRpcErrorCode.InvalidParams,
@@ -29,7 +38,7 @@ export const searchTranscriptionsTool = tool('genealogy_search_transcriptions', 
       .trim()
       .min(1)
       .describe('Full-text query. Double quotes match a phrase, * or ? match wildcards.'),
-    archive_code: optionalText.describe('Holding archive code.'),
+    archive_code: optionalText.describe('Case-insensitive holding archive code.'),
     archive_number: optionalText.describe('Archive collection number, requires archive_code.'),
     inventory_number: optionalText.describe('Inventory number, requires both archive fields.'),
     year_from: year.describe('Earliest year in the inventory span.'),

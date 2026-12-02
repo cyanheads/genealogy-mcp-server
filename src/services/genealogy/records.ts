@@ -55,9 +55,10 @@ export type RecordPage = z.infer<typeof recordPageSchema>;
 export type GenealogyRecord = z.infer<typeof recordSchema>;
 export type GenealogyDate = z.infer<typeof dateSchema>;
 
-export interface RecordQuery {
+export type RecordQuery = {
   archive_code?: string | undefined;
   birth_place?: string | undefined;
+  certificate_number?: string | undefined;
   country?: string | undefined;
   event_place?: string | undefined;
   first_name?: string | undefined;
@@ -68,11 +69,12 @@ export interface RecordQuery {
   query?: string | undefined;
   relation_type?: string | undefined;
   sort?: number | undefined;
+  soundex?: string | undefined;
   source: string;
   source_type?: string | undefined;
   year_from?: number | undefined;
   year_to?: number | undefined;
-}
+};
 
 export interface SourceDescriptor {
   access: 'live' | 'mirror';
@@ -84,7 +86,10 @@ export interface SourceDescriptor {
   id: string;
   kind: string;
   metadata_url?: string;
+  place_values?: string[];
   publisher: string;
+  searchable_year_from?: number;
+  searchable_year_to?: number;
   source_rows?: number;
   url: string;
   year_from?: number;

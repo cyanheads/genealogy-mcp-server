@@ -12,6 +12,7 @@ import {
   year,
 } from '../../../services/genealogy/tool-fields.js';
 export const searchRecordsTool = tool('genealogy_search_records', {
+  title: 'Search Documentary Records',
   description:
     'Search one source for documentary records by person and event year. Use genealogy_list_reference with topic=sources to choose an archive or vital, veteran, or burial index and check its filters. Use next_offset to continue or pass an Open Archives record ID to genealogy_get_record.',
   annotations: readOnly,
@@ -21,15 +22,23 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       .describe('Record source from genealogy_list_reference.'),
     first_name: optionalText.describe('Given name of a person in the record.'),
     last_name: optionalText.describe('Surname of a person in the record.'),
+    certificate_number: optionalText.describe(
+      'NYC vital certificate number as printed in the index. Without a name, supply a place and the same year in both year fields.',
+    ),
+    soundex: optionalText.describe(
+      'NYC vital index Soundex code, such as K400. Use with a name or a scoped certificate lookup.',
+    ),
     year_from: year.describe('Earliest event year, inclusive.'),
     year_to: year.describe('Latest event year, inclusive.'),
     place: optionalText.describe(
       'Source-specific event place. See reference for applicable place fields.',
     ),
     query: optionalText.describe('Open Archives name expression, in place of separate names.'),
-    archive_code: optionalText.describe('Open Archives holding archive.'),
+    archive_code: optionalText.describe('Case-insensitive Open Archives holding archive code.'),
     source_type: optionalText.describe('Open Archives source type in Dutch or English.'),
-    relation_type: optionalText.describe('Open Archives role in Dutch or English.'),
+    relation_type: optionalText.describe(
+      'Exact Dutch Open Archives role or a known English alias. Consult genealogy_list_reference with topic=relation_types for examples.',
+    ),
     event_place: optionalText.describe('Open Archives event place, an alternative to place.'),
     birth_place: optionalText.describe('Open Archives birthplace.'),
     country: optionalText.describe('Open Archives country code.'),
@@ -51,6 +60,35 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       code: JsonRpcErrorCode.InvalidParams,
       when: 'A filter is unavailable for the selected source.',
       recovery: 'Read genealogy_list_reference with topic=sources and remove unsupported filters.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'years_outside_coverage',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'The requested years fall wholly outside the verified event years for the selected index.',
+      recovery:
+        'Choose years that overlap the verified bounds in this error or select another record source.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'years_outside_privacy',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'The requested years are later than the latest visible event year.',
+      recovery: 'Choose an earlier year within the visible coverage in this error.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'unsupported_place',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'The selected NYC vital index does not recognize the borough or county.',
+      recovery: 'Use an accepted borough or county name from this error or topic=sources.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'certificate_scope_required',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'A NYC vital certificate number is supplied without a name, borough and single year.',
+      recovery: 'Add a name or supply place and set year_from and year_to to the same year.',
       thrownBy: 'service',
     },
     {

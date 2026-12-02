@@ -1,9 +1,17 @@
 /** @fileoverview Attribute each independent search and preserve partial availability. */
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { searchProfiles } from '../wikitree/search-profiles.js';
-import { wikiTreeDeadline } from '../wikitree/tool-output.js';
+import { wikiTreeDeadline } from '../wikitree/wiki-request.js';
 import type { RecordQuery, SourceDescriptor } from './records.js';
-import { effectiveYearTo, profileSource, recordSources, searchRecords } from './search-records.js';
+import {
+  historicalYearTo,
+  profileSource,
+  recordSources,
+  recordYearCoverage,
+  recordYearExclusion,
+  resolveRecordPlace,
+  searchRecords,
+} from './search-records.js';
 
 export interface PersonQuery {
   birth_year?: number | undefined;
@@ -18,6 +26,9 @@ async function available<T>(source: string, signal: AbortSignal, task: () => Pro
     return { source, status: 'ok' as const, ...(await task()) };
   } catch (e) {
     signal.throwIfAborted();
+    // A source's own deadline (AbortSignal.timeout) rejects with a raw TimeoutError, not an McpError.
+    if (e instanceof DOMException && e.name === 'TimeoutError')
+      return { source, status: 'unavailable' as const, reason: 'upstream_timeout' };
     if (
       e instanceof McpError &&
       [
@@ -47,14 +58,13 @@ function recordLookup(q: PersonQuery, s: SourceDescriptor): RecordQuery {
     query.country = q.country;
     query.year_from = q.birth_year ?? q.death_year;
     query.year_to = q.death_year ?? q.birth_year;
-  } else if (s.kind.toLowerCase().includes('birth')) query.year_from = query.year_to = q.birth_year;
-  else if (
-    s.kind.toLowerCase().includes('death') ||
-    s.kind.toLowerCase().includes('burial') ||
-    s.id === 'va_birls'
-  )
-    query.year_from = query.year_to = q.death_year;
-  else {
+  } else if (s.kind === 'birth' || s.kind === 'death' || s.kind === 'burial') {
+    const year = s.kind === 'birth' ? q.birth_year : q.death_year;
+    if (year !== undefined) {
+      query.year_from = Math.max(1, year - 2);
+      query.year_to = Math.min(9999, year + 2);
+    }
+  } else {
     query.year_from = q.birth_year;
     query.year_to = q.death_year;
   }
@@ -92,14 +102,30 @@ export async function discover(q: PersonQuery, signal: AbortSignal) {
   const indexes = Promise.all(
     recordSources.map((s) => {
       const input = recordLookup(q, s);
-      const lastYear = effectiveYearTo(s);
       if (q.country && !s.country.some((code) => code.toUpperCase() === q.country?.toUpperCase()))
         return { source: s.id, status: 'skipped' as const, reason: 'country_outside_coverage' };
-      if (
-        (s.year_from !== undefined && (input.year_to ?? q.death_year ?? Infinity) < s.year_from) ||
-        (lastYear !== undefined && (input.year_from ?? q.birth_year ?? 0) > lastYear)
-      )
-        return { source: s.id, status: 'skipped' as const, reason: 'years_outside_coverage' };
+      const exclusion = recordYearExclusion(s, {
+        year_from: input.year_from ?? q.birth_year,
+        year_to: input.year_to ?? q.death_year,
+      });
+      if (exclusion) return { source: s.id, status: 'skipped' as const, reason: exclusion.reason };
+      if (input.place !== undefined) {
+        const place = resolveRecordPlace(s, input.place);
+        if (place === undefined)
+          return { source: s.id, status: 'skipped' as const, reason: 'unsupported_place' };
+        input.place = place;
+      }
+      const { year_from: requestedStart, year_to: requestedEnd } = input;
+      const hasEventWindow =
+        (s.kind === 'birth' || s.kind === 'death' || s.kind === 'burial') &&
+        requestedStart !== undefined &&
+        requestedEnd !== undefined;
+      if (hasEventWindow && s.searchable_year_from !== undefined)
+        input.year_from = Math.max(requestedStart, s.searchable_year_from);
+      if (hasEventWindow && s.searchable_year_to !== undefined)
+        input.year_to = Math.min(requestedEnd, s.searchable_year_to);
+      const cutoff = historicalYearTo(s);
+      if (cutoff !== undefined) input.year_to = Math.min(input.year_to ?? cutoff, cutoff);
       return available(s.id, signal, async () => {
         const r = await searchRecords(input, signal);
         return {
@@ -107,12 +133,7 @@ export async function discover(q: PersonQuery, signal: AbortSignal) {
           total: r.total,
           has_more: r.has_more,
           as_of: r.as_of,
-          applied_filters: {
-            ...input,
-            ...(lastYear !== s.year_to && {
-              year_to: Math.min(input.year_to ?? Infinity, lastYear ?? Infinity),
-            }),
-          },
+          applied_filters: input,
           notices: [
             ...(r.notices ?? []),
             ...(q.place && !input.place ? ['This index has no place filter.'] : []),
@@ -130,8 +151,7 @@ export async function discover(q: PersonQuery, signal: AbortSignal) {
       source: s.id,
       description: s.description,
       country: s.country,
-      year_from: s.year_from,
-      year_to: effectiveYearTo(s),
+      ...recordYearCoverage(s),
     })),
   };
 }

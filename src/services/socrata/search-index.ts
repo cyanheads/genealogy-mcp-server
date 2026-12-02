@@ -107,15 +107,20 @@ function predicate(
   lower: number | undefined,
   upper: number | undefined,
 ) {
-  const parties = index.parties.map((p) =>
-    [
-      input.first_name && matches(p.first, input.first_name),
-      input.last_name && matches(p.last, input.last_name),
-    ]
-      .filter(Boolean)
-      .join(' AND '),
-  );
-  const parts = [`(${parties.map((p) => `(${p})`).join(' OR ')})`];
+  const parts: string[] = [];
+  if (input.first_name || input.last_name) {
+    const parties = index.parties.map((p) =>
+      [
+        input.first_name && matches(p.first, input.first_name),
+        input.last_name && matches(p.last, input.last_name),
+      ]
+        .filter(Boolean)
+        .join(' AND '),
+    );
+    parts.push(`(${parties.map((p) => `(${p})`).join(' OR ')})`);
+  }
+  if (input.certificate_number) parts.push(`number = ${literal(input.certificate_number)}`);
+  if (input.soundex) parts.push(matches('soundex', input.soundex));
   const place = input.place;
   if (place) parts.push(`(${index.places.map((col) => matches(col, place)).join(' OR ')})`);
   if (lower !== undefined || upper !== undefined) {
@@ -130,15 +135,15 @@ function predicate(
   }
   return parts.join(' AND ');
 }
-export async function searchIndex(input: RecordQuery, signal: AbortSignal): Promise<RecordPage> {
+/** Names, place and page size arrive validated against this index's descriptor by the shared record search. */
+export async function searchIndex(
+  input: RecordQuery,
+  signal: AbortSignal,
+  cutoff: number | undefined,
+): Promise<RecordPage> {
   const index = indexes.find((i) => i.id === input.source);
   if (!index) throw invalidParams('Unknown government record index.');
-  if (!input.first_name && !input.last_name) throw invalidParams('Supply a first or last name.');
-  if (input.place && !index.places.length)
-    throw invalidParams('This source has no searchable place.', { reason: 'unsupported_filter' });
   const protectedMode = getServerConfig().withholdLiving;
-  const cutoff =
-    protectedMode && index.protectedEvent ? new Date().getUTCFullYear() - 101 : undefined;
   const upper = cutoff === undefined ? input.year_to : Math.min(input.year_to ?? cutoff, cutoff);
   const limit = input.limit;
   const notices: string[] = [];
@@ -173,8 +178,9 @@ export async function searchIndex(input: RecordQuery, signal: AbortSignal): Prom
     for (let upstreamOffset = 0; ; upstreamOffset += 1000) {
       const batch = await page(upstreamOffset, 1000);
       for (const row of batch) {
-        const years = cell(row, index.date)?.match(/\b\d{4}\b/gu) ?? [];
-        if (years.length !== 1 || !years[0] || !cell(row, index.date)?.endsWith(years[0])) continue;
+        const date = cell(row, index.date);
+        const years = date?.match(/\b\d{4}\b/gu) ?? [];
+        if (years.length !== 1 || !years[0] || !date?.endsWith(years[0])) continue;
         if (total >= input.offset && rows.length < limit) rows.push(row);
         total++;
       }
@@ -197,12 +203,13 @@ export async function searchIndex(input: RecordQuery, signal: AbortSignal): Prom
         : 'No matching entries in this index. Try a wider year range or fewer name or place filters.',
     );
   const next = input.offset + rows.length;
+  const hasMore = rows.length > 0 && next < total;
   return {
     ...base,
     total,
     records: rows.map((row) => normalize(index, row, protectedMode)),
-    has_more: rows.length > 0 && next < total,
-    next_offset: rows.length > 0 && next < total ? next : undefined,
+    has_more: hasMore,
+    next_offset: hasMore ? next : undefined,
     notices,
   };
 }

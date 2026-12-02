@@ -4,8 +4,10 @@ import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-cor
 import { archiveJson, publicUrl } from './client.js';
 
 const relationPairs = [
+  ['Begravene', 'Buried'],
   ['Bruid', 'Bride'],
   ['Bruidegom', 'Groom'],
+  ['Dopeling', 'Baptized'],
   ['Echtgenote', 'Wife'],
   ['Eerdere vrouw', 'Previous wife'],
   ['Genoemd', 'Mentioned'],
@@ -17,10 +19,46 @@ const relationPairs = [
   ['Overledene', 'Deceased'],
   ['Partner', 'Partner'],
   ['Passagier', 'Passagier'],
+  ['Reiziger', 'Travelers'],
+  ['Relatie', 'Relation'],
   ['Tewerkgestelde', 'Tewerkgestelde'],
   ['Vader', 'Father'],
 ] as const;
 export const relations = relationPairs.map(([value, label_en]) => ({ value, label_en }));
+export const relationLabels = new Map<string, string>(relationPairs);
+
+/** Translated event types from the Open Archives Stats/Event types catalog. */
+export const eventLabels = new Map([
+  ['Aanstelling', 'Appointment'],
+  ['Begraafinschrijving', 'Burial enrollment'],
+  ['Begraven', 'Burial'],
+  ['Bidprentje', 'Deceased'],
+  ['Doop', 'Baptism'],
+  ['Echtscheiding', 'Divorce'],
+  ['Emigratie', 'Emigration'],
+  ['Geboorte', 'Birth'],
+  ['Gezinskaarten', 'Family card'],
+  ['Handtekening', 'Signature'],
+  ['Huwelijk', 'Marriage'],
+  ['Inschrijving', 'Enrollment'],
+  ['Kadastrale registratie', 'Land registration'],
+  ['Kamer van koophandel inschrijving', 'Chamber of Commerce registration'],
+  ['Loting', 'Draw'],
+  ['Memorie van successie', 'Death duties file'],
+  ['Militieregisters', 'Military registers'],
+  ['Onderscheiding', 'Decoration'],
+  ['Ondertrouw', 'Notice of marriage'],
+  ['Overlijden', 'Death'],
+  ['Proces', 'Judicial process'],
+  ['Proclamatie', 'Proclamation'],
+  ['Rechterlijke akte', 'Registration'],
+  ['Registratie', 'Registration'],
+  ['Trouwen', 'Marriage'],
+  ['Verkoop', 'Sale'],
+  ['Vertrek', 'Departure'],
+  ['bidprentje', 'Prayer card'],
+  ['registratie militieregister', 'Militia register registration'],
+]);
 
 const archiveList = z.array(
   z.object({
@@ -82,12 +120,18 @@ export async function archiveReference(topic: 'archives' | 'source_types', signa
     throw e;
   }
 }
-export function resolveLabel(term: string, entries: Entry[], topic: string) {
+/** Open Archives accepts exact Dutch roles beyond the aliases this server can translate. */
+export function resolveLabel(
+  term: string,
+  entries: readonly Entry[],
+  topic: 'source_types' | 'relation_types',
+) {
   const match = term.toLocaleLowerCase('nl');
   const exact = entries.find((e) => e.value.toLocaleLowerCase('nl') === match);
   if (exact) return exact.value;
   const candidates = entries.filter((e) => e.label_en?.toLocaleLowerCase('nl') === match);
   if (candidates.length === 1 && candidates[0]) return candidates[0].value;
+  if (candidates.length === 0 && topic === 'relation_types') return term;
   throw invalidParams(
     `Unknown or ambiguous label. Consult genealogy_list_reference with topic=${topic}.`,
     { reason: 'unknown_reference_value' },

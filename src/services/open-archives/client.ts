@@ -19,6 +19,8 @@ const errorEnvelope = z.object({
   error_code: z.coerce.number().int(),
   error_description: z.string().optional(),
 });
+export const archiveCodeRecovery =
+  'Use genealogy_list_reference with topic=archives and copy the archive code.';
 type Route =
   | 'records/search'
   | 'records/show'
@@ -39,8 +41,11 @@ export async function archiveReply(
   signal: AbortSignal,
 ) {
   const url = new URL(`https://api.openarchieven.nl/1.1/${route}.json`);
-  for (const [key, v] of Object.entries(params))
-    if (v !== undefined) url.searchParams.set(key, String(v));
+  const archiveParam = route === 'records/show' ? 'archive' : 'archive_code';
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined) continue;
+    url.searchParams.set(key, key === archiveParam ? String(value).toLowerCase() : String(value));
+  }
   try {
     const reply = await requestJsonResponse(url, pacer, signal, 'Open Archives');
     const error = errorEnvelope.safeParse(reply.body);
@@ -49,6 +54,13 @@ export async function archiveReply(
     if (code === 52)
       throw serviceUnavailable('Open Archives is temporarily unavailable.', {
         reason: 'upstream_unavailable',
+      });
+    if (code === 1 && url.searchParams.has(archiveParam))
+      throw invalidParams('Open Archives did not recognize the archive code.', {
+        reason: 'unknown_reference_value',
+        field: route === 'records/show' ? 'record_id' : 'archive_code',
+        provider_code: code,
+        recovery: { hint: archiveCodeRecovery },
       });
     const reason =
       code === 1 ? 'unknown_reference_value' : code === 50 ? 'page_out_of_range' : 'invalid_query';
@@ -64,9 +76,9 @@ export async function archiveReply(
   }
 }
 export function publicUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !URL.canParse(value)) return undefined;
-  const u = new URL(value);
-  return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password
+  if (typeof value !== 'string') return undefined;
+  const u = URL.parse(value);
+  return u && (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password
     ? value
     : undefined;
 }

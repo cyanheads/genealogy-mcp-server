@@ -13,8 +13,6 @@ import { mirrorSources } from './mirror-sources.js';
 import { nameTokens } from './project-row.js';
 import { lockSnapshot } from './snapshot-lock.js';
 
-export { mirrorSources } from './mirror-sources.js';
-
 /** Readiness and publication metadata for the active, policy-compatible generation. */
 export function mirrorStatus(source: string): { total: number; as_of: string } | undefined {
   const config = getServerConfig();
@@ -22,12 +20,6 @@ export function mirrorStatus(source: string): { total: number; as_of: string } |
   const data = readSnapshot(mirrorRoot(), config.withholdLiving)?.manifest.sources;
   const entry = data && Object.hasOwn(data, source) ? data[source] : undefined;
   return entry && { total: entry.total, as_of: entry.asOf };
-}
-
-/** Whether a complete mirror generation is available for the configured policy. */
-export function mirrorReady(): boolean {
-  const config = getServerConfig();
-  return config.mirrorEnabled && readSnapshot(mirrorRoot(), config.withholdLiving) !== undefined;
 }
 
 function matchExpression(input: RecordQuery): string {
@@ -44,20 +36,15 @@ function matchExpression(input: RecordQuery): string {
   return terms.join(' AND ');
 }
 
-/** Search published evidence with exact totals and stable archive-file order. */
+/**
+ * Search published evidence with exact totals and stable archive-file order. Names, place and
+ * page size arrive validated against the source descriptor by the shared record search.
+ */
 export async function searchMirror(input: RecordQuery, signal: AbortSignal): Promise<RecordPage> {
   signal.throwIfAborted();
   const descriptor = mirrorSources.find(({ id }) => id === input.source);
   if (!descriptor)
     throw invalidParams('Unknown mirror record source.', { field: 'source', source: input.source });
-  if (input.place !== undefined && !descriptor.filters.includes('place')) {
-    throw invalidParams('This record source does not support place filtering.', {
-      field: 'place',
-      source: descriptor.id,
-    });
-  }
-  if (!input.first_name && !input.last_name)
-    throw invalidParams('Supply a first or last name to search this mirror.');
   const config = getServerConfig();
   if (!config.mirrorEnabled)
     throw serviceUnavailable('The local record mirror is disabled.', {
