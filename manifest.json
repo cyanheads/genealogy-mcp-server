@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "genealogy-mcp-server",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Search WikiTree family trees, Open Archives records and transcriptions, and US vital, veteran, and burial indexes via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
