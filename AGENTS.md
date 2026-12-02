@@ -1,6 +1,6 @@
 # Developer Protocol
 
-**Server:** genealogy-mcp-server
+**Server:** @cyanheads/genealogy-mcp-server
 **Version:** 0.1.1
 **Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.25`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
@@ -11,9 +11,22 @@
 
 ---
 
-## Publishing
+## What's Next?
 
-**Every release goes through a release PR** — `git-wrapup`'s "Release PR mode", mode `straight-through`. Run `git-wrapup` and `release-and-publish` in sequence in the same run. Verify with `bun run devcheck`, `bun run rebuild`, and `bun run test` before publishing to npm, the MCP Registry, and GHCR. Attach the MCPB bundle to the GitHub release.
+When the user asks what's next or needs direction, suggest options based on the current project state. Common next steps:
+
+1. **Re-run the `setup` skill** — ensures CLAUDE.md, skills, structure, and metadata are populated and up to date with the current codebase
+2. **Run the `design-mcp-server` skill** — if the tool/resource surface hasn't been mapped yet, work through domain design
+3. **Add tools/resources/prompts** — scaffold new definitions using the `add-tool`, `add-app-tool`, `add-resource`, `add-prompt` skills
+4. **Add services** — scaffold domain service integrations using the `add-service` skill
+5. **Add tests** — scaffold tests for existing definitions using the `add-test` skill
+6. **Field-test definitions** — exercise tools/resources/prompts with real inputs using the `field-test` skill, get a report of issues and pain points
+7. **Run `devcheck`** — lint, format, typecheck, and security audit
+8. **Run the `security-pass` skill** — audit handlers for MCP-specific security gaps: output injection, scope blast radius, input sinks, tenant isolation
+9. **Run the `polish-docs-meta` skill** — finalize README, CHANGELOG, metadata, and agent protocol for shipping
+10. **Run the `maintenance` skill** — investigate changelogs, adopt upstream changes, and sync skills after `bun update --latest`
+
+Tailor suggestions to what's actually missing or stale — don't recite the full list every time.
 
 ---
 
@@ -42,7 +55,7 @@
 
 ### Tool
 
-Use `src/mcp-server/tools/definitions/genealogy_get_profiles.tool.ts` as a read-only definition pattern. It reuses the provider's input and output schemas, passes the caller's cancellation signal into a provider deadline, and renders the same data in `content[]` and `structuredContent` through `formatData`.
+Use `src/mcp-server/tools/definitions/get-profiles.tool.ts` as a read-only definition pattern. It reuses the provider's input and output schemas, passes the caller's cancellation signal into a provider deadline, and renders the same data in `content[]` and `structuredContent` through `formatData`.
 
 ### Server config
 
@@ -64,9 +77,9 @@ await createApp({
 });
 ```
 
-`sessionMode` declares the HTTP session posture in `src/` instead of leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value (an empty string and an unsubstituted `${…}` placeholder read as unset and fall through to the option). Add `require: 'stateful'` when a tool asks the caller for input mid-handler via `ctx.requestInput`: startup then fails with a `ConfigurationError` rather than serving a mode in which a 2025-era client can never answer the prompt. Stdio is never refused.
+`sessionMode` declares the HTTP session posture in `src/` instead of leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value (an empty string and an unsubstituted `${…}` placeholder read as unset and fall through to the option). This server declares `'stateless'` (no tool calls `ctx.requestInput`), and `.env.example`, the `Dockerfile`, and the README env table say the same; keep all four in agreement. Add `require: 'stateful'` when a tool asks the caller for input mid-handler via `ctx.requestInput`: startup then fails with a `ConfigurationError` rather than serving a mode in which a 2025-era client can never answer the prompt. Stdio is never refused.
 
-`teardown(core)` is the `setup()` counterpart — release a watcher, socket, or non-`unref()`'d timer there. It runs after the transport stops and before the logger closes, on every shutdown path, and a signal-triggered shutdown then exits the process explicitly (0, or 1 if a step never settles within the framework's 10 s ceiling).
+`teardown(core)` is the `setup()` counterpart — release a watcher, socket, or non-`unref()`'d timer there. It runs after the transport stops and before the logger closes, on every shutdown path, and a signal-triggered shutdown then exits the process explicitly (0, or 1 if a step never settles within the framework's 10 s ceiling). This server holds no such handle (each mirror query runs in a child process that is reaped before the request returns), so it declares no `setup` or `teardown`.
 
 ---
 
@@ -135,23 +148,34 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 
 ## Structure
 
+```text
+src/
+  index.ts                              # createApp() entry point, tool registration, server instructions
+  config/
+    server-config.ts                    # Mirror enablement and path, transport-aware historical privacy policy
+  services/
+    genealogy/                          # Discovery, record-source descriptors and dispatch, shared schemas and tool fields
+    wikitree/                           # WikiTree transport and deadline, profile search and reads, privacy, pedigree walks
+    open-archives/                      # Open Archives records, transcriptions, and reference lists
+    socrata/                            # Eight live US indexes and their query builder
+    mirror/                             # Mirror sources, archive ingestion, SQLite snapshots, query worker, mirror CLI
+  mcp-server/
+    tools/definitions/                  # 10 read-only tool definitions (*.tool.ts)
+tests/                                  # Provider, privacy, and mirror tests with fixtures (wikitree/, records/, mirror/)
+```
+
 See [docs/tree.md](./docs/tree.md) for the full layout.
 
-| Path | Responsibility |
-|:---|:---|
-| `src/index.ts` | Server entry point and tool registration |
-| `src/config/server-config.ts` | Mirror and historical privacy settings |
-| `src/mcp-server/tools/definitions/` | Ten read-only tool definitions |
-| `src/services/genealogy/` | Discovery, routing, source descriptors, and shared response schemas |
-| `src/services/wikitree/` | Profile search, reads, and pedigree traversal |
-| `src/services/open-archives/` | Archive records, transcriptions, and references |
-| `src/services/socrata/` | Eight live US indexes |
-| `src/services/mirror/` | Archive ingestion, SQLite stores, and snapshot CLI |
-| `tests/` | Provider, privacy, and lifecycle regression tests |
+---
 
 ## Naming
 
-Use kebab-case for files with the `.tool.ts` suffix on definitions, and `genealogy_*` snake_case for tool names. Write descriptions as one string or template literal.
+| What | Convention | Example |
+|:-----|:-----------|:--------|
+| Files | kebab-case with suffix | `search-records.tool.ts` |
+| Tool names | `genealogy_` prefix, snake_case | `genealogy_search_records` |
+| Directories | kebab-case | `src/services/open-archives/` |
+| Descriptions | Single string or template literal, no `+` concatenation | `'Search the text of Open Archives pages by word, phrase, or wildcard.'` |
 
 ---
 
@@ -242,6 +266,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
+| `bun run release:github` | Create GitHub Release from an annotated tag — enforces `v<VERSION>: <subject>` title, attaches `.mcpb` bundle |
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 
@@ -281,6 +306,12 @@ security: false                            # optional — true ONLY for a source
 **Section order:** the Keep a Changelog sequence — Added, Changed, Deprecated, Removed, Fixed, Security — then `Dependencies` last. Include only sections with entries — don't ship empty headers.
 
 **Tag annotations** render as GitHub Release bodies via `--notes-from-tag`. They must be structured markdown — never a flat comma-separated string. Subject omits the version number (GitHub prepends it). See `changelog/template.md` for the full format reference.
+
+---
+
+## Publishing
+
+**Every release goes through a release PR** — `git-wrapup`'s "Release PR mode", mode `straight-through`. Run `git-wrapup` and `release-and-publish` in sequence in the same run. Verify with `bun run devcheck`, `bun run rebuild`, and `bun run test` before publishing to npm, the MCP Registry, and GHCR. Attach the MCPB bundle to the GitHub release.
 
 ---
 

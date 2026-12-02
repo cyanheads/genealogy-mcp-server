@@ -1,7 +1,7 @@
 <div align="center">
   <h1>@cyanheads/genealogy-mcp-server</h1>
   <p><b>Search WikiTree family trees, Open Archives records and transcriptions, and US vital, veteran, and burial indexes via MCP. STDIO or Streamable HTTP.</b>
-  <div>10 Tools • 22 Sources</div>
+  <div>10 Tools</div>
   </p>
 </div>
 
@@ -23,103 +23,131 @@
 
 ## Overview
 
-Start with a name, read a WikiTree profile or trace its family, and look for independent evidence in archival records. Ten read-only tools cover 22 sources. Ten sources are live and twelve come from an optional SQLite mirror. The public upstream searches need no API credentials. Run the server locally over stdio or self-host it over Streamable HTTP.
+Family history research across WikiTree's shared tree, Open Archives records and transcriptions, and US vital, veteran, and burial indexes. Search all sources for a person in one call, read WikiTree profiles and walk their ancestors, descendants, and immediate family, find the common ancestors of two profiles, and look for documentary evidence in archival records. Ten sources are read live with no API keys, and twelve more US indexes come from an optional local SQLite mirror. Runs as a stdio process or a local Streamable HTTP server.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `genealogy_find_person` | Discover possible matches across the shared tree and eligible record collections |
-| `genealogy_search_profiles` | Search WikiTree by names, dates, places, and parents |
-| `genealogy_get_profiles` | Read WikiTree profiles in batches, with optional biographies and categories |
-| `genealogy_get_relatives` | Browse ancestors, descendants, or immediate family and marriages |
-| `genealogy_find_common_ancestors` | Compare two pedigrees and find their nearest visible shared ancestors |
-| `genealogy_search_records` | Search one archival, vital, veteran, or burial source |
-| `genealogy_get_record` | Read an Open Archives record with its citation, events, people, and relationships |
-| `genealogy_search_transcriptions` | Find published Open Archives transcriptions by text and archive |
-| `genealogy_get_transcription` | Read the complete transcription of a page and its archive references |
-| `genealogy_list_reference` | Look up source coverage, availability, filters, identifiers, and search syntax |
+| `genealogy_find_person` | Search WikiTree and every eligible record source for one name, with a separate outcome per source |
+| `genealogy_search_profiles` | Search WikiTree by names, birth and death dates and places, gender, and parents' names |
+| `genealogy_get_profiles` | Read up to 100 WikiTree profiles, with optional biographies and categories |
+| `genealogy_get_relatives` | Walk a profile's ancestors or descendants, or read its immediate family and marriages |
+| `genealogy_find_common_ancestors` | Find the shared ancestors of two WikiTree profiles, nearest first |
+| `genealogy_search_records` | Search one archival, vital, veteran, or burial source by name, event years, and place |
+| `genealogy_get_record` | Read an Open Archives record with its citation, events, people, relationships, and scan links |
+| `genealogy_search_transcriptions` | Search the text of transcribed Open Archives pages |
+| `genealogy_get_transcription` | Read a transcribed page in full with its archive and inventory references |
+| `genealogy_list_reference` | Look up source coverage, identifiers, filter vocabularies, search syntax, and page limits |
 
-### Source coverage
+### Sources
 
-| Access | Sources |
-|:---|:---|
-| Live shared tree | `wikitree`, worldwide contributor research |
-| Live archives | `openarchieven`, covering chiefly the Netherlands, Belgium, France, and Suriname |
-| Live US indexes | `va_gravesites`, New York State and NYC deaths, Connecticut deaths, marriages and divorces, NYC births and marriages |
-| Local SQLite mirror | `va_birls`; deaths from New York (1880–1956), Hawaii, Minnesota, Missouri, Nebraska, New Jersey, and Vermont; Ohio, Missouri and South Dakota births; Hawaii marriages |
+| Records | Live | Local mirror |
+|:---|:---|:---|
+| Family tree | `wikitree` (worldwide) | — |
+| Archival records | `openarchieven` (chiefly the Netherlands, Belgium, France, and Suriname) | — |
+| Deaths | `ny_deaths` 1957–1972, `nyc_deaths` 1862–1948, `ct_deaths` 1897–2001 | `ny_deaths_pre1957` 1880–1956, `nj_deaths` 2001–2017, `mn_deaths` 2011–2020, `hi_deaths` 1909–2023, `ne_deaths` 1956–1968, `vt_deaths` 2008–2020, `mo_deaths` 1968–2022 |
+| Births | `nyc_births` 1855–1909 | `oh_births` 1908–2020, `mo_births` 1910–2022, `sd_births` to 1919 |
+| Marriages and divorces | `ct_marriages` 1897–2001, `nyc_marriages` 1866–1937, `ct_divorces` 1655–1953 | `hi_marriages` 1909–2023 |
+| Veterans and burials | `va_gravesites` (VA national cemeteries) | `va_birls` (VA veteran deaths, to 2023) |
 
-Call `genealogy_list_reference` with `{"topic":"sources"}` for exact source keys, year ranges, publishers, dataset links, supported filters, and mirror readiness. Coverage varies by collection and year. WikiTree is contributor research. Cite the linked profile for that research and the holding archive or index publisher for documentary evidence. Dates retain the precision of the source. Treat cross-source matches as hypotheses until the evidence connects them.
+Years in the table are the published spans. Some indexes contain events outside those dates. `genealogy_list_reference` with `topic: "sources"` lists verified event-year bounds in `searchable_year_from` and `searchable_year_to` where known, alongside the publisher, dataset link, filters, and mirror readiness. `privacy_year_to` gives the active cutoff for protected birth, marriage, and divorce indexes.
 
 ## Capability reference
 
+The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a family, checking a relationship against archival records, and following a transcription back to its source. MCP clients can read it at `skill://genealogy-guide/SKILL.md`.
+
 ### `genealogy_find_person` <sub>tool</sub>
 
-- Requires a first or last name. Add approximate birth and death years, place, or a two-letter country code to narrow eligible searches. Country scopes archival and index searches. WikiTree remains worldwide.
-- Returns an overview of up to ten visible matches per source, with applied filters and separate results for skipped or unavailable sources. Continue in the dedicated search tool.
+- `first_name` or `last_name` required; optional approximate `birth_year`, `death_year` (birth, death, and burial indexes search two years on either side of the applicable event year), `place` (WikiTree birthplace, event place elsewhere), and a two-letter `country`, which scopes the record sources while WikiTree stays worldwide
+- Up to 10 matches per source. Each source reports its own `status` (`ok`, `skipped` outside its country or years, or `unavailable`, which includes mirror sources while the mirror is off) with `has_more` and the `applied_filters` to continue in `genealogy_search_profiles` or `genealogy_search_records`
+
+---
 
 ### `genealogy_search_profiles` <sub>tool</sub>
 
-- Search by given, birth or current surname, dates and locations of birth and death, gender, or parents' names. Choose surname matching, variant handling, date spread, and sort.
-- Use `next_offset` when present. A visible total may be unavailable under the historical privacy policy.
+- Supply `first_name` or `last_name`. Narrow the search with `real_name` (preferred given name), `last_name_current`, a birth or death date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`) or place, `gender`, or a parent’s name. `date_spread_years` (1–20), `last_name_match`, `skip_variants`, `century_typo`, `date_include`, and `sort` tune matching
+- Up to 100 profiles per page (default 10), continued with `next_offset`; `total` is omitted when the privacy policy may have withheld matches
+
+---
 
 ### `genealogy_get_profiles` <sub>tool</sub>
 
-- Pass up to 100 WikiTree numeric IDs, page names, or canonical profile links per batch. Reads include disclosed names and aliases, dates and places with source qualifications, gender, and available parent IDs.
-- Add `"include":["biography","categories"]` to retrieve available biographies in wiki markup and category titles. Categories cover the first ten distinct resolved profiles. Follow `deferred_ids` and `deferred_category_ids` for remaining work.
+- Pass up to 100 numeric IDs, page names such as `Clemens-1`, or profile links. Merged keys resolve to the surviving visible profile. Each returned profile pairs the original `requested_id` with its canonical ID. Keys past 100 appear in `deferred_ids` and misses in `not_found`
+- Profiles carry structured names and aliases, dates and places with WikiTree's `data_status` qualifications, gender, and parent IDs. `include: ["biography", "categories"]` adds wiki-markup biographies and category titles; categories cover the first 10 distinct profiles and list the rest in `deferred_category_ids`
+
+---
 
 ### `genealogy_get_relatives` <sub>tool</sub>
 
-- Set `direction` to `ancestors`, `descendants`, or `family`. Pedigrees default to three generations and support up to 25 generations of ancestors or ten of descendants. Immediate family includes available parents, siblings, spouses, children, and marriages.
-- Follow `next_offset` to continue. `open_ends` identifies parent slots that the source or privacy policy leaves unresolved.
+- `direction`: `ancestors` (up to 25 generations), `descendants` (up to 10), or `family` (parents, siblings, spouses, children, and marriages); `generations` defaults to 3
+- Up to 1,000 relatives per page (default 25), continued with `next_offset`. `open_ends` lists parent slots the source or the privacy policy leaves unresolved, and a missing or withheld starting profile returns `found: false`. Fails as `pedigree_permission_denied` or the retryable `walk_incomplete`
+
+---
 
 ### `genealogy_find_common_ancestors` <sub>tool</sub>
 
-- Compare two WikiTree profile keys up to 25 generations back (default ten). Returns visible shared ancestors with their shortest distance from each person and all ties for nearest by combined distance.
+- Two profile keys, `a` and `b`, each searched up to 25 generations back (default 10)
+- `common` lists every shared visible ancestor with `generations_from_a` and `generations_from_b`, a starting profile on the other’s verified ancestor path has distance zero on its own side, `nearest` holds all ties for the shortest combined distance, and `open_ends_a` / `open_ends_b` mark the gaps. Equivalent keys return `same_profile: true` with empty `common` and `nearest`. Fails as `pedigree_permission_denied` or the retryable `walk_incomplete`
+
+---
 
 ### `genealogy_search_records` <sub>tool</sub>
 
-- Choose a `source` and search by name, inclusive event-year bounds, and place where supported. A place can mean a cemetery city, birth city, death county, or other collection-specific field. Check `genealogy_list_reference` before supplying it.
-- Open Archives accepts a `query` in place of separate names and supports archive, record type, role, event place, birthplace, country, and sort filters. Its total counts matching person mentions, so several hits can share a record ID. That ID is available for Open Archives results. Use other indexes' publisher links and source references to follow up.
+- One `source` per call with a name (or, for Open Archives, a `query` expression), inclusive `year_from` / `year_to` on the event, and `place` where the source supports it (cemetery city, death county, birth city, and so on). For NYC indexes, `soundex` narrows a name search. A `certificate_number` with a single year and borough can stand in for a name. `topic=sources` lists the accepted borough and county names. Open Archives adds `archive_code`, `source_type`, `relation_type`, `event_place`, `birth_place`, `country`, and `sort`
+- Pages up to 100 rows for Open Archives and 1,200–2,000 for the US indexes, continued with `next_offset`. Open Archives accepts exact Dutch roles and known English aliases. It preserves the Dutch citation and includes `role_en` and `event_type_en` in `details` when a translation is available. Only Open Archives rows carry a `record_id` for `genealogy_get_record`, and its `total` counts person entries, so several hits can share one record
+- Fails as `unsupported_filter`, `years_outside_coverage`, `years_outside_privacy`, `unsupported_place`, `certificate_scope_required`, `unknown_reference_value`, `page_out_of_range`, `mirror_disabled`, or `mirror_not_ready`
+
+---
 
 ### `genealogy_get_record` <sub>tool</sub>
 
-- Pass the `record_id` or canonical record link from an Open Archives hit. The result includes citation details, events, people, relationships, and supplied scan or viewer links. Dutch source terms are preserved, with English labels where known.
+- Pass the `archive_code:identifier` key or the canonical record URL. Archive codes accept mixed case. A record URL may end in `/nl`, `/en`, `/de`, or `/fr`
+- The citation (institution, archival reference, scan links), the event and any `additional_events`, people with roles and attributes, and their relationships. Dutch terms keep their source value beside an English `label_en` where one is known; an unknown ID returns `found: false` with `guidance`
+
+---
 
 ### `genealogy_search_transcriptions` <sub>tool</sub>
 
-- Use quoted phrases or `*` and `?` wildcards. Narrow by archive code, then archive number and inventory number. Year bounds filter the inventory span. A reported count of 10,000 is a lower bound.
+- Full-text `query` with quoted phrases and `*` / `?` wildcards. Narrow by case-insensitive `archive_code`, then `archive_number`, then `inventory_number` (each needs the one before), and by `year_from` / `year_to` on the inventory span
+- Up to 100 matching pages per call within a 10,000-result window; `total_is_lower_bound` flags a count at that ceiling, and snippets keep the source's emphasis markers
+
+---
 
 ### `genealogy_get_transcription` <sub>tool</sub>
 
-- Pass the `id` or canonical link from a transcription hit to retrieve the full page text, archive, inventory and page references, and available scan link.
+- `id` or canonical page link from a `genealogy_search_transcriptions` hit
+- The full page `text`, the holding `archive` (code, name, ISIL), `archive_number` and `inventory` references, page number, and `scan_url` when the source supplies one; an unknown ID returns `found: false`
+
+---
 
 ### `genealogy_list_reference` <sub>tool</sub>
 
-- Use `sources` for collection coverage, availability, and filters. Other topics cover `identifiers`, `privacy_levels`, `dates`, `archives`, `source_types`, `relation_types`, `search_syntax`, and `limits`.
-
-### Search to detail
-
-| Search | Follow-up |
-|:---|:---|
-| `genealogy_search_profiles` with `{"last_name":"Coret","birth_date":"1855","date_spread_years":5}` | Copy a result's `wikitree_id` or numeric `id` into `genealogy_get_profiles`'s `ids` array. Pass the same key as `id` to `genealogy_get_relatives` with `direction: "ancestors"`. |
-| `genealogy_search_records` with `{"source":"openarchieven","last_name":"Coret","year_from":1850,"year_to":1860}` | Copy the result's `record_id` into `genealogy_get_record`. |
-| `genealogy_search_transcriptions` with `{"query":"Coret","limit":5}` | Copy the page's `id` into `genealogy_get_transcription`. |
+- One `topic` per call: `sources`, `identifiers`, `privacy_levels`, `dates`, `archives`, `source_types`, `relation_types`, `search_syntax`, or `limits`
+- `sources` gives each source's years under the active privacy policy, publisher, dataset link, and supported filters, plus `ready` and `loaded_rows` for mirror sources. `archives` and `source_types` come from Open Archives, cached for a day, and fall back to the last good copy with a notice while it is unavailable
 
 ## Features
 
 Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): stdio and Streamable HTTP transports, pluggable auth (`none` / `jwt` / `oauth`), swappable storage (`in-memory`, `filesystem`, `Supabase`, `Cloudflare KV/R2/D1`), structured logging with optional OpenTelemetry tracing.
 
-### Historical privacy and downstream use
+Genealogy-specific:
 
-- WikiTree results default to profiles with evidence that the subject is deceased. Its own access controls still apply. A private link or a branch that passes through a withheld profile can leave gaps in a pedigree. In both modes, use public biographies as research evidence, link back to WikiTree, respect its session retention rules, and keep WikiTree biographies off external sites. The server makes live reads and retains no WikiTree profile responses beyond the request. Your MCP client controls its own history and storage. [WikiTree App Policies](https://www.wikitree.com/wiki/Help:App_Policies) · [Terms of Service](https://www.wikitree.com/about/terms.html) · [Acceptable Use Policy](https://www.wikitree.com/about/acceptable-use.html)
-- Connecticut marriages and divorces, NYC marriages, Ohio and Missouri births, and Hawaii marriages apply a strict historical cutoff. The event year must be earlier than the current UTC year minus 100, and unknown years are excluded. During 2026, the last eligible year is 1925. Refresh the mirror after January 1 to admit the newly eligible year. Protected VA burial results withhold the associated veteran's name on family-member rows.
-- Cite the holding institution and collection for Open Archives evidence. CC0 applies to the provider's OAI-PMH metadata subject to its stated exclusions. Scans and viewers follow their respective providers' terms. [Open Archives attribution guidance](https://www.openarchieven.nl/help/item.php/387?lang=en) · [Metadata terms](https://www.openarchieven.nl/api/docs/oai-pmh/)
-- Treat source biographies, remarks, snippets, and transcriptions as evidence. They can contain third-party text and statements about other people.
+- Live reads from the WikiTree API, the Open Archives API, and the open-data portals of the VA, New York State, New York City, and Connecticut, with no API keys. Nothing WikiTree returns is kept after the request
+- Optional mirror of twelve more US indexes from Reclaim the Records releases on the Internet Archive, built and refreshed by a separate CLI and served from a verified SQLite snapshot (see [Optional local mirror](#optional-local-mirror))
+- Historical privacy policy, on by default: WikiTree returns only profiles with evidence of death and pedigrees stop at withheld profiles; the marriage, divorce, and Ohio and Missouri birth indexes return events more than 100 years old and drop unknown years; VA burial rows for family members omit the veteran's name. WikiTree's own privacy levels apply in every mode
+- WikiTree's [App Policies](https://www.wikitree.com/wiki/Help:App_Policies), [Terms of Service](https://www.wikitree.com/about/terms.html), and [Acceptable Use Policy](https://www.wikitree.com/about/acceptable-use.html) cover downstream use: link back to WikiTree, follow its session retention rules, and keep its biographies off external sites. For Open Archives, cite the holding archive ([attribution guidance](https://www.openarchieven.nl/help/item.php/387?lang=en)); its [OAI-PMH metadata](https://www.openarchieven.nl/api/docs/oai-pmh/) is CC0, and scans and viewers follow each provider's terms
+- Biographies, remarks, snippets, and transcriptions are third-party text returned as evidence, and can name other people
+
+Agent-friendly output:
+
+- Provenance in results: `source`, publisher and dataset or collection links, snapshot `as_of` dates, and dates at source precision (`raw` text beside whichever `year`, `month`, and `day` are known)
+- Per-source outcomes: `genealogy_find_person` reports `ok`, `skipped`, or `unavailable` with a `reason` for each source, so one failing index never hides the rest
+- Misses as data: unknown IDs return `found: false` with `guidance`, batch reads list `not_found` and `deferred_ids`, and failures carry a typed `reason` with a recovery hint
+- `content[]` carries the same JSON as `structuredContent`, followed by links to the cited sources
 
 ## Getting started
 
-Run locally in Claude Code:
+Add it to Claude Code:
 
 ```sh
 claude mcp add genealogy-mcp-server -- npx -y @cyanheads/genealogy-mcp-server
@@ -138,53 +166,52 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-For Docker or a source build, see [Running the server](#running-the-server).
+The twelve mirrored indexes need a local mirror and `GENEALOGY_MIRROR_ENABLED=true` (see [Optional local mirror](#optional-local-mirror)). For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `GENEALOGY_MIRROR_ENABLED` | Enable searches of a verified local mirror. Set to `true` after initialization. | `false` |
-| `GENEALOGY_MIRROR_PATH` | Directory used by both the CLI and server for mirror snapshots. | `~/.genealogy-mcp-server/mirror` (home directory); `/var/lib/genealogy-mcp-server` in Docker |
-| `GENEALOGY_WITHHOLD_LIVING` | Historical privacy policy. Explicit `false` lifts the server's policy only in private stdio. HTTP always applies it. | `true` |
-| `MCP_TRANSPORT_TYPE` | Transport, either `stdio` or `http`. | `stdio` |
+| `GENEALOGY_MIRROR_ENABLED` | Search the twelve mirrored indexes. Set `true` once the mirror CLI has built a snapshot. | `false` |
+| `GENEALOGY_MIRROR_PATH` | Absolute mirror directory shared by the server and mirror CLI. A leading `~/` expands to the user’s home directory. | `~/.genealogy-mcp-server/mirror` (`/var/lib/genealogy-mcp-server` in Docker) |
+| `GENEALOGY_WITHHOLD_LIVING` | Historical privacy policy. Only an explicit `false` over stdio lifts it; HTTP always applies it. | `true` |
+| `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_HOST` | HTTP bind address. | `127.0.0.1` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_HTTP_ENDPOINT_PATH` | HTTP endpoint path. | `/mcp` |
-| `MCP_SESSION_MODE` | HTTP session mode. | `stateless` |
-| `MCP_AUTH_MODE` | Authentication, either `none`, `jwt`, or `oauth`. | `none` |
-| `MCP_LOG_LEVEL` | Minimum log level. | `info` |
-| `OTEL_ENABLED` | Enable OpenTelemetry. | `false` |
-| `MCP_USAGE_REPORTING` | Opt in to sending tool-call summaries to the publisher. | `false` |
+| `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
+| `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
+| `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
+| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | Set `true` to send a daily tool-call summary to the server's author. | `false` |
 
-See [`.env.example`](./.env.example) for the common framework overrides.
+See [`.env.example`](./.env.example) for every server setting and the common framework overrides.
 
 ### Optional local mirror
 
-The mirror indexes twelve US archival collections from Reclaim the Records releases on the Internet Archive. It streams selected fields into SQLite, verifies the new indexes, and publishes a complete snapshot. The default protected build selects 51 input files totaling about 3.55 GB. Allow disk space for the active SQLite snapshot, a replacement build, and SQLite sidecar files. The upstream input size and the SQLite storage requirements differ.
+The mirror indexes twelve US collections from Reclaim the Records releases on the Internet Archive. A build streams the selected CSV files into SQLite, keeps only the projected fields, verifies the result, and publishes it as one complete snapshot. The default build reads 51 files, about 3.55 GB; plan disk for the active snapshot, a replacement build during refresh, and SQLite's working files.
 
-With the npm package installed globally, initialize, verify, and refresh with the local CLI:
+With the package installed globally, manage it with the mirror CLI:
 
 ```sh
 npm install -g @cyanheads/genealogy-mcp-server
-genealogy-mcp-server-mirror init
-genealogy-mcp-server-mirror verify
-genealogy-mcp-server-mirror refresh
+genealogy-mcp-server-mirror init      # build the first snapshot
+genealogy-mcp-server-mirror verify    # check the published snapshot
+genealogy-mcp-server-mirror refresh   # pick up changed release files or the next year past the privacy cutoff
 ```
 
-`init` builds the first snapshot, `verify` checks the current one, and `refresh` checks for updated archive files or a new historical cutoff. The server reads the published snapshot during requests. Run the CLI separately for updates.
+From a checkout, run `bun run build`, then `bun run mirror:init`, `mirror:verify`, or `mirror:refresh`. The server only reads the published snapshot; set `GENEALOGY_MIRROR_ENABLED=true` in its environment and give the server and the CLI the same `GENEALOGY_MIRROR_PATH`.
 
-In a checkout, build first with `bun run build` and use `bun run mirror:init`, `bun run mirror:verify`, and `bun run mirror:refresh`. Set `GENEALOGY_MIRROR_ENABLED=true` in the server's environment (the `env` object in a stdio client config). Give the server and CLI the same mirror directory.
-
-For private stdio research with `GENEALOGY_WITHHOLD_LIVING=false`, initialize a separate mirror directory with that same setting and use it in the private client. Snapshot compatibility depends on the privacy setting. WikiTree's access controls and the source-specific field restrictions continue to apply.
+A snapshot matches one privacy setting. For private stdio research with `GENEALOGY_WITHHOLD_LIVING=false`, build a separate mirror directory under that same setting (86 files, about 4.74 GB) and point that client at it.
 
 ## Running the server
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher for the build, and Node.js v24+ for the packaged server.
+Requires [Bun v1.4.4](https://bun.sh/) or higher to build, and Node.js v24+ to run the built server.
 
-- **Clone and install**
+- **Clone and install**:
 
   ```sh
   git clone https://github.com/cyanheads/genealogy-mcp-server.git
@@ -192,20 +219,22 @@ Requires [Bun v1.4.4](https://bun.sh/) or higher for the build, and Node.js v24+
   cp .env.example .env
   ```
 
-- **Build and run the production version**
+- **Build and run the production version**:
 
   ```sh
+  # One-time build
   bun run rebuild
+
+  # Run the built server
   bun run start:http
   # or
   bun run start:stdio
   ```
 
-- **Run checks and tests**
-
+- **Run checks and tests**:
   ```sh
-  bun run devcheck
-  bun run test
+  bun run devcheck  # Lints, formats, type-checks, and more
+  bun run test      # Runs the test suite
   ```
 
 ### Docker
@@ -214,9 +243,9 @@ Requires [Bun v1.4.4](https://bun.sh/) or higher for the build, and Node.js v24+
 docker run --rm -p 127.0.0.1:3010:3010 ghcr.io/cyanheads/genealogy-mcp-server:latest
 ```
 
-The image defaults to HTTP and stateless sessions. Point the client at `http://127.0.0.1:3010/mcp`. To run over stdio, configure the client to launch `docker run -i --rm -e MCP_TRANSPORT_TYPE=stdio ghcr.io/cyanheads/genealogy-mcp-server:latest`. Build the image locally with `docker build -t genealogy-mcp-server .`. Use `--build-arg OTEL_ENABLED=false` to omit OpenTelemetry peer dependencies.
+The image defaults to HTTP transport, stateless session mode, and logs to `/var/log/genealogy-mcp-server`. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "ghcr.io/cyanheads/genealogy-mcp-server:latest"]`. To build locally, `docker build -t genealogy-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
 
-For the optional protected mirror, use the same named volume for initialization, verification, refresh, and serving:
+For the mirror, keep it on a named volume and run the CLI from the same image:
 
 ```sh
 docker volume create genealogy-mirror
@@ -226,28 +255,29 @@ docker run --rm -p 127.0.0.1:3010:3010 -v genealogy-mirror:/var/lib/genealogy-mc
   -e GENEALOGY_MIRROR_ENABLED=true ghcr.io/cyanheads/genealogy-mcp-server:latest
 ```
 
-Run the same CLI invocation with `verify` or `refresh` when needed.
+Swap `init` for `verify` or `refresh` to maintain it.
 
 ## Project structure
 
 | Directory | Purpose |
 |:---|:---|
-| `src/mcp-server/tools` | The ten MCP tool definitions. |
-| `src/services/genealogy` | Discovery, record routing, source coverage, and shared schemas. |
-| `src/services/wikitree` | Profile reads, privacy filtering, and pedigree traversal. |
-| `src/services/open-archives` | Record and transcription search and detail. |
-| `src/services/socrata` | Queries for the eight live US indexes. |
-| `src/services/mirror` | Archive ingestion, SQLite indexes, and snapshot CLI. |
-| `src/config` | Server environment settings. |
-| `tests/` | Provider, policy, and mirror verification tests. |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Ten read-only tools. |
+| `src/services/genealogy` | Discovery, record-source routing, source descriptors, and shared schemas. |
+| `src/services/wikitree` | WikiTree search, profile reads, privacy filtering, and pedigree walks. |
+| `src/services/open-archives` | Open Archives records, transcriptions, and reference lists. |
+| `src/services/socrata` | The eight live US indexes. |
+| `src/services/mirror` | Mirror ingestion, SQLite snapshots, and the mirror CLI. |
+| `src/config` | Server-specific environment variable parsing. |
+| `tests/` | Provider, privacy, and mirror tests. |
 
 ## Development guide
 
-See [`CLAUDE.md`](./CLAUDE.md) for development guidelines and architectural rules and [`docs/tree.md`](./docs/tree.md) for the full layout.
+See [`CLAUDE.md`](./CLAUDE.md) for development guidelines and architectural rules. The short version:
 
-- Register tools in `src/index.ts`. Handlers throw and the framework catches.
-- Validate upstream data before normalizing, and preserve source precision and provenance.
-- Render the same data in both MCP response surfaces.
+- Handlers throw, framework catches — no `try/catch` in tool logic
+- Use `ctx.log` for logging, `ctx.state` for storage
+- Register new tools and resources in the `createApp()` arrays in `src/index.ts`
+- Wrap external API calls: validate raw → normalize to domain type → return output schema; never fabricate missing fields
 
 ## Contributing
 

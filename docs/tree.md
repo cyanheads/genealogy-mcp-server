@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 06:02:28
+Generated on: 2026-12-02 11:29:45
 
 ```text
 genealogy-mcp-server/
@@ -135,24 +135,23 @@ genealogy-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── genealogy-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── config/
 │   │   └── server-config.ts
 │   ├── mcp-server/
-│   │   ├── prompts/
-│   │   │   └── definitions/
-│   │   ├── resources/
-│   │   │   └── definitions/
 │   │   └── tools/
 │   │       └── definitions/
+│   │           ├── find-common-ancestors.tool.ts
 │   │           ├── find-person.tool.ts
-│   │           ├── genealogy_find_common_ancestors.tool.ts
-│   │           ├── genealogy_get_profiles.tool.ts
-│   │           ├── genealogy_get_relatives.tool.ts
-│   │           ├── genealogy_search_profiles.tool.ts
+│   │           ├── get-profiles.tool.ts
 │   │           ├── get-record.tool.ts
+│   │           ├── get-relatives.tool.ts
 │   │           ├── get-transcription.tool.ts
 │   │           ├── list-reference.tool.ts
+│   │           ├── search-profiles.tool.ts
 │   │           ├── search-records.tool.ts
 │   │           └── search-transcriptions.tool.ts
 │   ├── services/
@@ -192,31 +191,25 @@ genealogy-mcp-server/
 │   │       ├── read-family.ts
 │   │       ├── read-people.ts
 │   │       ├── search-profiles.ts
-│   │       ├── tool-output.ts
 │   │       ├── walk-pedigree.ts
 │   │       └── wiki-request.ts
 │   └── index.ts
 ├── tests/
-│   ├── fuzz/
-│   ├── integration/
 │   ├── mirror/
 │   │   ├── archive-fixture.ts
 │   │   ├── archive-ingest.test.ts
+│   │   ├── mirror-path.test.ts
 │   │   ├── mirror.test.ts
 │   │   ├── projection.test.ts
 │   │   ├── reader.test.ts
 │   │   ├── reclaim.test.ts
 │   │   └── reviewed-headers.test.ts
-│   ├── prompts/
 │   ├── records/
 │   │   ├── discovery.test.ts
 │   │   ├── fixtures.ts
 │   │   ├── open-archives.test.ts
 │   │   ├── reference.test.ts
 │   │   └── socrata.test.ts
-│   ├── resources/
-│   ├── smoke/
-│   ├── tools/
 │   └── wikitree/
 │       ├── fixtures.ts
 │       ├── pedigree.test.ts
