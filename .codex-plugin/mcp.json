@@ -1,0 +1,9 @@
+{
+  "genealogy-mcp-server": {
+    "command": "npx",
+    "args": ["-y", "@cyanheads/genealogy-mcp-server"],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    }
+  }
+}
