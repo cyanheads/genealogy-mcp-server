@@ -1,14 +1,10 @@
 /** @fileoverview Reviewed Archive headers exercised through the real signature and projection path. */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { archiveSync } from '../../src/services/mirror/archive-ingest.js';
 import { type MirrorFile, mirrorFiles } from '../../src/services/mirror/mirror-sources.js';
 
-const archiveEvidence = readFileSync(
-  new URL('../../docs/api/index-sources.md', import.meta.url),
-  'utf8',
-);
+import { minnesota2016Header, minnesota2020Header } from './minnesota-headers.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,9 +19,9 @@ function download(file: MirrorFile, body: Buffer) {
 }
 
 it.each([2016, 2017, 2018])('imports the reviewed Minnesota %i header', async (year) => {
-  const heading = archiveEvidence.match(/^ {2}(st_file_nbr,.*,decd_embalmed)$/m)?.[1];
+  const heading = minnesota2016Header;
   const file = mirrorFiles.find(({ name }) => name.includes(`${year}_Minnesota_Death_file`));
-  if (!heading || !file) throw new Error(`Missing reviewed Minnesota ${year} fixture`);
+  if (!file) throw new Error(`Missing reviewed Minnesota ${year} fixture`);
 
   const row = heading.split(',').map((column) => {
     switch (column) {
@@ -52,11 +48,9 @@ it.each([2016, 2017, 2018])('imports the reviewed Minnesota %i header', async (y
 });
 
 it('decodes Minnesota 2020 YTD city text as Windows-1252', async () => {
-  const heading = archiveEvidence.match(
-    /^ {2}(st_file_nbr,.*,was_or_will_decedent_be_embalmed)$/m,
-  )?.[1];
+  const heading = minnesota2020Header;
   const file = mirrorFiles.find(({ layout }) => layout === 'mn_modern');
-  if (!heading || !file) throw new Error('Missing reviewed Minnesota 2020 fixture');
+  if (!file) throw new Error('Missing reviewed Minnesota 2020 fixture');
   const fixture = new Map([
     ['decd_first_name', 'Fixture'],
     ['decd_last_name', 'Person'],
