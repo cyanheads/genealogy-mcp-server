@@ -43,7 +43,7 @@ Family history research across WikiTree's shared tree, Open Archives records and
 | `genealogy_search_records` | Search one archival, vital, veteran, or burial source by name, event years, and place |
 | `genealogy_get_record` | Read an Open Archives record with its citation, events, people, relationships, and scan links |
 | `genealogy_search_transcriptions` | Search the text of transcribed Open Archives pages |
-| `genealogy_get_transcription` | Read a transcribed page in full with its archive and inventory references |
+| `genealogy_get_transcription` | Read a transcribed page in full with its archive and any available inventory reference |
 | `genealogy_list_reference` | Look up source coverage, identifiers, filter vocabularies, search syntax, and page limits |
 
 ### Sources
@@ -65,7 +65,7 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 
 ### `genealogy_find_person` <sub>tool</sub>
 
-- Supply `first_name` or `last_name`. Birth, death and burial indexes search within two years of the applicable event year. Open Archives searches from two years before `birth_year` through two years after `death_year`, leaving either end open when omitted. The optional `place` scopes the WikiTree birthplace or the index-specific location. A two-letter `country` scopes record sources while WikiTree stays worldwide.
+- Supply `first_name` or `last_name`. Birth, death and burial indexes search within two years of the applicable event year. Open Archives searches from two years before `birth_year` through two years after `death_year`, leaving either end open when omitted. Marriage and divorce searches start ten years after the supplied birth year (minimum age twelve, with two years of birth-year tolerance), or at the index’s later verified start. Discovery skips that index if the resulting window is empty. The optional `place` scopes the WikiTree birthplace or the index-specific location. A two-letter `country` scopes record sources while WikiTree stays worldwide.
 - Up to 10 matches per source. Each source reports its own `status` (`ok`, `skipped` outside its country or years, or `unavailable`, which includes mirror sources while the mirror is off) with `has_more` and the `applied_filters` to continue in `genealogy_search_profiles` or `genealogy_search_records`
 
 ---
@@ -100,7 +100,7 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 
 ### `genealogy_search_records` <sub>tool</sub>
 
-- One `source` per call with a name (or, for Open Archives, a `query` expression), inclusive `year_from` / `year_to` on the event, and `place` where the source supports it (VA cemetery city or state name/code, Connecticut event town, or Open Archives event place, for example). Socrata indexes match the full surname and accept a given name before a space and additional names. The New York State death index ignores padding in its stored names. NYC `soundex` matches the published code, which marriage parties can share. A `certificate_number` with a single year and borough can stand in for a name. `topic=sources` lists the accepted borough and county names. Open Archives adds `archive_code`, `source_type`, `relation_type`, `event_place`, `birth_place`, `country`, and `sort`
+- One `source` per call with a name (or, for Open Archives, a `query` expression), inclusive `year_from` / `year_to` on the event, and `place` where the source supports it (VA cemetery city, or a state, district or territory by name or USPS code, Connecticut event town, or Open Archives event place, for example). Socrata indexes match the full surname and accept a given name before a space and additional names. The New York State death index ignores padding in its stored names. NYC `soundex` matches the published code, which marriage parties can share. A `certificate_number` with a single year and borough can stand in for a name. `topic=sources` lists the accepted borough and county names. Open Archives adds `archive_code`, `source_type`, `relation_type`, `event_place`, `birth_place`, `country`, and `sort`
 - Pages up to 100 rows for Open Archives and 1,200–2,000 for the US indexes, continued with `next_offset`. Open Archives accepts exact Dutch roles and known English aliases. It preserves the Dutch citation and includes `role_en` and `event_type_en` in `details` when a translation is available. Only Open Archives rows carry a `record_id` for `genealogy_get_record`, and its `total` counts person entries, so several hits can share one record
 - Fails as `unsupported_filter`, `years_outside_coverage`, `years_outside_privacy`, `unsupported_place`, `certificate_scope_required`, `unknown_reference_value`, `page_out_of_range`, `mirror_disabled`, or `mirror_not_ready`
 
@@ -123,7 +123,7 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 ### `genealogy_get_transcription` <sub>tool</sub>
 
 - `id` or canonical page link from a `genealogy_search_transcriptions` hit
-- The full page `text`, the holding `archive` (code, name, ISIL), `archive_number` and `inventory` references, page number, and `scan_url` when the source supplies one; an unknown ID returns `found: false`
+- The full page `text`, the holding `archive` (code, name, ISIL), `archive_number`, an `inventory` reference when supplied, page number, and `scan_url` when the source supplies one; an unknown ID returns `found: false`
 
 ---
 

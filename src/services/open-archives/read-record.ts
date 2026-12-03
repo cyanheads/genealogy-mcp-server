@@ -2,6 +2,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { archiveReply, publicUrl } from './client.js';
+import { displayText } from './display-text.js';
 import { recordDate } from './record-date.js';
 import { detailSourceLabel, eventLabels, relationLabels } from './reference.js';
 
@@ -18,8 +19,22 @@ const record = z.object({
   Source: obj,
 });
 type Obj = z.infer<typeof obj>;
+type Json = Obj[string];
 function text(v: unknown) {
   return typeof v === 'string' && v.trim() ? v : undefined;
+}
+function displayOptional(v: unknown) {
+  const raw = text(v);
+  return raw && displayText(raw);
+}
+function displayValue(value: Json | undefined): unknown {
+  if (typeof value === 'string') return publicUrl(value) ?? displayText(value);
+  if (Array.isArray(value)) return value.map(displayValue);
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, displayValue(entry)]),
+    );
+  return value;
 }
 function dict(v: unknown): Obj {
   const r = obj.safeParse(v);
@@ -27,10 +42,10 @@ function dict(v: unknown): Obj {
 }
 function a2aDate(value: unknown) {
   const date = dict(value);
-  return recordDate(date.Year, date.Month, date.Day, text(date.LiteralDate) ?? text(value));
+  return recordDate(date.Year, date.Month, date.Day, displayOptional(date.LiteralDate ?? value));
 }
 function label(value: unknown, vocabulary: ReadonlyMap<string, string>) {
-  const term = text(value);
+  const term = displayOptional(value);
   if (!term) return;
   const translated = vocabulary.get(term.replace(/^other:/u, ''));
   return translated ? { value: term, label_en: translated } : { value: term };
@@ -85,27 +100,28 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
       ].filter((v): v is string => !!v),
     ),
   ];
-  const sourceType = text(data.Source.SourceType);
   signal.throwIfAborted();
-  const sourceTypeEn = sourceType ? detailSourceLabel(sourceType) : undefined;
+  const sourceType = displayOptional(data.Source.SourceType);
+  const sourceTypeEn = sourceType === undefined ? undefined : detailSourceLabel(sourceType);
   const citation = {
-    type: sourceType
-      ? { value: sourceType, ...(sourceTypeEn && { label_en: sourceTypeEn }) }
-      : undefined,
-    institution: ref.InstitutionName,
+    type:
+      sourceType === undefined
+        ? undefined
+        : { value: sourceType, ...(sourceTypeEn && { label_en: sourceTypeEn }) },
+    institution: displayValue(ref.InstitutionName),
     archive_number: ref.Archive,
-    collection: ref.Collection,
+    collection: displayValue(ref.Collection),
     registry_number: ref.RegistryNumber,
     scan_url: allScans.map((s) => publicUrl(s.Uri)).find(Boolean),
     links,
     source_metadata: data.Source,
   };
-  const events = data.Event.map((e, index) => ({
+  const events = data.Event.map((e) => ({
     id: e['@eid'],
     type: label(e.EventType, eventLabels),
     date: a2aDate(e.EventDate),
-    place: e.EventPlace ?? (index === 0 ? data.Source.SourcePlace : undefined),
-    remarks: e.EventRemark ?? data.Source.SourceRemark,
+    place: displayValue(e.EventPlace ?? undefined),
+    remarks: displayValue(e.EventRemark ?? undefined),
     attributes: e,
   }));
   const persons = data.Person.map((p) => {
@@ -116,7 +132,7 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
       n.PersonNamePrefixLastName,
       n.PersonNameLastName,
     ]
-      .map(text)
+      .map(displayOptional)
       .filter(Boolean)
       .join(' ');
     const id = text(p['@pid']);
@@ -125,11 +141,11 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
       .filter(Boolean);
     return {
       id,
-      name: joined || text(p.PersonName),
+      name: joined || displayOptional(p.PersonName),
       name_parts: p.PersonName,
       roles,
       birth_date: a2aDate(p.BirthDate),
-      birth_place: p.BirthPlace ?? undefined,
+      birth_place: displayValue(p.BirthPlace ?? undefined),
       attributes: p,
     };
   });

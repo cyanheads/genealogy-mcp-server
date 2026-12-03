@@ -190,6 +190,49 @@ it('matches a VA state name and preserves the same-named city across pages', asy
   );
 });
 
+it.each([
+  ['District of Columbia', 'DC'],
+  ['Puerto Rico', 'PR'],
+  ['Guam', 'GU'],
+  ['Virgin Islands', 'VI'],
+  ['U.S. Virgin Islands', 'VI'],
+  ['American Samoa', 'AS'],
+  ['Northern Mariana Islands', 'MP'],
+])(
+  'matches VA cemetery state for %s and %s without changing the city comparison',
+  async (name, code) => {
+    const fetch = mockFetch((url) => {
+      const where = url.searchParams.get('$where');
+      const rows = [
+        ...(where?.includes(`upper(city) = '${name.toUpperCase()}'`)
+          ? [{ city: name, state: 'CA' }]
+          : []),
+        ...(where?.includes(`upper(state) = '${code}'`) ? [{ city: 'Fixture', state: code }] : []),
+      ];
+      return url.searchParams.has('$offset') ? rows : [{ matches: String(rows.length) }];
+    });
+    const input = { source: 'va_gravesites', last_name: 'Fixture' };
+    const byCode = await runToolContract(searchRecordsTool, { ...input, place: code });
+    const byName = await runToolContract(searchRecordsTool, {
+      ...input,
+      place: name.toLowerCase(),
+    });
+    expectParity(byCode);
+    expectParity(byName);
+    expect(byCode.structuredContent).toMatchObject({
+      total: 1,
+      records: [{ event_place: `Fixture, ${code}` }],
+    });
+    expect(byName.structuredContent).toMatchObject({
+      total: 2,
+      records: [{ event_place: `${name}, CA` }, { event_place: `Fixture, ${code}` }],
+    });
+    const predicates = fetch.mock.calls.map(([url]) => url.searchParams.get('$where'));
+    expect(predicates[0]).toBe(predicates[1]);
+    expect(predicates[2]).toBe(predicates[3]);
+  },
+);
+
 it('names the VA place fields when a filtered search returns no matches', async () => {
   mockFetch((url) => (url.searchParams.has('$offset') ? [] : [{ matches: '0' }]));
   const result = await runToolContract(searchRecordsTool, {
@@ -201,7 +244,7 @@ it('names the VA place fields when a filtered search returns no matches', async 
   expect(result.structuredContent).toMatchObject({
     total: 0,
     notices: expect.arrayContaining([
-      'Place matched against cemetery city or state (name or USPS code).',
+      'Place matched against cemetery city or state, district, or territory (name or USPS code).',
     ]),
   });
 });

@@ -61,7 +61,10 @@ export const searchTranscriptionsTool = tool('genealogy_search_transcriptions', 
             id: z.string().describe('ID for genealogy_get_transcription.'),
             archive: z.record(z.string(), z.unknown()).describe('Holding archive.'),
             archive_number: z.record(z.string(), z.unknown()).describe('Archival collection.'),
-            inventory: z.record(z.string(), z.unknown()).describe('Inventory.'),
+            inventory: z
+              .record(z.string(), z.unknown())
+              .optional()
+              .describe('Inventory, when supplied.'),
             page: z.string().describe('Source page number.'),
             url: z.string().optional().describe('Public transcription page.'),
             snippets: z.array(z.string()).describe('Source snippets with emphasis markers.'),

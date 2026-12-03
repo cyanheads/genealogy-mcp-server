@@ -32,7 +32,7 @@ export const getTranscriptionTool = tool('genealogy_get_transcription', {
     inventory: z
       .record(z.string(), z.unknown())
       .optional()
-      .describe('Inventory number, title and URL.'),
+      .describe('Inventory number, title and URL, when supplied.'),
     url: z.string().optional().describe('Public page URL.'),
     scan_url: z.string().optional().describe('Source scan viewer URL, when supplied.'),
   }),

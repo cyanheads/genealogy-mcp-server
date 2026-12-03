@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 01:05:02
+Generated on: 2026-12-03 22:31:28
 
 ```text
 genealogy-mcp-server/
@@ -176,6 +176,7 @@ genealogy-mcp-server/
 │   │   │   └── snapshot-lock.ts
 │   │   ├── open-archives/
 │   │   │   ├── client.ts
+│   │   │   ├── display-text.ts
 │   │   │   ├── read-record.ts
 │   │   │   ├── record-date.ts
 │   │   │   ├── reference.ts

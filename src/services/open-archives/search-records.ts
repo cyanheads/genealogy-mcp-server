@@ -3,6 +3,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, serializationError } from '@cyanheads/mcp-ts-core/errors';
 import type { RecordPage, RecordQuery, SourceDescriptor } from '../genealogy/records.js';
 import { archiveJson, publicUrl } from './client.js';
+import { displayText } from './display-text.js';
 import { recordDate } from './record-date.js';
 import {
   archiveReference,
@@ -121,13 +122,18 @@ export async function searchArchiveRecords(
     throw serializationError('Open Archives omitted a populated records page.');
   const records = (response.docs ?? []).map((r) => {
     const d = r.eventdate;
-    const role = r._relationtype || r.relationtype || 'Registered';
-    const event = r._eventtype || r.eventtype;
+    const role =
+      (r._relationtype && displayText(r._relationtype)) ||
+      (r.relationtype && displayText(r.relationtype)) ||
+      'Registered';
+    const event =
+      (r._eventtype && displayText(r._eventtype)) || (r.eventtype && displayText(r.eventtype));
+    const sourceType = r.sourcetype && displayText(r.sourcetype);
     const details: Record<string, string> = { archive_code: r.archive_code };
     for (const [key, value] of Object.entries({
-      archive: r.archive,
-      institution: r.archive_org,
-      source_type: r.sourcetype,
+      archive: r.archive && displayText(r.archive),
+      institution: r.archive_org && displayText(r.archive_org),
+      source_type: sourceType,
       role_en: relationLabels.get(role),
       event_type_en: event ? eventLabels.get(event) : undefined,
       pid: r.pid,
@@ -135,12 +141,12 @@ export async function searchArchiveRecords(
       if (value) details[key] = value;
     const id = `${r.archive_code}:${r.identifier}`;
     return {
-      record_type: event || r.sourcetype || 'archival record',
-      persons: [{ name: r.personname, role }],
+      record_type: event || sourceType || 'archival record',
+      persons: [{ name: displayText(r.personname), role }],
       event_date: recordDate(d?.year, d?.month, d?.day),
       event_place: Array.isArray(r.eventplace)
-        ? r.eventplace.join(', ')
-        : (r.eventplace ?? undefined),
+        ? r.eventplace.map(displayText).join(', ')
+        : ((r.eventplace && displayText(r.eventplace)) ?? undefined),
       record_id: id,
       details,
       url:

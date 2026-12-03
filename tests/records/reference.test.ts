@@ -16,7 +16,7 @@ it('describes what the VA, Connecticut and Open Archives place filters match', a
     data: expect.arrayContaining([
       expect.objectContaining({
         id: 'va_gravesites',
-        place_filter: 'cemetery city or state (name or USPS code)',
+        place_filter: 'cemetery city or state, district, or territory (name or USPS code)',
       }),
       expect.objectContaining({ id: 'ct_deaths', place_filter: 'event town' }),
       expect.objectContaining({ id: 'ct_marriages', place_filter: 'event town' }),

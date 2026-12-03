@@ -41,7 +41,7 @@ export const findPersonTool = tool('genealogy_find_person', {
     first_name: optionalText.describe('Given name.'),
     last_name: optionalText.describe('Family name.'),
     birth_year: year.describe(
-      'Approximate birth year. Birth indexes search within two years. Open Archives starts two years earlier.',
+      'Approximate birth year. Birth indexes search within two years. Open Archives starts two years earlier. Marriage and divorce indexes start 12 years after the earliest plausible birth year (birth_year minus 2), or at a later verified coverage start.',
     ),
     death_year: year.describe(
       'Approximate death year. Death and burial indexes search within two years. Open Archives searches through two years later.',

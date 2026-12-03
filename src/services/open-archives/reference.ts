@@ -2,6 +2,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { archiveJson, publicUrl } from './client.js';
+import { displayText } from './display-text.js';
 import { sourceLabels } from './source-labels.js';
 
 const relationPairs = [
@@ -98,13 +99,15 @@ const transientReferenceCodes: readonly number[] = [
   JsonRpcErrorCode.Timeout,
 ];
 
-/** Look up a source type without making a request on the record-detail path. */
+/** Look up a rendered source type without making a request on the record-detail path. */
 export function detailSourceLabel(value: string) {
+  const term = value.replace(/^other:/u, '');
   const last = cache.get('source_types');
   const translated = last
-    ? last.entries.find((entry) => entry.value === value)?.label_en?.trim()
-    : sourceLabels.get(value);
-  return translated && translated !== value ? translated : undefined;
+    ? last.entries.find((entry) => displayText(entry.value) === term)?.label_en
+    : sourceLabels.get(term);
+  const label = translated && displayText(translated).trim();
+  return label && label !== term ? label : undefined;
 }
 
 export async function archiveReference(topic: 'archives' | 'source_types', signal: AbortSignal) {
@@ -142,10 +145,14 @@ export function resolveLabel(
   entries: readonly Entry[],
   topic: 'source_types' | 'relation_types',
 ) {
-  const match = term.toLocaleLowerCase('nl');
-  const exact = entries.find((e) => e.value.toLocaleLowerCase('nl') === match);
+  const labelKey = (value: string) =>
+    (topic === 'source_types' ? displayText(value).trim() : value).toLocaleLowerCase('nl');
+  const match = labelKey(term);
+  const exact = entries.find((e) => labelKey(e.value) === match);
   if (exact) return exact.value;
-  const candidates = entries.filter((e) => e.label_en?.toLocaleLowerCase('nl') === match);
+  const candidates = entries.filter(
+    (e) => e.label_en !== undefined && labelKey(e.label_en) === match,
+  );
   if (candidates.length === 1 && candidates[0]) return candidates[0].value;
   if (candidates.length === 0 && topic === 'relation_types') return term;
   throw invalidParams(

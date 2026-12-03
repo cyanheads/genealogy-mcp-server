@@ -199,7 +199,7 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
             PersonName: { PersonNameFirstName: 'Ada', PersonNameLastName: 'Fixture' },
           },
           Event: [
-            { '@eid': 'E1', EventType: 'Doop' },
+            { '@eid': 'E1', EventType: 'Doop', EventPlace: { Place: 'Fixture County' } },
             { '@eid': 'E2', EventType: 'Geboorte' },
           ],
           RelationEP: [
@@ -547,7 +547,7 @@ it('normalizes A2A dates and birthplaces while preserving source attributes and 
         { '@pid': 'P2', PersonName: 'Bea Fixture', BirthDate: { LiteralDate: 'voor 1881' } },
       ],
       Event: [
-        { '@eid': 'E1', EventDate: eventDate },
+        { '@eid': 'E1', EventDate: eventDate, EventPlace: { Place: 'Event village' } },
         { '@eid': 'E2', EventDate: { Year: '1892', Month: '2', Day: '9' } },
       ],
       RelationEP: [
@@ -562,7 +562,7 @@ it('normalizes A2A dates and birthplaces while preserving source attributes and 
   expect(result.structuredContent).toMatchObject({
     event: {
       date: { raw: '1895-XX-05', year: 1895, day: 5 },
-      place: { Place: 'Holding place' },
+      place: { Place: 'Event village' },
       attributes: { EventDate: eventDate },
     },
     additional_events: [{ date: { raw: '1892-02-09', year: 1892, month: 2, day: 9 } }],
@@ -582,7 +582,7 @@ it('normalizes A2A dates and birthplaces while preserving source attributes and 
     ],
     relations: [{ EventKeyRef: 'E1' }, { PersonKeyRef: 'Missing' }, { EventKeyRef: 'E2' }],
   });
-  expect(resultText(result).match(/Holding place/g)).toHaveLength(2);
+  expect(resultText(result).match(/Holding place/g)).toHaveLength(1);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -814,4 +814,286 @@ it('searches the transcription window and round-trips a search ID and full text'
   expectParity(missing);
   expect(missing.structuredContent).toMatchObject({ found: false, id: 'missing' });
   expect(resultText(missing)).toContain('genealogy_search_transcriptions');
+});
+
+const sparsePage = {
+  id: 'kronieken_932279_28',
+  uri: 'https://www.openarchieven.nl/transcripties/toon/kronieken_932279_28',
+  source_archive: { archive_code: 'kronieken', name: 'Local Chronicles' },
+  archive_number: { nr: '1792_Brie_Klui_11', title: 'Historical yearbooks' },
+  page: '28',
+};
+
+it('keeps sparse and inventoried transcription search hits in order across pages', async () => {
+  mockFetch((url) => {
+    expect(url.pathname).toBe('/1.1/transcriptions/search.json');
+    const docs = [
+      { ...sparsePage, id: 'before', inventory_number: { nr: 4 }, snippets: ['first'] },
+      { ...sparsePage, snippets: ['<em>chronicle</em>'] },
+      { ...sparsePage, id: 'after', inventory_number: { nr: '5-b' } },
+    ];
+    const offset = Number(url.searchParams.get('start'));
+    const limit = Number(url.searchParams.get('number_show'));
+    return { response: { number_found: docs.length, docs: docs.slice(offset, offset + limit) } };
+  });
+  const args = { query: 'kroniek', limit: 2 };
+  const first = await runToolContract(searchTranscriptionsTool, args);
+  expectParity(first);
+  const output = searchTranscriptionsTool.output.parse(first.structuredContent);
+  expect(output).toMatchObject({ total: 3, has_more: true, next_offset: 2 });
+  expect(output.pages).toMatchObject([
+    { id: 'before', inventory: { number: '4' }, snippets: ['first'] },
+    {
+      id: sparsePage.id,
+      page: '28',
+      archive: { code: 'kronieken' },
+      archive_number: { number: '1792_Brie_Klui_11' },
+      snippets: ['<em>chronicle</em>'],
+    },
+  ]);
+  expect(output.pages[1]).not.toHaveProperty('inventory');
+  const next = await runToolContract(searchTranscriptionsTool, {
+    ...args,
+    offset: output.next_offset,
+  });
+  expectParity(next);
+  expect(next.structuredContent).toMatchObject({
+    has_more: false,
+    pages: [{ id: 'after', inventory: { number: '5-b' }, snippets: [] }],
+  });
+  const empty = await runToolContract(searchTranscriptionsTool, { ...args, offset: 4 });
+  expectParity(empty);
+  expect(empty.structuredContent).toMatchObject({ pages: [], has_more: false });
+  expect(resultText(empty)).toContain('No pages at this offset');
+});
+
+it('reads a sparse transcription with all available citation data', async () => {
+  const text = 'Complete transcription\nSecond line';
+  const scan_url = 'https://kronieken.transkribus.eu/document/932279/pages/28';
+  mockFetch((url) => {
+    expect(url.pathname).toBe('/1.1/transcriptions/show.json');
+    expect(url.searchParams.get('id')).toBe(sparsePage.id);
+    return { ...sparsePage, transcript: text, source_url: scan_url };
+  });
+  const result = await runToolContract(getTranscriptionTool, { id: sparsePage.id });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    id: sparsePage.id,
+    found: true,
+    text,
+    scan_url,
+    url: sparsePage.uri,
+    page: '28',
+    archive: { name: 'Local Chronicles', code: 'kronieken' },
+    archive_number: { number: '1792_Brie_Klui_11', title: 'Historical yearbooks' },
+  });
+  expect(result.structuredContent).not.toHaveProperty('inventory');
+});
+
+it.each([null, {}, { nr: false }])('still rejects malformed inventory %j', async (inventory) => {
+  mockFetch((url) => {
+    const page = { ...sparsePage, inventory_number: inventory };
+    return url.pathname.endsWith('/show.json')
+      ? { ...page, transcript: 'Text' }
+      : { response: { number_found: 1, docs: [page] } };
+  });
+  const results = await Promise.all([
+    runToolContract(searchTranscriptionsTool, { query: 'kroniek' }),
+    runToolContract(getTranscriptionTool, { id: sparsePage.id }),
+  ]);
+  for (const result of results) {
+    expect(result).toMatchObject({ isError: true });
+    expect(resultText(result)).toContain('inventory_number');
+  }
+});
+
+it('normalizes displayed search text and round-trips the Dutch and English source labels', async () => {
+  vi.resetModules();
+  const { searchRecordsTool: isolatedSearchTool } = await import(
+    '../../src/mcp-server/tools/definitions/search-records.tool.js'
+  );
+  const id = 'wfa:256C354E-AA0C-4922-BBEB-885A31B4B591';
+  const publicRecordUrl = `https://www.openarchieven.nl/${id}?a=1&amp;b=2`;
+  mockFetch((url) => {
+    if (url.pathname.endsWith('/stats/sources.json'))
+      return [
+        {
+          sourcetype: 'Bidprentjesverzameling',
+          sourcetypeenglish: 'Prayer card collection',
+          count: 10643901,
+        },
+      ];
+    expect(url.pathname).toBe('/1.1/records/search.json');
+    expect(url.searchParams.get('sourcetype')).toBe('Bidprentjesverzameling');
+    return {
+      response: {
+        number_found: 1,
+        docs: [
+          {
+            archive_code: 'wfa',
+            identifier: '256C354E-AA0C-4922-BBEB-885A31B4B591',
+            pid: 'person-1',
+            personname: '<br/><span title=">"><b>Jantje</b></span> Keizer',
+            archive: 'Archief &amp; collectie',
+            archive_org: 'A  &  B',
+            _relationtype: '<i>Kind</i>',
+            _eventtype: 'Do&#111;p',
+            eventplace: ['Noord&#x2011;Holland', 'Dorp<br>Centrum'],
+            sourcetype: 'Bidprentjes&shy;verzameling',
+            url: publicRecordUrl,
+          },
+        ],
+      },
+    };
+  });
+  const search = (source_type: string) =>
+    runToolContract(isolatedSearchTool, {
+      source: 'openarchieven',
+      last_name: 'Keizer',
+      source_type,
+    });
+  const english = await search('Prayer card collection');
+  expectParity(english);
+  const { records } = isolatedSearchTool.output.parse(english.structuredContent);
+  expect(records).toMatchObject([
+    {
+      record_id: id,
+      record_type: 'Doop',
+      url: publicRecordUrl,
+      persons: [{ name: 'Jantje Keizer', role: 'Kind' }],
+      event_place: 'Noord‑Holland, Dorp Centrum',
+      details: {
+        source_type: 'Bidprentjesverzameling',
+        archive: 'Archief & collectie',
+        institution: 'A  &  B',
+        role_en: 'Child',
+        event_type_en: 'Baptism',
+        pid: 'person-1',
+      },
+    },
+  ]);
+  const displayed = records[0]?.details?.source_type;
+  if (typeof displayed !== 'string') throw new Error('Expected a source type string.');
+  for (const variant of [
+    'Bidprentjes&shy;verzameling',
+    'Bidprentjes\u00adverzameling',
+    displayed,
+  ]) {
+    const result = await search(variant);
+    expectParity(result);
+    expect(result.structuredContent).toEqual(english.structuredContent);
+  }
+});
+
+it('cleans displayed A2A names and resolves a prefixed source type without a catalog request', async () => {
+  vi.resetModules();
+  const { getRecordTool: isolatedGetRecordTool } = await import(
+    '../../src/mcp-server/tools/definitions/get-record.tool.js'
+  );
+  const name_parts = { PersonNameFirstName: '<br/>Jantje', PersonNameLastName: 'Keizer' };
+  const Source = {
+    SourceType: 'other:Bidprentjesverzameling',
+    SourceReference: {
+      InstitutionName: '<strong>Archief</strong> &amp; collectie',
+      Collection: 'Déjà  vu',
+    },
+  };
+  const fetch = mockFetch((url) => {
+    expect(url.pathname).toBe('/1.1/records/show.json');
+    return {
+      Source,
+      Person: [
+        { '@pid': 'P1', PersonName: name_parts },
+        { '@pid': 'P2', PersonName: 'A  &  B < 3' },
+      ],
+    };
+  });
+  const result = await runToolContract(isolatedGetRecordTool, { record_id: 'wfa:fixture' });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    citation: {
+      type: { value: 'other:Bidprentjesverzameling', label_en: 'Prayer card collection' },
+      institution: 'Archief & collectie',
+      collection: 'Déjà  vu',
+      source_metadata: Source,
+    },
+    persons: [
+      { id: 'P1', name: 'Jantje Keizer', name_parts, attributes: { PersonName: name_parts } },
+      { id: 'P2', name: 'A  &  B < 3', name_parts: 'A  &  B < 3' },
+    ],
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('keeps source provenance out of both primary and additional event remarks', async () => {
+  const Source = { SourceRemark: { '@Key': 'Provenance', Value: 'A2Acollection' } };
+  const genuineRemarks = [
+    { '@Key': 'Note', Value: '<i>Known</i> event detail' },
+    { '@Key': 'Link', Value: 'https://example.org/?x=1&amp;y=2' },
+  ];
+  const eventPlace = { Country: 'Nederland', Place: 'Noord&#x2011;Holland' };
+  mockFetch(() => ({
+    Source,
+    Event: [
+      { '@eid': 'E1', EventType: 'Huwelijk' },
+      { '@eid': 'E2', EventType: 'Geboorte' },
+      {
+        '@eid': 'E3',
+        EventType: 'Overlijden',
+        EventPlace: eventPlace,
+        EventRemark: genuineRemarks,
+      },
+    ],
+  }));
+  const result = await runToolContract(getRecordTool, { record_id: 'nha:fixture' });
+  expectParity(result);
+  const detail = getRecordTool.output.parse(result.structuredContent);
+  expect(detail.event?.remarks).toBeUndefined();
+  expect(detail.additional_events?.[0]?.remarks).toBeUndefined();
+  expect(detail.additional_events?.[1]).toMatchObject({
+    remarks: [{ '@Key': 'Note', Value: 'Known event detail' }, genuineRemarks[1]],
+    place: { Country: 'Nederland', Place: 'Noord‑Holland' },
+    attributes: { EventPlace: eventPlace, EventRemark: genuineRemarks },
+  });
+  expect(detail.citation?.source_metadata).toEqual(Source);
+});
+
+it('keeps the location of the source document out of the death event', async () => {
+  const Source = { SourceType: 'other:Dossier', SourcePlace: { Place: 'USA' } };
+  mockFetch(() => ({
+    Source,
+    Event: [
+      { EventType: 'Overlijden' },
+      { EventType: 'Geboorte', EventPlace: { Place: 'Leiden' } },
+    ],
+  }));
+  const result = await runToolContract(getRecordTool, { record_id: 'rtr:fixture' });
+  expectParity(result);
+  const detail = getRecordTool.output.parse(result.structuredContent);
+  expect(detail.event?.place).toBeUndefined();
+  expect(detail.additional_events?.[0]?.place).toEqual({ Place: 'Leiden' });
+  expect(detail.citation?.source_metadata).toEqual(Source);
+});
+
+it('preserves word boundaries and unfinished literal text in archival remarks', async () => {
+  const remarks = [
+    'Notes: <h2>Born</h2><h3>Leiden</h3>',
+    '<pre>first</pre><section>second</section>',
+    '<b>Names</b> <unknown date',
+    'Before <circa year=1875',
+  ];
+  mockFetch(() => ({ Source: {}, Event: [{ EventRemark: remarks }] }));
+  const result = await runToolContract(getRecordTool, { record_id: 'wfa:fixture' });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    event: {
+      remarks: [
+        'Notes: Born Leiden',
+        'first second',
+        'Names <unknown date',
+        'Before <circa year=1875',
+      ],
+      attributes: { EventRemark: remarks },
+    },
+  });
 });

@@ -89,7 +89,7 @@ export const indexes: Index[] = [
     ],
     date: 'd_death_date',
     year: 'substring(d_death_date,7,4)',
-    placeFilter: 'cemetery city or state (name or USPS code)',
+    placeFilter: 'cemetery city or state, district, or territory (name or USPS code)',
     places: ['city', 'state'],
     detail: [
       'decedent_id',

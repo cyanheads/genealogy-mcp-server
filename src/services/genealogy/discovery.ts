@@ -22,6 +22,7 @@ export interface PersonQuery {
   place?: string | undefined;
 }
 const yearTolerance = 2;
+const earliestMarriageAge = 12;
 
 async function available<T>(source: string, signal: AbortSignal, task: () => Promise<T>) {
   try {
@@ -67,7 +68,14 @@ function recordLookup(q: PersonQuery, s: SourceDescriptor): RecordQuery {
       query.year_to = Math.min(9999, year + yearTolerance);
     }
   } else {
-    query.year_from = q.birth_year;
+    if (q.birth_year !== undefined) {
+      // Hawaii's fixed release starts in 1909. Connecticut's catalogue spans are descriptive.
+      const coverageStart = s.id === 'hi_marriages' ? s.year_from : s.searchable_year_from;
+      query.year_from = Math.max(
+        q.birth_year - yearTolerance + earliestMarriageAge,
+        coverageStart ?? 1,
+      );
+    }
     query.year_to = q.death_year;
   }
   return query;
@@ -128,6 +136,12 @@ export async function discover(q: PersonQuery, signal: AbortSignal) {
         input.year_to = Math.min(requestedEnd, s.searchable_year_to);
       const cutoff = historicalYearTo(s);
       if (cutoff !== undefined) input.year_to = Math.min(input.year_to ?? cutoff, cutoff);
+      if (
+        input.year_from !== undefined &&
+        input.year_to !== undefined &&
+        input.year_from > input.year_to
+      )
+        return { source: s.id, status: 'skipped' as const, reason: 'empty_event_window' };
       return available(s.id, signal, async () => {
         const r = await searchRecords(input, signal);
         return {

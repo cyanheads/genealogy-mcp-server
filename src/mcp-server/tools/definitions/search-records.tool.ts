@@ -31,7 +31,7 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     year_from: year.describe('Earliest event year, inclusive.'),
     year_to: year.describe('Latest event year, inclusive.'),
     place: optionalText.describe(
-      'Source-specific place. For VA gravesites, use the cemetery city, full state name or USPS state code. See the sources reference for other indexes.',
+      'Source-specific place. For VA gravesites, use the cemetery city, or the full name or USPS code of its state, district, or territory. See the sources reference for other indexes.',
     ),
     query: optionalText.describe('Open Archives name expression, in place of separate names.'),
     archive_code: optionalText.describe('Case-insensitive Open Archives holding archive code.'),

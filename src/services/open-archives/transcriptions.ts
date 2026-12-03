@@ -23,7 +23,7 @@ const page = z.object({
   uri: z.string().nullish(),
   source_archive: archive,
   archive_number: group,
-  inventory_number: group,
+  inventory_number: group.optional(),
   page: z.union([z.string(), z.number()]),
 });
 const hit = page.extend({ snippets: z.array(z.string()).default([]) });
@@ -47,7 +47,7 @@ function normalize(p: z.infer<typeof page>) {
       isil: p.source_archive.isil ?? undefined,
     },
     archive_number: normalizedGroup(p.archive_number),
-    inventory: normalizedGroup(p.inventory_number),
+    ...(p.inventory_number && { inventory: normalizedGroup(p.inventory_number) }),
     page: String(p.page),
   };
 }

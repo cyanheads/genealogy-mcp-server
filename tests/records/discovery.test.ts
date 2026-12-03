@@ -3,6 +3,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { findPersonTool } from '../../src/mcp-server/tools/definitions/find-person.tool.js';
 import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
+import * as mirror from '../../src/services/mirror/mirror-service.js';
 import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.js';
 
 beforeEach(() => {
@@ -191,6 +192,32 @@ it('rejects invalid discovery arguments before I/O', async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('leaves the marriage and divorce lower bounds open when only a death year is supplied', async () => {
+  const fetch = mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+  const result = await runToolContract(findPersonTool, {
+    last_name: 'Fixture',
+    country: 'US',
+    death_year: 1920,
+  });
+  expectParity(result);
+  const { records } = findPersonTool.output.parse(result.structuredContent);
+  for (const source of ['nyc_marriages', 'ct_marriages', 'ct_divorces']) {
+    const outcome = records.find((entry) => entry.source === source);
+    expect(outcome).toMatchObject({ status: 'ok', applied_filters: { year_to: 1920 } });
+    expect(outcome?.applied_filters?.year_from).toBeUndefined();
+  }
+  for (const dataset of ['j62e-7maa', 'fy7b-hj53', 'nec2-j5qx']) {
+    const calls = fetch.mock.calls.filter(([url]) => url.pathname.includes(dataset));
+    expect(calls.length).toBeGreaterThan(0);
+    for (const [url] of calls)
+      expect(url.searchParams.get('$where')).toContain("between '0001' and '1920'");
+  }
+});
+
 it('widens approximate event years before testing source coverage and echoes effective years', async () => {
   const fetch = mockFetch((url) => {
     if (url.origin === 'https://api.wikitree.com')
@@ -299,6 +326,132 @@ it('finds Connecticut deaths before the catalogue start and shows both kinds of 
 });
 
 it.each([
+  [1800, { nyc_marriages: 1866, ct_marriages: 1810, ct_divorces: 1810 }],
+  [1870, { nyc_marriages: 1880, ct_marriages: 1880, ct_divorces: 1880 }],
+] as const)(
+  'uses age and verified coverage to start discovery for a %d birth',
+  async (birth_year, starts) => {
+    const fetch = mockFetch((url) => {
+      if (url.origin === 'https://api.wikitree.com')
+        return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+      if (url.pathname === '/resource/j62e-7maa.json') {
+        const lower = Number(
+          /between '(\d{4})' and '1920'/u.exec(url.searchParams.get('$where') ?? '')?.[1],
+        );
+        const rows = Array.from({ length: 11 }, (_, i) => ({
+          first_name: 'Ada',
+          year: String(starts.nyc_marriages + i),
+        }));
+        rows.unshift({ first_name: 'Ada', year: String(starts.nyc_marriages - 1) });
+        const matches = rows.filter((row) => Number(row.year) >= lower);
+        return url.searchParams.has('$offset')
+          ? matches.slice(0, Number(url.searchParams.get('$limit')))
+          : [{ matches: String(matches.length) }];
+      }
+      return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+    });
+    const result = await runToolContract(findPersonTool, {
+      first_name: 'Ada',
+      country: 'US',
+      birth_year,
+      death_year: 1920,
+    });
+    expectParity(result);
+    const { records } = findPersonTool.output.parse(result.structuredContent);
+    for (const [source, year_from] of Object.entries(starts))
+      expect(records.find((entry) => entry.source === source)).toMatchObject({
+        status: 'ok',
+        applied_filters: { year_from, year_to: 1920 },
+      });
+    const nyc = records.find((entry) => entry.source === 'nyc_marriages');
+    expect(nyc).toMatchObject({ total: 11, has_more: true });
+    expect(nyc?.rows).toHaveLength(10);
+    expect(nyc?.rows?.[0]).toMatchObject({ event_date: { year: starts.nyc_marriages } });
+    for (const [dataset, lower] of [
+      ['j62e-7maa', starts.nyc_marriages],
+      ['fy7b-hj53', starts.ct_marriages],
+      ['nec2-j5qx', starts.ct_divorces],
+    ] as const) {
+      const calls = fetch.mock.calls.filter(([url]) => url.pathname.includes(dataset));
+      expect(calls.length).toBeGreaterThan(0);
+      for (const [url] of calls)
+        expect(url.searchParams.get('$where')).toContain(`between '${lower}' and '1920'`);
+    }
+  },
+);
+
+it.each([
+  [1880, 1889, 'empty_event_window'],
+  [1916, 1930, 'years_outside_privacy'],
+] as const)(
+  'skips empty marriage and divorce windows for %d–%d and searches other sources',
+  async (birth_year, death_year, reason) => {
+    vi.stubEnv('GENEALOGY_MIRROR_ENABLED', 'true');
+    vi.spyOn(Date.prototype, 'getUTCFullYear').mockReturnValue(2026);
+    const lookup = vi.spyOn(mirror, 'searchMirror').mockImplementation(async (query) => ({
+      ...query,
+      total: 0,
+      has_more: false,
+      records: [],
+    }));
+    const fetch = mockFetch((url) => {
+      if (url.origin === 'https://api.wikitree.com')
+        return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+      expect(url.pathname).not.toMatch(/j62e-7maa|fy7b-hj53|nec2-j5qx/u);
+      return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+    });
+    const result = await runToolContract(findPersonTool, {
+      first_name: 'Ada',
+      country: 'US',
+      birth_year,
+      death_year,
+    });
+    expectParity(result);
+    const { profiles, records } = findPersonTool.output.parse(result.structuredContent);
+    expect(profiles).toMatchObject({ status: 'ok' });
+    expect(records.find(({ source }) => source === 'va_gravesites')).toMatchObject({
+      status: 'ok',
+    });
+    for (const source of ['nyc_marriages', 'ct_marriages', 'ct_divorces', 'hi_marriages'])
+      expect(records).toContainEqual({ source, status: 'skipped', reason });
+    expect(lookup.mock.calls.some(([query]) => query.source === 'hi_marriages')).toBe(false);
+    expect(fetch.mock.calls.some(([url]) => url.origin === 'https://data.va.gov')).toBe(true);
+  },
+);
+
+it('passes the Hawaii release start and privacy cutoff to the marriage mirror lookup', async () => {
+  vi.stubEnv('GENEALOGY_MIRROR_ENABLED', 'true');
+  vi.spyOn(Date.prototype, 'getUTCFullYear').mockReturnValue(2026);
+  const lookup = vi.spyOn(mirror, 'searchMirror').mockImplementation(async (query) => ({
+    ...query,
+    total: 0,
+    has_more: false,
+    records: [],
+  }));
+  mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    country: 'US',
+    birth_year: 1870,
+    death_year: 1935,
+  });
+  expectParity(result);
+  const { records } = findPersonTool.output.parse(result.structuredContent);
+  const applied = { source: 'hi_marriages', year_from: 1909, year_to: 1925, limit: 10, offset: 0 };
+  expect(records.find(({ source }) => source === 'hi_marriages')).toMatchObject({
+    status: 'ok',
+    applied_filters: applied,
+    rows: [],
+    total: 0,
+  });
+  expect(lookup).toHaveBeenCalledWith(expect.objectContaining(applied), expect.any(AbortSignal));
+});
+
+it.each([
   ['sources', 'ready'],
   ['identifiers', 'archive_code:identifier'],
   ['privacy_levels', 'withhold_living'],
@@ -318,6 +471,10 @@ it.each([
       expect(result.structuredContent).toMatchObject({
         data: expect.arrayContaining([
           expect.objectContaining({ id: 'wikitree', access: 'live' }),
+          expect.objectContaining({
+            id: 'va_gravesites',
+            place_filter: 'cemetery city or state, district, or territory (name or USPS code)',
+          }),
           expect.objectContaining({
             id: 'ct_deaths',
             year_from: 1897,
