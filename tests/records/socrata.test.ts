@@ -114,6 +114,98 @@ const cases = [
   ],
 ] as const;
 
+it('requires a name or scoped certificate before searching a valid year window', async () => {
+  const fetch = mockFetch(() => []);
+  const result = await runToolContract(searchRecordsTool, {
+    source: 'nyc_marriages',
+    year_from: 1900,
+    year_to: 1901,
+  });
+  expectInvalid(result, 'Supply a name');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('compares the literal given-name term and trims padded index name fields', async () => {
+  const fetch = mockFetch((url) => {
+    const where = url.searchParams.get('$where');
+    const literalPrefix = "substring(upper(trim(decedent_fn)),1,length('A_%'' ')) = 'A_%'' '";
+    const paddedNameMatches =
+      where?.includes(literalPrefix) && where.includes("upper(trim(decedent_ln)) = 'FIXTURE'");
+    if (!url.searchParams.has('$offset')) return [{ matches: paddedNameMatches ? '1' : '0' }];
+    return paddedNameMatches
+      ? [{ decedent_fn: "A_%' E.   ", decedent_ln: 'FIXTURE   ', data_year: '1963' }]
+      : [];
+  });
+  const result = await runToolContract(searchRecordsTool, {
+    source: 'ny_deaths',
+    first_name: "a_%'",
+    last_name: 'fixture',
+    year_from: 1963,
+    year_to: 1963,
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    total: 1,
+    records: [{ persons: [{ name: "A_%' E. FIXTURE" }] }],
+  });
+  expect(fetch.mock.calls.map(([url]) => url.searchParams.get('$where'))).toEqual([
+    expect.any(String),
+    fetch.mock.calls[0]?.[0].searchParams.get('$where'),
+  ]);
+});
+
+it('matches a VA state name and preserves the same-named city across pages', async () => {
+  const fetch = mockFetch((url) => {
+    const where = url.searchParams.get('$where');
+    const cityMatches = where?.includes("upper(city) = 'WASHINGTON'");
+    const stateMatches = where?.includes("upper(state) = 'WA'");
+    const rows = [
+      ...(cityMatches ? [{ city: 'WASHINGTON', state: 'IN' }] : []),
+      ...(stateMatches ? [{ city: 'SPOKANE', state: 'WA' }] : []),
+    ];
+    const offset = url.searchParams.get('$offset');
+    return offset === null ? [{ matches: String(rows.length) }] : rows.slice(+offset, +offset + 1);
+  });
+  const args = { source: 'va_gravesites', last_name: 'Fixture', place: ' washington ', limit: 1 };
+  const first = await runToolContract(searchRecordsTool, args);
+  expectParity(first);
+  expect(first.structuredContent).toMatchObject({
+    total: 2,
+    next_offset: 1,
+    records: [{ event_place: 'WASHINGTON, IN' }],
+  });
+  const second = await runToolContract(searchRecordsTool, { ...args, offset: 1 });
+  expectParity(second);
+  expect(second.structuredContent).toMatchObject({
+    total: 2,
+    has_more: false,
+    records: [{ event_place: 'SPOKANE, WA' }],
+  });
+  const past = await runToolContract(searchRecordsTool, { ...args, offset: 2 });
+  expectParity(past);
+  expect(resultText(past)).toContain('Restart at offset 0');
+  expect(resultText(past)).not.toContain('Place matched against');
+  expect(fetch.mock.calls.map(([url]) => url.searchParams.get('$where'))).toEqual(
+    Array.from({ length: 6 }, () => fetch.mock.calls[0]?.[0].searchParams.get('$where')),
+  );
+});
+
+it('names the VA place fields when a filtered search returns no matches', async () => {
+  mockFetch((url) => (url.searchParams.has('$offset') ? [] : [{ matches: '0' }]));
+  const result = await runToolContract(searchRecordsTool, {
+    source: 'va_gravesites',
+    last_name: 'Fixture',
+    place: 'Fixture',
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    total: 0,
+    notices: expect.arrayContaining([
+      'Place matched against cemetery city or state (name or USPS code).',
+    ]),
+  });
+});
+
 it.each(cases)(
   'maps the %s layout, page and published reference',
   async (source, endpoint, kind, first, last, date, raw, place, role, cap) => {
@@ -122,15 +214,18 @@ it.each(cases)(
     const fetch = mockFetch((url) => {
       expect(url.href.split('?')[0]).toBe(`https://${host}/resource/${dataset}.json`);
       const where = url.searchParams.get('$where');
-      expect(where).toContain(`upper(${first}) = 'ADA' AND upper(${last}) = 'O''FIXTURE'`);
+      const surname = endpoint.startsWith('data.cityofnewyork.us/') ? last : `trim(${last})`;
+      expect(where).toContain(
+        `(upper(trim(${first})) = 'ADA' OR substring(upper(trim(${first})),1,length('ADA ')) = 'ADA ') AND upper(${surname}) = 'O''FIXTURE'`,
+      );
       if (place) expect(where).toContain(`upper(${place}) = '${placeValue.toUpperCase()}'`);
       if (source === 'ct_marriages')
         expect(where).toContain(
-          "upper(groom_first_name) = 'ADA' AND upper(groom_surname) = 'O''FIXTURE'",
+          "substring(upper(trim(groom_first_name)),1,length('ADA ')) = 'ADA ') AND upper(trim(groom_surname)) = 'O''FIXTURE'",
         );
       if (source === 'ct_divorces')
         expect(where).toContain(
-          "upper(husb_first_name_s) = 'ADA' AND upper(husband_surname) = 'O''FIXTURE'",
+          "substring(upper(trim(husb_first_name_s)),1,length('ADA ')) = 'ADA ') AND upper(trim(husband_surname)) = 'O''FIXTURE'",
         );
       if (url.searchParams.get('$select') === 'count(*) as matches') return [{ matches: '4' }];
       expect(url.searchParams.get('$select')?.split(',')).toEqual(
@@ -405,7 +500,7 @@ it('finds both marriage rows by certificate and normalizes Brooklyn for count an
 it('combines a given name and Soundex and requires scope for a nameless certificate request', async () => {
   const fetch = mockFetch((url) => {
     const where = url.searchParams.get('$where');
-    expect(where).toContain("upper(first_name) = 'ADA'");
+    expect(where).toContain("upper(trim(first_name)) = 'ADA'");
     expect(where).toContain("upper(soundex) = 'K400'");
     expect(where).not.toContain('last_name');
     return url.searchParams.has('$offset')

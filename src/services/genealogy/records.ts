@@ -86,6 +86,7 @@ export interface SourceDescriptor {
   id: string;
   kind: string;
   metadata_url?: string;
+  place_filter?: string;
   place_values?: string[];
   publisher: string;
   searchable_year_from?: number;

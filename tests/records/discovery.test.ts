@@ -42,7 +42,7 @@ it('fans out only to covered sources and keeps profile evidence independent of a
     }
     expect(url.origin + url.pathname).toBe('https://api.openarchieven.nl/1.1/records/search.json');
     expect(Object.fromEntries(url.searchParams)).toMatchObject({
-      name: 'Ada Fixture 1820-1890',
+      name: 'Ada Fixture 1818-1892',
       eventplace: 'Sample',
       country_code: 'nl',
       number_show: '10',
@@ -85,6 +85,68 @@ it('fans out only to covered sources and keeps profile evidence independent of a
     }),
   );
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  [{ birth_year: 1856 }, { year_from: 1854 }, '1854-9999'],
+  [{ death_year: 1882 }, { year_to: 1884 }, '0001-1884'],
+  [{ birth_year: 1856, death_year: 1882 }, { year_from: 1854, year_to: 1884 }, '1854-1884'],
+  [{ birth_year: 1, death_year: 9999 }, { year_from: 1, year_to: 9999 }, '0001-9999'],
+  [{}, {}, ''],
+] as const)('sends effective Open Archives bounds for %o', async (years, bounds, range) => {
+  const fetch = mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    expect(url.origin).toBe('https://api.openarchieven.nl');
+    expect(url.searchParams.get('name')).toBe(range ? `Ada Fixture ${range}` : 'Ada Fixture');
+    return { response: { number_found: 0, docs: [] } };
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    last_name: 'Fixture',
+    country: 'NL',
+    ...years,
+  });
+  expectParity(result);
+  const archive = findPersonTool.output
+    .parse(result.structuredContent)
+    .records.find(({ source }) => source === 'openarchieven');
+  expect(JSON.parse(JSON.stringify(archive?.applied_filters))).toEqual({
+    source: 'openarchieven',
+    first_name: 'Ada',
+    last_name: 'Fixture',
+    country: 'NL',
+    limit: 10,
+    offset: 0,
+    ...bounds,
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('attributes empty WikiTree result advice to the tool that accepts the filter', async () => {
+  const fetch = mockFetch(() => [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }]);
+  const input = { last_name: 'Fixture', birth_year: 1856, place: 'Example', country: 'XX' };
+  const result = await runToolContract(findPersonTool, input);
+  expectParity(result);
+  const { profiles } = findPersonTool.output.parse(result.structuredContent);
+  expect(profiles.notices).toContain(
+    'Use genealogy_search_profiles with a larger date_spread_years to widen date matching.',
+  );
+  expect(profiles.notices).toContain('Remove a location filter to include alternate place names.');
+  expect(profiles.notices).toContain(
+    'Country scopes the record indexes. WikiTree profiles are searched worldwide.',
+  );
+  expect(resultText(result)).not.toContain('Set last_name_match to all');
+  const profileOnlyFilter = { ...input, date_spread_years: 4 };
+  const invalid = await runToolContract(findPersonTool, profileOnlyFilter);
+  expectInvalid(invalid, 'Unrecognized key', 'invalid_arguments');
+  expect(invalid.structuredContent).toMatchObject({
+    error: {
+      data: { recovery: { hint: expect.stringContaining('Unknown key date_spread_years') } },
+    },
+  });
+  expect(resultText(invalid)).toContain('Unknown key date_spread_years');
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('reports a record source whose own deadline expired as unavailable instead of failing the search', async () => {

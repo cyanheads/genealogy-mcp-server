@@ -139,6 +139,8 @@ export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
     : source.access === 'mirror'
       ? searchMirror(input, scoped)
       : searchIndex(input, scoped, cutoff));
+  if (!page.total && (input.place || input.event_place) && source.place_filter)
+    page.notices = [...(page.notices ?? []), `Place matched against ${source.place_filter}.`];
   if (!page.total && outsideYears(input, source.year_from, source.year_to))
     page.notices = [
       ...(page.notices ?? []),

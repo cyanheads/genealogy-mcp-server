@@ -141,8 +141,8 @@ describe('genealogy_search_profiles', () => {
         skipVariants: '0',
         centuryTypo: '1',
         secondarySort: 'birth',
-        isLiving: '0',
       });
+      expect(query.has('isLiving')).toBe(false);
       expect(query.get('fields')).toContain('IsLiving');
       expect(query.has('LastName')).toBe(false);
       const start = Number(query.get('start'));
@@ -189,6 +189,9 @@ describe('genealogy_search_profiles', () => {
       offset: 4,
       has_more: false,
       profiles: [{ id: 105 }],
+      notices: [
+        'WikiTree counts cannot be used as visible totals because some profiles may be withheld.',
+      ],
     });
     expect(fetchMock.mock.calls.map(([url]) => url.searchParams.get('start'))).toEqual([
       '0',
@@ -204,7 +207,7 @@ describe('genealogy_search_profiles', () => {
     vi.stubEnv('MCP_TRANSPORT_TYPE', transport);
     vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'false');
     mockWikiTree((query) => {
-      expect(query.get('isLiving')).toBe(allowLiving ? null : '0');
+      expect(query.has('isLiving')).toBe(false);
       expect(query.get('limit')).toBe('100');
       return [
         {
@@ -241,9 +244,9 @@ describe('genealogy_search_profiles', () => {
     expectParity(result);
     expect(result.structuredContent).toMatchObject({ offset: 25, profiles: [], has_more: false });
     expect(resultText(result)).toContain('offset 0');
-    expect(resultText(result)).toContain('date_spread_years');
-    expect(resultText(result)).toContain('Remove a location filter');
-    expect(resultText(result)).toContain('last_name_match');
+    expect(resultText(result)).not.toContain('date_spread_years');
+    expect(resultText(result)).not.toContain('Remove a location filter');
+    expect(resultText(result)).not.toContain('last_name_match');
     const invalid = await runToolContract(searchProfilesTool, { first_name: ' ', sort: 'last' });
     expect(invalid).toMatchObject({
       isError: true,
@@ -251,6 +254,35 @@ describe('genealogy_search_profiles', () => {
     });
     expect(resultText(invalid)).toContain('first_name or last_name');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [undefined, false],
+    ['all', false],
+    ['current', true],
+    ['birth', true],
+    ['strict', true],
+  ] as const)('gives empty-page advice for surname mode %s', async (mode, shouldWiden) => {
+    mockWikiTree((query) => {
+      expect(query.get('lastNameMatch')).toBe(mode ?? null);
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    });
+    const result = await runToolContract(searchProfilesTool, {
+      last_name: 'Fixture',
+      last_name_match: mode,
+      birth_date: '1860',
+      birth_location: 'Example County',
+      date_spread_years: mode === 'strict' ? 20 : 2,
+    });
+    expectParity(result);
+    const { notices } = searchProfilesTool.output.parse(result.structuredContent);
+    expect(notices).toContain('Remove a location filter to include alternate place names.');
+    expect(notices?.includes('Set last_name_match to all to search all surname fields.')).toBe(
+      shouldWiden,
+    );
+    expect(notices?.includes('Increase date_spread_years to widen date matching.')).toBe(
+      mode !== 'strict',
+    );
   });
 });
 

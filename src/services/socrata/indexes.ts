@@ -21,6 +21,7 @@ export interface Index {
   nycVital?: true;
   observedRows: number;
   parties: Party[];
+  placeFilter?: string;
   places: string[];
   portal: string;
   protectedEvent?: true;
@@ -62,6 +63,7 @@ const nycPlaceValues = [...nycPlaces.values()].map(({ name }) => name);
 const ct = {
   portal: 'data.ct.gov',
   publisher: 'Connecticut State Library and State Vital Records Office',
+  placeFilter: 'event town',
 };
 const suffixYear = (column: string) => `substring(trim(${column}), length(trim(${column})) - 3, 4)`;
 
@@ -87,6 +89,7 @@ export const indexes: Index[] = [
     ],
     date: 'd_death_date',
     year: 'substring(d_death_date,7,4)',
+    placeFilter: 'cemetery city or state (name or USPS code)',
     places: ['city', 'state'],
     detail: [
       'decedent_id',
@@ -241,6 +244,7 @@ export const socrataSources: SourceDescriptor[] = indexes.map((index) => {
       ...(index.places.length ? ['place'] : []),
       ...(index.nycVital ? ['certificate_number', 'soundex'] : []),
     ],
+    ...(index.placeFilter && { place_filter: index.placeFilter }),
     ...(index.nycVital && { place_values: nycPlaceValues }),
     description: index.description,
   };

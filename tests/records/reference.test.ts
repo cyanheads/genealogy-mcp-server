@@ -9,6 +9,38 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('describes what the VA, Connecticut and Open Archives place filters match', async () => {
+  const result = await runToolContract(listReferenceTool, { topic: 'sources' });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    data: expect.arrayContaining([
+      expect.objectContaining({
+        id: 'va_gravesites',
+        place_filter: 'cemetery city or state (name or USPS code)',
+      }),
+      expect.objectContaining({ id: 'ct_deaths', place_filter: 'event town' }),
+      expect.objectContaining({ id: 'ct_marriages', place_filter: 'event town' }),
+      expect.objectContaining({ id: 'ct_divorces', place_filter: 'event town' }),
+      expect.objectContaining({ id: 'openarchieven', place_filter: 'event place' }),
+    ]),
+  });
+});
+
+it('explains the Socrata rule for leading given names and full surnames', async () => {
+  const result = await runToolContract(listReferenceTool, { topic: 'search_syntax' });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    data: expect.arrayContaining([
+      {
+        source: 'socrata',
+        names: expect.stringContaining(
+          'Match the full surname and the given name exactly or at the start of the given-name field followed by a space.',
+        ),
+      },
+    ]),
+  });
+});
+
 it('retains last-good reference entries during an outage after cache expiry', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const retrievedAt = new Date();

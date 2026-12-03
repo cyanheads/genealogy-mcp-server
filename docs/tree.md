@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 11:50:37
+Generated on: 2026-12-03 01:05:02
 
 ```text
 genealogy-mcp-server/
@@ -180,10 +180,12 @@ genealogy-mcp-server/
 │   │   │   ├── record-date.ts
 │   │   │   ├── reference.ts
 │   │   │   ├── search-records.ts
+│   │   │   ├── source-labels.ts
 │   │   │   └── transcriptions.ts
 │   │   ├── socrata/
 │   │   │   ├── indexes.ts
-│   │   │   └── search-index.ts
+│   │   │   ├── search-index.ts
+│   │   │   └── us-state-codes.ts
 │   │   └── wikitree/
 │   │       ├── find-common-ancestors.ts
 │   │       ├── get-profiles.ts
@@ -199,6 +201,7 @@ genealogy-mcp-server/
 │   ├── mirror/
 │   │   ├── archive-fixture.ts
 │   │   ├── archive-ingest.test.ts
+│   │   ├── minnesota-headers.ts
 │   │   ├── mirror-path.test.ts
 │   │   ├── mirror.test.ts
 │   │   ├── projection.test.ts

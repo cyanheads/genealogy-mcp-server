@@ -33,6 +33,7 @@ export const archiveSource: SourceDescriptor = {
     'sort',
   ],
   access: 'live',
+  place_filter: 'event place',
   description: 'Person entries, source records and transcriptions from participating archives.',
 };
 const date = z.object({

@@ -26,12 +26,12 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       'NYC vital certificate number as printed in the index. Without a name, supply a place and the same year in both year fields.',
     ),
     soundex: optionalText.describe(
-      'NYC vital index Soundex code, such as K400. Use with a name or a scoped certificate lookup.',
+      'Published NYC vital index Soundex code, such as K400. Marriage parties can share a code even when their surnames differ. Use with a name or a scoped certificate lookup.',
     ),
     year_from: year.describe('Earliest event year, inclusive.'),
     year_to: year.describe('Latest event year, inclusive.'),
     place: optionalText.describe(
-      'Source-specific event place. See reference for applicable place fields.',
+      'Source-specific place. For VA gravesites, use the cemetery city, full state name or USPS state code. See the sources reference for other indexes.',
     ),
     query: optionalText.describe('Open Archives name expression, in place of separate names.'),
     archive_code: optionalText.describe('Case-insensitive Open Archives holding archive code.'),

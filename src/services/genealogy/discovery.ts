@@ -21,6 +21,8 @@ export interface PersonQuery {
   last_name?: string | undefined;
   place?: string | undefined;
 }
+const yearTolerance = 2;
+
 async function available<T>(source: string, signal: AbortSignal, task: () => Promise<T>) {
   try {
     return { source, status: 'ok' as const, ...(await task()) };
@@ -56,13 +58,13 @@ function recordLookup(q: PersonQuery, s: SourceDescriptor): RecordQuery {
   if (q.place && s.filters.includes('place')) query.place = q.place;
   if (s.id === 'openarchieven') {
     query.country = q.country;
-    query.year_from = q.birth_year ?? q.death_year;
-    query.year_to = q.death_year ?? q.birth_year;
+    if (q.birth_year !== undefined) query.year_from = Math.max(1, q.birth_year - yearTolerance);
+    if (q.death_year !== undefined) query.year_to = Math.min(9999, q.death_year + yearTolerance);
   } else if (s.kind === 'birth' || s.kind === 'death' || s.kind === 'burial') {
     const year = s.kind === 'birth' ? q.birth_year : q.death_year;
     if (year !== undefined) {
-      query.year_from = Math.max(1, year - 2);
-      query.year_to = Math.min(9999, year + 2);
+      query.year_from = Math.max(1, year - yearTolerance);
+      query.year_to = Math.min(9999, year + yearTolerance);
     }
   } else {
     query.year_from = q.birth_year;
@@ -81,11 +83,11 @@ export async function discover(q: PersonQuery, signal: AbortSignal) {
       birth_date: q.birth_year?.toString(),
       death_date: q.death_year?.toString(),
       birth_location: q.place,
-      date_spread_years: 2,
+      date_spread_years: yearTolerance,
       limit: 10,
       offset: 0,
     };
-    const r = await searchProfiles(filters, wikiTreeDeadline(signal));
+    const r = await searchProfiles(filters, wikiTreeDeadline(signal), 'discovery');
     return {
       rows: r.profiles,
       total: r.total,

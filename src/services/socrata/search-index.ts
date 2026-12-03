@@ -11,6 +11,7 @@ import type {
 } from '../genealogy/records.js';
 import { requestJson } from '../genealogy/upstream.js';
 import { datasetMetadataUrl, type Index, indexes } from './indexes.js';
+import { usStateCodes } from './us-state-codes.js';
 
 const pacers = new Map(
   [...new Set(indexes.map((index) => index.portal))].map((portal) => [
@@ -36,6 +37,13 @@ function literal(value: string) {
 }
 function matches(column: string, value: string) {
   return `upper(${column}) = ${literal(value.trim().toUpperCase())}`;
+}
+function matchesGivenName(column: string, name: string) {
+  const value = name.trim().toUpperCase();
+  const normalized = `upper(trim(${column}))`;
+  const term = literal(`${value} `);
+  // SoQL starts_with treats percent and underscore in its argument as wildcards.
+  return `(${normalized} = ${literal(value)} OR substring(${normalized},1,length(${term})) = ${term})`;
 }
 function dateValue(index: Index, row: Row): GenealogyDate | undefined {
   const raw = cell(row, index.date);
@@ -109,10 +117,11 @@ function predicate(
 ) {
   const parts: string[] = [];
   if (input.first_name || input.last_name) {
+    // NYC publishes unpadded surnames. Trimming those columns prevents indexed lookups.
     const parties = index.parties.map((p) =>
       [
-        input.first_name && matches(p.first, input.first_name),
-        input.last_name && matches(p.last, input.last_name),
+        input.first_name && matchesGivenName(p.first, input.first_name),
+        input.last_name && matches(index.nycVital ? p.last : `trim(${p.last})`, input.last_name),
       ]
         .filter(Boolean)
         .join(' AND '),
@@ -122,7 +131,14 @@ function predicate(
   if (input.certificate_number) parts.push(`number = ${literal(input.certificate_number)}`);
   if (input.soundex) parts.push(matches('soundex', input.soundex));
   const place = input.place;
-  if (place) parts.push(`(${index.places.map((col) => matches(col, place)).join(' OR ')})`);
+  if (place) {
+    const stateCode =
+      index.id === 'va_gravesites' ? usStateCodes.get(place.trim().toUpperCase()) : undefined;
+    const places = index.places.map((col) =>
+      matches(col, col === 'state' ? (stateCode ?? place) : place),
+    );
+    parts.push(`(${places.join(' OR ')})`);
+  }
   if (lower !== undefined || upper !== undefined) {
     const lo = String(lower ?? 1).padStart(4, '0'),
       hi = String(upper ?? 9999).padStart(4, '0');

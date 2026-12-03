@@ -91,7 +91,7 @@ export const searchProfilesInput = z
     last_name_match: z
       .enum(['all', 'current', 'birth', 'strict'])
       .optional()
-      .describe('Which WikiTree surname fields to match.'),
+      .describe('Which WikiTree surname fields to match. Defaults to all.'),
     sort: sort.optional().describe('Primary ordering of matched profiles.'),
     secondary_sort: sort.optional().describe('Secondary ordering of matched profiles.'),
     offset: z
@@ -141,14 +141,14 @@ const missingSearchTerms = z.tuple([
   z.object({ status: z.literal('You must provide something to search with.') }),
 ]);
 
-/** Search WikiTree and advance by consumed upstream rows when privacy removes hits. */
+/** Search WikiTree, preserving page positions and giving advice for the calling surface. */
 export async function searchProfiles(
   query: z.infer<typeof searchProfilesInput>,
   signal: AbortSignal,
+  caller: 'search' | 'discovery' = 'search',
 ): Promise<z.infer<typeof searchProfilesOutput>> {
   const withholdLiving = getServerConfig().withholdLiving;
   const params: Record<string, string> = { fields: profileFields };
-  if (withholdLiving) params.isLiving = '0';
   for (const [key, parameter] of Object.entries(parameters)) {
     const value = query[key as keyof typeof parameters];
     if (value !== undefined)
@@ -195,16 +195,19 @@ export async function searchProfiles(
     notices.push(
       'WikiTree counts cannot be used as visible totals because some profiles may be withheld.',
     );
-  if (!profiles.length) {
-    if (query.offset > 0)
-      notices.push('No visible profiles at this offset. Start a broader search at offset 0.');
-    else
-      notices.push('No visible profiles matched. Try another spelling or fewer search predicates.');
+  if (!profiles.length && query.offset > 0) {
+    notices.push('No visible profiles at this offset. Start a broader search at offset 0.');
+  } else if (!profiles.length) {
+    notices.push('No visible profiles matched. Try another spelling or fewer search predicates.');
     if ((query.birth_date || query.death_date) && (query.date_spread_years ?? 0) < 20)
-      notices.push('Increase date_spread_years to widen date matching.');
+      notices.push(
+        caller === 'discovery'
+          ? 'Use genealogy_search_profiles with a larger date_spread_years to widen date matching.'
+          : 'Increase date_spread_years to widen date matching.',
+      );
     if (query.birth_location || query.death_location)
       notices.push('Remove a location filter to include alternate place names.');
-    if (query.last_name && query.last_name_match !== 'all')
+    if (query.last_name && query.last_name_match && query.last_name_match !== 'all')
       notices.push('Set last_name_match to all to search all surname fields.');
   }
   return {

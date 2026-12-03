@@ -2,6 +2,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { archiveJson, publicUrl } from './client.js';
+import { sourceLabels } from './source-labels.js';
 
 const relationPairs = [
   ['Begravene', 'Buried'],
@@ -16,6 +17,8 @@ const relationPairs = [
   ['Kind', 'Child'],
   ['Militair', 'Military'],
   ['Moeder', 'Mother'],
+  ['Moeder van de bruid', 'Mother of bride'],
+  ['Moeder van de bruidegom', 'Mother of groom'],
   ['Overledene', 'Deceased'],
   ['Partner', 'Partner'],
   ['Passagier', 'Passagier'],
@@ -23,6 +26,10 @@ const relationPairs = [
   ['Relatie', 'Relation'],
   ['Tewerkgestelde', 'Tewerkgestelde'],
   ['Vader', 'Father'],
+  ['Vader van de bruid', 'Father of bride'],
+  ['Vader van de bruidegom', 'Father of groom'],
+  ['Verkoper', 'Seller'],
+  ['Vermeld', 'Mention'],
 ] as const;
 export const relations = relationPairs.map(([value, label_en]) => ({ value, label_en }));
 export const relationLabels = new Map<string, string>(relationPairs);
@@ -84,9 +91,25 @@ type Entry = {
   homepage?: string | undefined;
 };
 const cache = new Map<'archives' | 'source_types', { fetched: number; entries: Entry[] }>();
+const referenceTtlMs = 86_400_000;
+const transientReferenceCodes: readonly number[] = [
+  JsonRpcErrorCode.ServiceUnavailable,
+  JsonRpcErrorCode.RateLimited,
+  JsonRpcErrorCode.Timeout,
+];
+
+/** Look up a source type without making a request on the record-detail path. */
+export function detailSourceLabel(value: string) {
+  const last = cache.get('source_types');
+  const translated = last
+    ? last.entries.find((entry) => entry.value === value)?.label_en?.trim()
+    : sourceLabels.get(value);
+  return translated && translated !== value ? translated : undefined;
+}
+
 export async function archiveReference(topic: 'archives' | 'source_types', signal: AbortSignal) {
   const last = cache.get(topic);
-  if (last && Date.now() - last.fetched < 86_400_000)
+  if (last && Date.now() - last.fetched < referenceTtlMs)
     return { entries: last.entries, as_of: new Date(last.fetched).toISOString(), stale: false };
   try {
     const entries: Entry[] =
@@ -102,20 +125,13 @@ export async function archiveReference(topic: 'archives' | 'source_types', signa
             label_en: x.sourcetypeenglish ?? undefined,
             count: x.count,
           }));
+    signal.throwIfAborted();
     const fetched = Date.now();
     cache.set(topic, { fetched, entries });
     return { entries, as_of: new Date(fetched).toISOString(), stale: false };
   } catch (e) {
     signal.throwIfAborted();
-    if (
-      last &&
-      e instanceof McpError &&
-      [
-        JsonRpcErrorCode.ServiceUnavailable,
-        JsonRpcErrorCode.RateLimited,
-        JsonRpcErrorCode.Timeout,
-      ].includes(e.code)
-    )
+    if (last && e instanceof McpError && transientReferenceCodes.includes(e.code))
       return { entries: last.entries, as_of: new Date(last.fetched).toISOString(), stale: true };
     throw e;
   }

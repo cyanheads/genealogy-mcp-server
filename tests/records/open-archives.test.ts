@@ -1,4 +1,6 @@
 /** @fileoverview Open Archives search, detail, pagination and cache behavior through MCP. */
+
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getRecordTool } from '../../src/mcp-server/tools/definitions/get-record.tool.js';
@@ -11,6 +13,115 @@ import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.j
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+it('reads unrecognized events and roles without consulting the catalog when the source type is absent', async () => {
+  const fetch = mockFetch((url) => {
+    expect(url.pathname).toBe('/1.1/records/show.json');
+    return {
+      Source: {},
+      Event: { EventType: 'Onbekende gebeurtenis' },
+      Person: { '@pid': 'P1' },
+      RelationEP: { PersonKeyRef: 'P1', RelationType: 'other:Onbekende rol' },
+    };
+  });
+  const result = await runToolContract(getRecordTool, { record_id: 'abc:unlisted-types' });
+  expectParity(result);
+  const detail = getRecordTool.output.parse(result.structuredContent);
+  expect(detail.citation?.type).toBeUndefined();
+  expect(detail.event?.type).toEqual({ value: 'Onbekende gebeurtenis' });
+  expect(detail.persons?.[0]?.roles).toEqual([{ value: 'other:Onbekende rol' }]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('propagates caller cancellation during a record read without loading the catalog', async () => {
+  const caller = new AbortController();
+  const fetch = mockFetch((url) => {
+    expect(url.pathname).toBe('/1.1/records/show.json');
+    caller.abort();
+    return { Source: { SourceType: 'BS Huwelijk' } };
+  });
+  const result = await runToolContract(
+    getRecordTool,
+    { record_id: 'abc:catalog-cancelled' },
+    { context: { signal: caller.signal } },
+  );
+  expect(result).toMatchObject({
+    isError: true,
+    structuredContent: { error: { code: JsonRpcErrorCode.RequestCancelled } },
+  });
+  expect(resultText(result)).toContain('aborted');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('labels concurrent cold record reads without fetching a catalog, then uses the last good live catalog', async () => {
+  vi.resetModules();
+  const [{ getRecordTool: isolatedGetRecordTool }, { listReferenceTool: isolatedReferenceTool }] =
+    await Promise.all([
+      import('../../src/mcp-server/tools/definitions/get-record.tool.js'),
+      import('../../src/mcp-server/tools/definitions/list-reference.tool.js'),
+    ]);
+  const systemTime = Date.now;
+  let clockOffsetMs = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => systemTime() + clockOffsetMs);
+  let english: string | null = 'Live marriage catalog';
+  let catalogAvailable = true;
+  const fetch = mockFetch((url) => {
+    if (url.pathname === '/1.1/stats/sources.json') {
+      if (!catalogAvailable) return new Response(null, { status: 404 });
+      return [
+        { sourcetype: 'BS Huwelijk', sourcetypeenglish: english, count: 1 },
+        { sourcetype: 'Doopboek', sourcetypeenglish: 'Baptism register', count: 12 },
+        { sourcetype: 'Parochieregister', sourcetypeenglish: 'Parochieregister', count: 12 },
+      ];
+    }
+    expect(url.pathname).toBe('/1.1/records/show.json');
+    const sourceType =
+      url.searchParams.get('identifier') === 'marriage-types' ? 'BS Huwelijk' : 'Parochieregister';
+    return { Source: { SourceType: sourceType }, Event: { EventType: 'Huwelijk' } };
+  });
+  const read = (id: string) => runToolContract(isolatedGetRecordTool, { record_id: id });
+  const cold = await Promise.all([read('abc:marriage-types'), read('abc:marriage-types')]);
+  for (const detail of cold) {
+    expectParity(detail);
+    expect(detail.structuredContent).toMatchObject({
+      citation: { type: { value: 'BS Huwelijk', label_en: 'Civil registration marriages' } },
+      event: { type: { value: 'Huwelijk', label_en: 'Marriage' } },
+    });
+  }
+  expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual([
+    '/1.1/records/show.json',
+    '/1.1/records/show.json',
+  ]);
+  expectParity(await runToolContract(isolatedReferenceTool, { topic: 'source_types' }));
+  const live = await read('abc:marriage-types');
+  expect(live.structuredContent).toMatchObject({
+    citation: { type: { value: 'BS Huwelijk', label_en: 'Live marriage catalog' } },
+  });
+  const untranslated = await runToolContract(isolatedGetRecordTool, {
+    record_id: 'abc:untranslated-type',
+  });
+  expectParity(untranslated);
+  expect(getRecordTool.output.parse(untranslated.structuredContent).citation?.type).toEqual({
+    value: 'Parochieregister',
+  });
+  clockOffsetMs = 86_400_001;
+  catalogAvailable = false;
+  const requestsBeforeStale = fetch.mock.calls.length;
+  const stale = await read('abc:marriage-types');
+  expectParity(stale);
+  expect(stale.structuredContent).toEqual(live.structuredContent);
+  expect(fetch.mock.calls.slice(requestsBeforeStale).map(([url]) => url.pathname)).toEqual([
+    '/1.1/records/show.json',
+  ]);
+  catalogAvailable = true;
+  english = null;
+  expectParity(await runToolContract(isolatedReferenceTool, { topic: 'source_types' }));
+  const removed = await read('abc:marriage-types');
+  expect(getRecordTool.output.parse(removed.structuredContent).citation?.type).toEqual({
+    value: 'BS Huwelijk',
+  });
 });
 
 it('rejects a country the archive silently ignores instead of returning unrelated records', async () => {
@@ -92,6 +203,7 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
             { '@eid': 'E2', EventType: 'Geboorte' },
           ],
           RelationEP: [
+            { PersonKeyRef: 'P1', EventKeyRef: 'E1', RelationType: 'other:Vader van de bruidegom' },
             { PersonKeyRef: 'P1', EventKeyRef: 'E2', RelationType: 'other:Kind' },
             { PersonKeyRef: 'unresolved', EventKeyRef: 'E1', RelationType: 'Vader' },
             { PersonKeyRef: 'P1', EventKeyRef: 'E1', RelationType: 'other:Dopeling' },
@@ -139,6 +251,7 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
   expect(resultText(page)).toContain('up to 100');
   const args = searchRecordsTool.output.parse(page.structuredContent).records[0];
   if (!args?.url) throw new Error('Search did not return the record URL.');
+  const requestsBeforeDetail = fetch.mock.calls.length;
   const detail = await runToolContract(getRecordTool, { record_id: args.url });
   expectParity(detail);
   const citations = resultText(detail).split('\n\n').at(-1);
@@ -151,32 +264,39 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
     record_id: 'abc:fixture-17',
     found: true,
     citation: {
+      type: { value: 'Doopboek', label_en: 'Baptism register' },
       institution: 'Fixture Archive',
       collection: 'Baptisms',
       registry_number: '17',
       scan_url: scan,
       links: [scan, viewer],
     },
-    event: { id: 'E1', place: { Place: 'Fixture County' } },
-    additional_events: [{ id: 'E2', type: { value: 'Geboorte' } }],
+    event: {
+      id: 'E1',
+      type: { value: 'Doop', label_en: 'Baptism' },
+      place: { Place: 'Fixture County' },
+    },
+    additional_events: [{ id: 'E2', type: { value: 'Geboorte', label_en: 'Birth' } }],
     persons: [
       {
         id: 'P1',
         name: 'Ada Fixture',
         roles: [
+          { value: 'other:Vader van de bruidegom', label_en: 'Father of groom' },
           { value: 'other:Kind', label_en: 'Child' },
           { value: 'other:Dopeling', label_en: 'Baptized' },
         ],
       },
     ],
     relations: [
+      { EventKeyRef: 'E1' },
       { EventKeyRef: 'E2' },
       { PersonKeyRef: 'unresolved' },
       { PersonKeyRef: 'P1', EventKeyRef: 'E1' },
       { PersonKeyRef2: 'unresolved' },
     ],
   });
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(requestsBeforeDetail + 1);
 });
 
 it.each([
@@ -184,6 +304,7 @@ it.each([
   ['Buried', 'Begravene', 'Buried', 'Begraven', 'Burial'],
   ['Travelers', 'Reiziger', 'Travelers', 'Vertrek', 'Departure'],
   ['Relatie', 'Relatie', 'Relation', 'Immigratie', undefined],
+  ['Father of bride', 'Vader van de bruid', 'Father of bride', 'Huwelijk', 'Marriage'],
 ])(
   'filters role %s and retains Dutch source fields and known English labels',
   async (inputRole, role, roleEn, event, eventEn) => {
@@ -234,7 +355,7 @@ it.each([
   },
 );
 
-it('adds labels to an unfiltered row without borrowing a role from a different row', async () => {
+it('adds labels to unfiltered rows without borrowing events from a different row', async () => {
   mockFetch((url) => {
     expect(url.searchParams.has('relationtype')).toBe(false);
     return {
@@ -267,11 +388,11 @@ it('adds labels to an unfiltered row without borrowing a role from a different r
   const { records } = searchRecordsTool.output.parse(result.structuredContent);
   expect(records.map((r) => r.details)).toEqual([
     { archive_code: 'abc', role_en: 'Baptized', event_type_en: 'Baptism' },
-    { archive_code: 'abc' },
+    { archive_code: 'abc', role_en: 'Father of groom' },
   ]);
 });
 
-it.each(['Vader van de bruidegom', 'onbekende rol'])(
+it.each(['Vader van de getuige', 'onbekende rol'])(
   'forwards the exact unlisted role %s without widening the query',
   async (role) => {
     const fetch = mockFetch((url) => {

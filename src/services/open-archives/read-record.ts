@@ -3,7 +3,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { archiveReply, publicUrl } from './client.js';
 import { recordDate } from './record-date.js';
-import { relationLabels } from './reference.js';
+import { detailSourceLabel, eventLabels, relationLabels } from './reference.js';
 
 const obj = z.record(z.string(), z.json());
 const nodes = z
@@ -29,10 +29,10 @@ function a2aDate(value: unknown) {
   const date = dict(value);
   return recordDate(date.Year, date.Month, date.Day, text(date.LiteralDate) ?? text(value));
 }
-function label(value: unknown) {
+function label(value: unknown, vocabulary: ReadonlyMap<string, string>) {
   const term = text(value);
   if (!term) return;
-  const translated = relationLabels.get(term.replace(/^other:/u, ''));
+  const translated = vocabulary.get(term.replace(/^other:/u, ''));
   return translated ? { value: term, label_en: translated } : { value: term };
 }
 export function recordKey(input: string) {
@@ -85,8 +85,13 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
       ].filter((v): v is string => !!v),
     ),
   ];
+  const sourceType = text(data.Source.SourceType);
+  signal.throwIfAborted();
+  const sourceTypeEn = sourceType ? detailSourceLabel(sourceType) : undefined;
   const citation = {
-    type: label(data.Source.SourceType),
+    type: sourceType
+      ? { value: sourceType, ...(sourceTypeEn && { label_en: sourceTypeEn }) }
+      : undefined,
     institution: ref.InstitutionName,
     archive_number: ref.Archive,
     collection: ref.Collection,
@@ -97,7 +102,7 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
   };
   const events = data.Event.map((e, index) => ({
     id: e['@eid'],
-    type: label(e.EventType),
+    type: label(e.EventType, eventLabels),
     date: a2aDate(e.EventDate),
     place: e.EventPlace ?? (index === 0 ? data.Source.SourcePlace : undefined),
     remarks: e.EventRemark ?? data.Source.SourceRemark,
@@ -116,7 +121,7 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
       .join(' ');
     const id = text(p['@pid']);
     const roles = data.RelationEP.filter((r) => id !== undefined && r.PersonKeyRef === id)
-      .map((r) => label(r.RelationType))
+      .map((r) => label(r.RelationType, relationLabels))
       .filter(Boolean);
     return {
       id,

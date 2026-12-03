@@ -40,9 +40,11 @@ export const findPersonTool = tool('genealogy_find_person', {
   input: z.object({
     first_name: optionalText.describe('Given name.'),
     last_name: optionalText.describe('Family name.'),
-    birth_year: year.describe('Approximate birth year. Birth indexes search within two years.'),
+    birth_year: year.describe(
+      'Approximate birth year. Birth indexes search within two years. Open Archives starts two years earlier.',
+    ),
     death_year: year.describe(
-      'Approximate death year. Death and burial indexes search within two years.',
+      'Approximate death year. Death and burial indexes search within two years. Open Archives searches through two years later.',
     ),
     place: optionalText.describe(
       'Birthplace on WikiTree, event place on supporting record sources.',

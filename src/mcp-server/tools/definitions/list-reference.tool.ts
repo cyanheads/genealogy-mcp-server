@@ -168,7 +168,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
             {
               source: 'socrata',
               names:
-                'Case-insensitive exact given name and surname. A marriage or divorce matches both fields on one party.',
+                'Case-insensitive name matching. Match the full surname and the given name exactly or at the start of the given-name field followed by a space. Stored name fields are trimmed for matching, with NYC surnames used as published. A marriage or divorce matches both fields on one party.',
             },
             {
               source: 'mirror',
