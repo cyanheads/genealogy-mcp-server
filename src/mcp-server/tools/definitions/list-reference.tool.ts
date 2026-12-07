@@ -1,15 +1,34 @@
 /** @fileoverview Source coverage, syntax and decoding guidance for the genealogy tools. */
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../../config/server-config.js';
+import { perSourceDefault, perSourceMaximum } from '../../../services/genealogy/discovery.js';
 import {
   profileSource,
   recordLimit,
   recordSources,
   recordYearCoverage,
 } from '../../../services/genealogy/search-records.js';
-import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
+import { formatData, optionalText, readOnly } from '../../../services/genealogy/tool-fields.js';
 import { mirrorStatus } from '../../../services/mirror/mirror-service.js';
 import { archiveReference, relations } from '../../../services/open-archives/reference.js';
+import {
+  commonPageDefault,
+  commonPageMaximum,
+} from '../../../services/wikitree/find-common-ancestors.js';
+
+/**
+ * Case- and accent-folded text, so `belgie` finds `België` and `preussischer` `Preußischer`. Marks are
+ * dropped before NFKD as well as after, which keeps the fold linear in the caller's text; the folded
+ * result is identical either way.
+ */
+const folded = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/\p{M}/gu, '')
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/ß/gu, 'ss');
 
 const topics = [
   'sources',
@@ -33,6 +52,9 @@ export const listReferenceTool = tool('genealogy_list_reference', {
       .describe(
         'Use sources for coverage, supported filters and availability, limits for pagination, or another topic for its accepted values and conventions.',
       ),
+    filter: optionalText.describe(
+      'Text to find, ignoring case and accents, in archive codes and names (topic=archives) or source type values and English labels (topic=source_types). Other topics reject it.',
+    ),
   }),
   output: z.object({
     source: z.string().describe('Source of the reference data.'),
@@ -41,23 +63,60 @@ export const listReferenceTool = tool('genealogy_list_reference', {
       .array(z.record(z.string(), z.unknown()))
       .describe('Reference entries, source descriptors or documented examples.'),
     as_of: z.string().optional().describe('Last successful reference retrieval time.'),
-    notices: z.array(z.string()).optional().describe('Coverage and cached data notices.'),
+    notices: z
+      .array(z.string())
+      .optional()
+      .describe('Coverage, cached data and empty-filter notices.'),
   }),
-  async handler({ topic }, ctx) {
+  errors: [
+    {
+      reason: 'unsupported_filter',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'filter is supplied with a topic other than archives or source_types.',
+      recovery:
+        'Use filter only with topic=archives or topic=source_types, or omit it for this topic.',
+    },
+  ],
+  async handler({ topic, filter }, ctx) {
+    if (filter !== undefined && topic !== 'archives' && topic !== 'source_types')
+      throw ctx.fail(
+        'unsupported_filter',
+        `filter applies to topic=archives and topic=source_types, not topic=${topic}.`,
+      );
     if (topic === 'archives' || topic === 'source_types') {
       const r = await archiveReference(topic, ctx.signal);
+      const needle = filter === undefined ? undefined : folded(filter);
+      const entries =
+        needle === undefined
+          ? r.entries
+          : r.entries.filter((e) =>
+              [e.value, topic === 'archives' ? e.name : e.label_en].some(
+                (text) => text !== undefined && folded(text).includes(needle),
+              ),
+            );
+      const [fields, noun] =
+        topic === 'archives'
+          ? ['archive code or name', 'archives']
+          : ['source type value or English label', 'source types'];
       return {
         source: 'openarchieven',
         topic,
-        data: r.entries.map((e) =>
+        data: entries.map((e) =>
           topic === 'archives'
             ? { code: e.value, name: e.name, isil: e.isil, homepage: e.homepage }
             : { value: e.value, label_en: e.label_en, count: e.count },
         ),
         as_of: r.as_of,
-        notices: r.stale
-          ? ['Using the last successful response while Open Archives is unavailable.']
-          : [],
+        notices: [
+          ...(r.stale
+            ? ['Using the last successful response while Open Archives is unavailable.']
+            : []),
+          ...(needle !== undefined && !entries.length
+            ? [
+                `No ${fields} contains the filter text. Omit filter to list all ${r.entries.length} ${noun}.`,
+              ]
+            : []),
+        ],
       };
     }
     if (topic === 'relation_types')
@@ -182,7 +241,12 @@ export const listReferenceTool = tool('genealogy_list_reference', {
           source: 'genealogy',
           topic,
           data: [
-            { tool: 'genealogy_find_person', per_source: 10 },
+            {
+              tool: 'genealogy_find_person',
+              applies_to: 'each source',
+              default: perSourceDefault,
+              maximum: perSourceMaximum,
+            },
             { tool: 'genealogy_search_profiles', default: 10, maximum: 100 },
             { tool: 'genealogy_get_profiles', batch: 100, categories: 10 },
             {
@@ -191,6 +255,12 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               maximum: 1000,
               ancestor_generations: 25,
               descendant_generations: 10,
+            },
+            {
+              tool: 'genealogy_find_common_ancestors',
+              applies_to: 'common',
+              default: commonPageDefault,
+              maximum: commonPageMaximum,
             },
             { tool: 'genealogy_search_transcriptions', maximum: 100, result_window: 10000 },
             ...recordSources.map((s) => ({

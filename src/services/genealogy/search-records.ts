@@ -75,7 +75,14 @@ export const profileSource: SourceDescriptor = {
   description:
     'Worldwide shared family tree. Parent links and biographies reflect contributor research.',
 };
-// The Open Archives API sets its own maximum. Index limits correspond to about 1 MB on the larger MCP result surface.
+/**
+ * Rows per page for every record source. A full page stays near 1 MB of `content[]` text, the
+ * larger MCP result surface. Open Archives returns at most 100 rows, well under that, so its cap is
+ * the upstream maximum. Socrata indexes and the mirror have no practical maximum, so each cap is the
+ * row count whose page measures about 1 MB; a mirror cap is 1 MiB divided by the measured
+ * `content[]` bytes per row, rounded down to the hundred, wherever 2,000 rows would outweigh the
+ * largest live page.
+ */
 const pageLimits = new Map<string, number>([
   ['openarchieven', 100],
   ['va_gravesites', 1200],
@@ -86,8 +93,25 @@ const pageLimits = new Map<string, number>([
   ['nyc_births', 1600],
   ['nyc_marriages', 1600],
   ['ct_divorces', 1500],
+  ['va_birls', 1000],
+  ['ny_deaths_pre1957', 1300],
+  ['nj_deaths', 1300],
+  ['mn_deaths', 900],
+  ['hi_deaths', 1500],
+  ['ne_deaths', 1500],
+  ['vt_deaths', 1400],
+  ['oh_births', 1300],
+  ['mo_births', 2000],
+  ['sd_births', 1100],
+  ['hi_marriages', 1600],
+  ['mo_deaths', 2000],
 ]);
-export const recordLimit = (s: SourceDescriptor) => pageLimits.get(s.id) ?? 2000;
+/** The page cap of a record source. Throws for a source missing from the table above. */
+export function recordLimit(s: SourceDescriptor) {
+  const cap = pageLimits.get(s.id);
+  if (cap === undefined) throw new Error(`No page limit is defined for record source ${s.id}.`);
+  return cap;
+}
 export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
   const source = descriptorById.get(q.source);
   if (!source)

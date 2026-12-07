@@ -17,7 +17,9 @@ export const limit = z
   .int()
   .positive()
   .default(10)
-  .describe('Requested results per page. See topic=limits in genealogy_list_reference for caps.');
+  .describe(
+    'Results per page, 10 by default. genealogy_list_reference topic=limits lists each cap; a request above it returns the cap with a notice.',
+  );
 export const readOnly = {
   readOnlyHint: true,
   idempotentHint: true,

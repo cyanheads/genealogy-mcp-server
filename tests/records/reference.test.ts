@@ -1,13 +1,110 @@
-/** @fileoverview Reference responses and last-good cache behavior through MCP. */
+/** @fileoverview Reference responses, filters, page limits and last-good cache behavior through MCP. */
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
-import { expectParity, mockFetch, resultText } from './fixtures.js';
+import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
+import { searchTranscriptionsTool } from '../../src/mcp-server/tools/definitions/search-transcriptions.tool.js';
+import {
+  profileSource,
+  recordLimit,
+  recordSources,
+} from '../../src/services/genealogy/search-records.js';
+import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
+
+const liveCaps = {
+  openarchieven: 100,
+  va_gravesites: 1200,
+  ny_deaths: 1500,
+  nyc_deaths: 1500,
+  ct_deaths: 2000,
+  ct_marriages: 1700,
+  nyc_births: 1600,
+  nyc_marriages: 1600,
+  ct_divorces: 1500,
+};
+const mirrorCaps = {
+  va_birls: 1000,
+  ny_deaths_pre1957: 1300,
+  nj_deaths: 1300,
+  mn_deaths: 900,
+  hi_deaths: 1500,
+  ne_deaths: 1500,
+  vt_deaths: 1400,
+  oh_births: 1300,
+  mo_births: 2000,
+  sd_births: 1100,
+  hi_marriages: 1600,
+  mo_deaths: 2000,
+};
+
+async function limitRows() {
+  const result = await runToolContract(listReferenceTool, { topic: 'limits' });
+  expectParity(result);
+  return listReferenceTool.output.parse(result.structuredContent).data;
+}
+
+const archiveRows = [
+  {
+    archive_code: 'ade',
+    name: 'Archief Delft',
+    isilcode: 'NL-DtAD',
+    homepage: 'https://erfgoeddelft.nl/',
+  },
+  {
+    archive_code: 'abh',
+    name: 'Rijksarchief België (Hasselt)',
+    isilcode: null,
+    homepage: 'https://www.arch.be/',
+  },
+  {
+    archive_code: 'sbb',
+    name: 'Staatsbibliothek zu Berlin - Preußischer Kulturbesitz',
+    isilcode: 'DE-1a',
+    homepage: 'https://staatsbibliothek-berlin.de/',
+  },
+  {
+    archive_code: 'ins',
+    name: "L'Institut national de la statistique et des études économiques (INSEE)",
+    homepage: 'https://www.insee.fr/',
+  },
+];
+const sourceTypeRows = [
+  { sourcetype: 'BS Overlijden', sourcetypeenglish: 'Civil registration deaths', count: 88577942 },
+  { sourcetype: 'Memories van Successie', sourcetypeenglish: 'Death duties files', count: 1351881 },
+  { sourcetype: 'Overlijdensberichten', sourcetypeenglish: 'Obituaries', count: 297846 },
+  {
+    sourcetype: 'Overledenen Gast-, Pest-, Werk- en Spinhuis',
+    sourcetypeenglish: null,
+    count: 40109,
+  },
+  { sourcetype: 'Notariële archieven', sourcetypeenglish: 'Notarial records', count: 5 },
+  { sourcetype: 'Verkaufsbücher', sourcetypeenglish: 'Verkaufsbücher', count: 3 },
+];
+const outageNotice = 'Using the last successful response while Open Archives is unavailable.';
+let upstreamAvailable = true;
+
+/** A fresh module graph, so each case starts with an empty reference cache. */
+async function isolatedReference() {
+  upstreamAvailable = true;
+  vi.resetModules();
+  const fetch = mockFetch((url) => {
+    if (!upstreamAvailable) return { error_code: 52, error_description: 'Untrusted provider text' };
+    if (url.pathname === '/1.1/stats/archives.json') return archiveRows;
+    if (url.pathname === '/1.1/stats/sources.json') return sourceTypeRows;
+    return new Response(null, { status: 404 });
+  });
+  const { listReferenceTool: tool } = await import(
+    '../../src/mcp-server/tools/definitions/list-reference.tool.js'
+  );
+  return { tool, fetch };
+}
+const entryKey = (entry: Record<string, unknown>) => entry.code ?? entry.value;
 
 it('describes what the VA, Connecticut and Open Archives place filters match', async () => {
   const result = await runToolContract(listReferenceTool, { topic: 'sources' });
@@ -79,3 +176,241 @@ it('retains last-good reference entries during an outage after cache expiry', as
   expect(resultText(stale)).not.toContain('Untrusted provider text');
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it('keeps the live record caps and the limits of the other tools', async () => {
+  expect(await limitRows()).toEqual(
+    expect.arrayContaining([
+      { tool: 'genealogy_search_profiles', default: 10, maximum: 100 },
+      { tool: 'genealogy_get_profiles', batch: 100, categories: 10 },
+      {
+        tool: 'genealogy_get_relatives',
+        default: 25,
+        maximum: 1000,
+        ancestor_generations: 25,
+        descendant_generations: 10,
+      },
+      { tool: 'genealogy_search_transcriptions', maximum: 100, result_window: 10000 },
+      ...Object.entries(liveCaps).map(([source, maximum]) => ({
+        tool: 'genealogy_search_records',
+        source,
+        maximum,
+      })),
+    ]),
+  );
+});
+
+it('lists one explicit page cap for every record source and the discovery and comparison limits', async () => {
+  const rows = await limitRows();
+  const recordRows = rows.filter((row) => row.tool === 'genealogy_search_records');
+  expect(recordRows).toHaveLength(recordSources.length);
+  expect(Object.fromEntries(recordRows.map((row) => [row.source, row.maximum]))).toEqual({
+    ...liveCaps,
+    ...mirrorCaps,
+  });
+  expect(recordSources.filter((source) => source.access === 'mirror').map(({ id }) => id)).toEqual(
+    Object.keys(mirrorCaps),
+  );
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      { tool: 'genealogy_find_person', applies_to: 'each source', default: 5, maximum: 10 },
+      {
+        tool: 'genealogy_find_common_ancestors',
+        applies_to: 'common',
+        default: 25,
+        maximum: 2000,
+      },
+    ]),
+  );
+  expect(rows).not.toContainEqual(expect.objectContaining({ per_source: expect.anything() }));
+});
+
+it('refuses a record source without an explicit page cap', () => {
+  expect(() => recordLimit({ ...profileSource, id: 'uncapped_index' })).toThrow('uncapped_index');
+});
+
+it('states the default and where the caps are listed on the shared limit field', () => {
+  for (const definition of [searchRecordsTool, searchTranscriptionsTool]) {
+    const field = definition.input.shape.limit;
+    expect(field.description).toContain('10 by default');
+    expect(field.description).toContain('topic=limits');
+    expect(field.parse(undefined)).toBe(10);
+    expect(field.safeParse(0).success).toBe(false);
+    expect(field.parse(1_000_000)).toBe(1_000_000);
+  }
+});
+
+it('returns every archive and source type with its fields when no filter is given', async () => {
+  const { tool } = await isolatedReference();
+  const archives = await runToolContract(tool, { topic: 'archives' });
+  expectParity(archives);
+  expect(archives.structuredContent).toEqual({
+    source: 'openarchieven',
+    topic: 'archives',
+    data: [
+      {
+        code: 'ade',
+        name: 'Archief Delft',
+        isil: 'NL-DtAD',
+        homepage: 'https://erfgoeddelft.nl/',
+      },
+      { code: 'abh', name: 'Rijksarchief België (Hasselt)', homepage: 'https://www.arch.be/' },
+      {
+        code: 'sbb',
+        name: 'Staatsbibliothek zu Berlin - Preußischer Kulturbesitz',
+        isil: 'DE-1a',
+        homepage: 'https://staatsbibliothek-berlin.de/',
+      },
+      {
+        code: 'ins',
+        name: "L'Institut national de la statistique et des études économiques (INSEE)",
+        homepage: 'https://www.insee.fr/',
+      },
+    ],
+    as_of: expect.any(String),
+    notices: [],
+  });
+  const types = await runToolContract(tool, { topic: 'source_types' });
+  expectParity(types);
+  expect(types.structuredContent).toEqual({
+    source: 'openarchieven',
+    topic: 'source_types',
+    data: sourceTypeRows.map(({ sourcetype, sourcetypeenglish, count }) => ({
+      value: sourcetype,
+      ...(sourcetypeenglish !== null && { label_en: sourcetypeenglish }),
+      count,
+    })),
+    as_of: expect.any(String),
+    notices: [],
+  });
+});
+
+it.each([
+  ['archives', 'delft', ['ade']],
+  ['archives', 'ADE', ['ade']],
+  ['archives', '  Delft ', ['ade']],
+  ['archives', 'belgie', ['abh']],
+  ['archives', 'BELGIË', ['abh']],
+  ['archives', 'preussischer', ['sbb']],
+  ['archives', 'Études', ['ins']],
+  ['source_types', 'DEATH', ['BS Overlijden', 'Memories van Successie']],
+  ['source_types', 'overlijden', ['BS Overlijden', 'Overlijdensberichten']],
+  ['source_types', 'spinhuis', ['Overledenen Gast-, Pest-, Werk- en Spinhuis']],
+  ['source_types', 'notariele', ['Notariële archieven']],
+  ['source_types', 'verkaufsbucher', ['Verkaufsbücher']],
+] as const)('filters %s by %j ignoring case and accents', async (topic, filter, keys) => {
+  const { tool, fetch } = await isolatedReference();
+  const all = tool.output.parse((await runToolContract(tool, { topic })).structuredContent).data;
+  const result = await runToolContract(tool, { topic, filter });
+  expectParity(result);
+  const { data, notices } = tool.output.parse(result.structuredContent);
+  expect(data.map(entryKey)).toEqual(keys);
+  expect(data).toEqual(
+    all.filter((entry) => (keys as readonly unknown[]).includes(entryKey(entry))),
+  );
+  expect(notices).toEqual([]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('returns empty data with a notice when nothing matches, beside the outage notice', async () => {
+  const systemNow = Date.now;
+  let clockOffsetMs = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => systemNow() + clockOffsetMs);
+  const { tool } = await isolatedReference();
+  const archiveMiss =
+    'No archive code or name contains the filter text. Omit filter to list all 4 archives.';
+  const none = await runToolContract(tool, { topic: 'archives', filter: 'zzz' });
+  expectParity(none);
+  expect(none.structuredContent).toMatchObject({ data: [], notices: [archiveMiss] });
+  expect(resultText(none)).toContain(archiveMiss);
+  const noType = await runToolContract(tool, { topic: 'source_types', filter: 'zzz' });
+  expectParity(noType);
+  expect(noType.structuredContent).toMatchObject({
+    data: [],
+    notices: [
+      'No source type value or English label contains the filter text. Omit filter to list all 6 source types.',
+    ],
+  });
+  upstreamAvailable = false;
+  clockOffsetMs = 86_401_000;
+  const staleMiss = await runToolContract(tool, { topic: 'archives', filter: 'zzz' });
+  expectParity(staleMiss);
+  expect(staleMiss.structuredContent).toMatchObject({
+    data: [],
+    notices: [outageNotice, archiveMiss],
+  });
+  const staleMatch = await runToolContract(tool, { topic: 'archives', filter: 'delft' });
+  expectParity(staleMatch);
+  expect(staleMatch.structuredContent).toMatchObject({
+    data: [{ code: 'ade' }],
+    notices: [outageNotice],
+  });
+});
+
+it.each(['', '   '])('treats the blank filter %j as no filter', async (filter) => {
+  const { tool } = await isolatedReference();
+  const all = await runToolContract(tool, { topic: 'archives' });
+  const blank = await runToolContract(tool, { topic: 'archives', filter });
+  expectParity(blank);
+  expect(blank.structuredContent).toEqual(all.structuredContent);
+  const limits = await runToolContract(tool, { topic: 'limits', filter });
+  expectParity(limits);
+});
+
+it.each(['limits', 'sources', 'relation_types', 'identifiers'] as const)(
+  'rejects a filter with topic=%s before any request',
+  async (topic) => {
+    const { tool, fetch } = await isolatedReference();
+    const result = await runToolContract(tool, { topic, filter: 'delft' });
+    expectInvalid(result, 'archives', 'unsupported_filter');
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        message: expect.stringContaining(`topic=${topic}`),
+        data: {
+          recovery: {
+            hint: expect.stringMatching(/topic=archives.*topic=source_types/u),
+          },
+        },
+      },
+    });
+    expect(resultText(result)).toContain(
+      'Recovery: Use filter only with topic=archives or topic=source_types',
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+/** Microseconds of this thread's own CPU time for one call, so descheduling under load adds nothing. */
+async function threadCpu(run: () => Promise<unknown>) {
+  const start = process.threadCpuUsage();
+  await run();
+  const end = process.threadCpuUsage();
+  return end.user - start.user + (end.system - start.system);
+}
+
+const filterShapes = {
+  combining_marks: (n: number) => `a${'\u0301'.repeat(n / 2)}${'\u0316'.repeat(n / 2)}`,
+  long_line_break: (n: number) => `${'§1 x'.repeat(n / 4)}\ny`,
+  breaks_throughout: (n: number) => `x${'  \r\n'.repeat(n / 4)}x`,
+  digits: (n: number) => '7'.repeat(n),
+};
+
+it.each(Object.entries(filterShapes))(
+  'folds a %s filter in time linear in its length',
+  async (_shape, make) => {
+    const { tool } = await isolatedReference();
+    await runToolContract(tool, { topic: 'archives' });
+    const call = (n: number) => () => runToolContract(tool, { topic: 'archives', filter: make(n) });
+    for (let n = 10_000; n <= 320_000; n *= 2) {
+      // Least of interleaved pairs: a collection pause or a slower core only ever adds time.
+      let base = Infinity;
+      let cpu = Infinity;
+      for (let pair = 0; pair < 3; pair++) {
+        base = Math.min(base, await threadCpu(call(5_000)));
+        cpu = Math.min(cpu, await threadCpu(call(n)));
+      }
+      expect(cpu, `${n} characters`).toBeLessThan(20_000 + 2 * n);
+      expect(cpu / base, `${n} characters`).toBeLessThan((4 * n) / 5_000);
+    }
+  },
+  0,
+);

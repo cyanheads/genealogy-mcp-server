@@ -139,11 +139,11 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
   expect(past.structuredContent).toMatchObject({
     total: 2,
     offset: 4,
-    limit: 2000,
+    limit: 1300,
     has_more: false,
     records: [],
   });
-  expect(resultText(past)).toContain('up to 2000 rows');
+  expect(resultText(past)).toContain('The oh_births source returns up to 1300 rows per page.');
   const empty = await runToolContract(searchRecordsTool, { ...query, last_name: 'Northw' });
   expectParity(empty);
   expect(empty.structuredContent).toMatchObject({ total: 0, records: [], has_more: false });
