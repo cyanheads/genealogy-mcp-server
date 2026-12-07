@@ -595,3 +595,31 @@ it('combines a given name and Soundex and requires scope for a nameless certific
   );
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it('stops the page read when the count read fails the search', async () => {
+  let pageSignal: AbortSignal | undefined;
+  let pageStarted = () => {};
+  const started = new Promise<void>((resolve) => {
+    pageStarted = resolve;
+  });
+  vi.stubGlobal('fetch', (url: URL, options: RequestInit) => {
+    if (!url.searchParams.has('$offset'))
+      return started.then(() => new Response('Rejected', { status: 400 }));
+    pageSignal = options.signal ?? undefined;
+    pageStarted();
+    return new Promise((_resolve, reject) => {
+      options.signal?.addEventListener('abort', () => reject(options.signal?.reason), {
+        once: true,
+      });
+    });
+  });
+  const result = await runToolContract(searchRecordsTool, {
+    source: 'ct_deaths',
+    last_name: 'Fixture',
+  });
+  expect(result).toMatchObject({
+    isError: true,
+    structuredContent: { error: { data: { reason: 'upstream_rejected' } } },
+  });
+  expect(pageSignal?.aborted).toBe(true);
+});

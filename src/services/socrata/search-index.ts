@@ -173,6 +173,9 @@ export async function searchIndex(
     ),
   );
   for (const c of [index.date, ...index.places, ...index.detail]) columns.add(c);
+  // A failed read ends the search, so it also stops the concurrent read instead of leaving it retrying.
+  const abandon = new AbortController();
+  const reads = AbortSignal.any([signal, abandon.signal]);
   const page = (offset: number, take: number) =>
     read(
       index,
@@ -183,7 +186,7 @@ export async function searchIndex(
         $limit: String(take),
         $offset: String(offset),
       },
-      signal,
+      reads,
     ).then((x) => rowSchema.parse(x));
   let total: number;
   let rows: Row[];
@@ -204,9 +207,9 @@ export async function searchIndex(
     }
   } else {
     const [counts, results] = await Promise.all([
-      read(index, { $select: 'count(*) as matches', $where: where }, signal),
+      read(index, { $select: 'count(*) as matches', $where: where }, reads),
       page(input.offset, limit),
-    ]);
+    ]).finally(() => abandon.abort());
     total = Number(countSchema.parse(counts)[0].matches);
     if (!Number.isSafeInteger(total))
       throw serializationError('Index count exceeds the supported integer range.');
