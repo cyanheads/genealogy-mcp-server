@@ -5,6 +5,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findCommonAncestorsTool } from '../../src/mcp-server/tools/definitions/find-common-ancestors.tool.js';
 import { getRelativesTool } from '../../src/mcp-server/tools/definitions/get-relatives.tool.js';
+import { findCommonAncestorsOutput } from '../../src/services/wikitree/find-common-ancestors.js';
 import { expectParity, mockWikiTree, peoplePage, person, resultText } from './fixtures.js';
 
 beforeEach(() => {
@@ -472,6 +473,87 @@ describe('genealogy_get_relatives', () => {
   });
 });
 
+/**
+ * A nephew (1) and his uncle (2) over a full binary pedigree `depth` generations above the uncle's parents.
+ * The nephew's mother (4) is a daughter of the uncle's paternal grandfather, so that line sits one
+ * generation closer to the nephew. Deeper ancestors take smaller IDs, scrambled within a generation, and the
+ * nephew's walk arrives deepest first: neither ID order nor arrival order is combined-distance order.
+ */
+function mockSharedPedigree(depth: number) {
+  const level = (position: number) => 31 - Math.clz32(position);
+  const id = (position: number) =>
+    (depth - level(position) + 1) * 10_000 + ((position * 3) % 2 ** level(position));
+  const parents = (position: number) =>
+    level(position) < depth ? { Father: id(2 * position), Mother: id(2 * position + 1) } : {};
+  const viaMother = (position: number) =>
+    level(position) >= 2 && position >> (level(position) - 2) === 4;
+  // Heap positions above the uncle: 2 and 3 are his parents, 2p and 2p + 1 are p's parents.
+  const core = Array.from({ length: 2 ** (depth + 1) - 2 }, (_, index) => index + 2);
+  const rows = new Map<string, unknown[]>([
+    [
+      '1',
+      [
+        person(1, { Father: 3, Mother: 4 }),
+        ancestor(3, 1, { Father: id(2), Mother: id(3) }),
+        ancestor(4, 1, { Father: id(4), Mother: 5 }),
+        ancestor(5, 2),
+        ...[...core]
+          .reverse()
+          .map((p) => ancestor(id(p), viaMother(p) ? level(p) : level(p) + 1, parents(p))),
+      ],
+    ],
+    [
+      '2',
+      [
+        person(2, { Father: id(2), Mother: id(3) }),
+        ...core.map((p) => ancestor(id(p), level(p), parents(p))),
+      ],
+    ],
+  ]);
+  return mockWikiTree((query) => {
+    expect(query.get('ancestors')).toBe(String(depth + 1));
+    const key = query.get('keys') ?? '';
+    const walk = rows.get(key);
+    expect(walk).toBeDefined();
+    const start = Number(query.get('start'));
+    const stride = Number(query.get('limit'));
+    return peoplePage(
+      { [key]: { Id: Number(key) } },
+      walk?.slice(start, start + stride) ?? [],
+      start + stride < (walk?.length ?? 0) ? more : '',
+    );
+  });
+}
+
+/** mockSharedPedigree(4) by combined distance, then ID: 2/1, 2/2, 3/2, 3/3, 4/3, 4/4, 5/4. */
+const sharedOrder = [
+  40000, 40001, 30000, 30001, 30002, 30003, 20000, 20003, 20001, 20002, 20004, 20005, 20006, 20007,
+  10000, 10003, 10006, 10009, 10001, 10002, 10004, 10005, 10007, 10008, 10010, 10011, 10012, 10013,
+  10014, 10015,
+];
+const omittedParents = (ids: number[]) =>
+  ids.flatMap((child_id) => [
+    { child_id, parent: 'father', reason: 'parent_omitted' },
+    { child_id, parent: 'mother', reason: 'parent_omitted' },
+  ]);
+/** Open ends of mockSharedPedigree(4) at five generations, in 0.3.0 order. */
+const sharedOpenEndsA = omittedParents([5, 10009, 10006, 10003, 10000]);
+const sharedOpenEndsB = omittedParents([
+  10000, 10003, 10006, 10009, 10012, 10015, 10002, 10005, 10008, 10011, 10014, 10001, 10004, 10007,
+  10010, 10013,
+]);
+const sharedNearest = [
+  { id: 40000, generations_from_a: 2, generations_from_b: 1 },
+  { id: 40001, generations_from_a: 2, generations_from_b: 1 },
+];
+
+/** The structured result as a client receives it: keys holding undefined do not survive JSON. */
+function comparison(result: Awaited<ReturnType<typeof runToolContract>>) {
+  expectParity(result);
+  return findCommonAncestorsOutput.parse(JSON.parse(JSON.stringify(result.structuredContent)));
+}
+const ids = (rows: { id: number }[] | undefined) => rows?.map((row) => row.id);
+
 describe('genealogy_find_common_ancestors', () => {
   it.each([
     { a: 11, b: 21, distances: [1, 0] },
@@ -493,6 +575,9 @@ describe('genealogy_find_common_ancestors', () => {
       common: [direct, { id: 31 }],
       nearest: [direct],
     });
+    const page = comparison(result);
+    expect(page).toMatchObject({ common_total: 2, has_more: false });
+    expect(page).not.toHaveProperty('next_offset');
   });
 
   it('recognizes one canonical starting profile from different keys', async () => {
@@ -511,6 +596,24 @@ describe('genealogy_find_common_ancestors', () => {
       searched_a: 1,
       searched_b: 1,
     });
+    const page = comparison(result);
+    expect(page).toMatchObject({
+      common_total: 0,
+      has_more: false,
+      open_end_count_a: 3,
+      open_end_count_b: 3,
+    });
+    for (const absent of ['open_ends_a', 'open_ends_b', 'next_offset', 'guidance', 'notices'])
+      expect(page).not.toHaveProperty(absent);
+    const offsetPage = await runToolContract(findCommonAncestorsTool, {
+      a: 'Fixture-21',
+      b: 21,
+      offset: 5,
+    });
+    expectParity(offsetPage);
+    expect(offsetPage.structuredContent).toMatchObject({ same_profile: true, common: [] });
+    expect(comparison(offsetPage)).not.toHaveProperty('notices');
+    expect(resultText(offsetPage)).not.toContain('No shared ancestors at offset');
   });
   it('keeps the typed denial from the second walk when cancelling the first walk', async () => {
     vi.stubGlobal('fetch', (url: URL, options: RequestInit) => {
@@ -557,7 +660,11 @@ describe('genealogy_find_common_ancestors', () => {
       expect(query.get('keys')).toBe('42');
       return peoplePage({ 42: { Id: 42 } }, [person(42, { Father: 43 }), ancestor(43, 1)]);
     });
-    const result = await runToolContract(findCommonAncestorsTool, { a: 41, b: 42 });
+    const result = await runToolContract(findCommonAncestorsTool, {
+      a: 41,
+      b: 42,
+      include_open_ends: true,
+    });
     expectParity(result);
     expect(result.structuredContent).toMatchObject({
       common: [],
@@ -567,6 +674,11 @@ describe('genealogy_find_common_ancestors', () => {
       open_ends_a: expect.arrayContaining([
         { child_id: 41, parent: 'father', reason: 'parent_unavailable' },
       ]),
+    });
+    expect(result.structuredContent).toMatchObject({
+      common_total: 0,
+      open_end_count_a: 2,
+      open_end_count_b: 3,
     });
     expect(resultText(result)).not.toMatch(/905|Fixture-43/);
   });
@@ -584,6 +696,12 @@ describe('genealogy_find_common_ancestors', () => {
     expect(living).toEqual(missing);
     expect(living.structuredContent).toMatchObject({ found: false });
     expect(resultText(living)).toContain('genealogy_search_profiles');
+    expect(living.structuredContent).toEqual({
+      source: 'wikitree',
+      found: false,
+      guidance:
+        'Use genealogy_search_profiles to find a visible profile and its current WikiTree ID.',
+    });
     const invalid = await runToolContract(findCommonAncestorsTool, {
       a: 91,
       b: 93,
@@ -672,6 +790,196 @@ describe('genealogy_find_common_ancestors', () => {
       searched_b: 0,
     });
     expect(resultText(result)).toContain('genealogy_get_relatives');
+    const page = comparison(result);
+    expect(page).toMatchObject({ common_total: 0, has_more: false });
+    expect(page).not.toHaveProperty('notices');
+  });
+
+  it('orders every shared ancestor by combined distance, then numeric ID, with open-end lists on request', async () => {
+    mockSharedPedigree(4);
+    const result = comparison(
+      await runToolContract(findCommonAncestorsTool, {
+        a: 1,
+        b: 2,
+        generations: 5,
+        limit: 2000,
+        include_open_ends: true,
+      }),
+    );
+    expect(ids(result.common)).toEqual(sharedOrder);
+    expect(result).toMatchObject({
+      searched_a: 33,
+      searched_b: 30,
+      nearest: sharedNearest,
+      open_ends_a: sharedOpenEndsA,
+      open_ends_b: sharedOpenEndsB,
+    });
+    expect(result.common?.slice(2, 4)).toMatchObject([
+      { id: 30000, generations_from_a: 2, generations_from_b: 2 },
+      { id: 30001, generations_from_a: 3, generations_from_b: 2 },
+    ]);
+    expect(result).not.toHaveProperty('notices');
+  });
+
+  it('pages shared ancestors from next_offset to a last page, keeping nearest complete and open ends counted', async () => {
+    const fetchMock = mockSharedPedigree(4);
+    const input = { a: 1, b: 2, generations: 5 };
+    const first = comparison(await runToolContract(findCommonAncestorsTool, input));
+    expect(first).toMatchObject({
+      offset: 0,
+      limit: 25,
+      common_total: 30,
+      has_more: true,
+      next_offset: 25,
+      nearest: sharedNearest,
+      open_end_count_a: 10,
+      open_end_count_b: 32,
+    });
+    expect(ids(first.common)).toEqual(sharedOrder.slice(0, 25));
+    for (const absent of ['open_ends_a', 'open_ends_b', 'notices', 'guidance'])
+      expect(first).not.toHaveProperty(absent);
+
+    const second = comparison(
+      await runToolContract(findCommonAncestorsTool, { ...input, offset: first.next_offset }),
+    );
+    expect(second).toMatchObject({
+      offset: 25,
+      common_total: 30,
+      has_more: false,
+      nearest: sharedNearest,
+    });
+    expect(ids(second.common)).toEqual([10011, 10012, 10013, 10014, 10015]);
+    expect(second).not.toHaveProperty('next_offset');
+
+    const whole = comparison(
+      await runToolContract(findCommonAncestorsTool, { ...input, limit: 2000 }),
+    );
+    expect([...(first.common ?? []), ...(second.common ?? [])]).toEqual(whole.common);
+    // Every page repeats both single-request walks.
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('serves the last row, then reports an offset past the end without claiming no shared ancestors', async () => {
+    mockSharedPedigree(4);
+    const input = { a: 1, b: 2, generations: 5 };
+    const last = comparison(
+      await runToolContract(findCommonAncestorsTool, {
+        ...input,
+        offset: 29,
+        include_open_ends: true,
+      }),
+    );
+    expect(last).toMatchObject({
+      common: [{ id: 10015, generations_from_a: 5, generations_from_b: 4 }],
+      common_total: 30,
+      has_more: false,
+      open_end_count_a: 10,
+      open_end_count_b: 32,
+      open_ends_a: sharedOpenEndsA,
+      open_ends_b: sharedOpenEndsB,
+    });
+    for (const absent of ['next_offset', 'notices']) expect(last).not.toHaveProperty(absent);
+
+    const fullLast = comparison(
+      await runToolContract(findCommonAncestorsTool, { ...input, offset: 25, limit: 5 }),
+    );
+    expect(ids(fullLast.common)).toEqual([10011, 10012, 10013, 10014, 10015]);
+    expect(fullLast).toMatchObject({ limit: 5, has_more: false });
+    expect(fullLast).not.toHaveProperty('next_offset');
+
+    const pastEndResult = await runToolContract(findCommonAncestorsTool, { ...input, offset: 30 });
+    const pastEnd = comparison(pastEndResult);
+    expect(pastEnd).toMatchObject({
+      offset: 30,
+      common: [],
+      common_total: 30,
+      has_more: false,
+      nearest: sharedNearest,
+      notices: ['No shared ancestors at offset 30; common_total is 30.'],
+    });
+    for (const absent of ['next_offset', 'guidance']) expect(pastEnd).not.toHaveProperty(absent);
+    expect(resultText(pastEndResult)).toContain('common_total is 30');
+
+    const both = comparison(
+      await runToolContract(findCommonAncestorsTool, { ...input, offset: 5000, limit: 3000 }),
+    );
+    expect(both).toMatchObject({
+      limit: 2000,
+      common: [],
+      notices: [
+        'The requested page size was capped at 2,000 shared ancestors.',
+        'No shared ancestors at offset 5000; common_total is 30.',
+      ],
+    });
+  });
+
+  it('caps a page at 2,000 shared ancestors and continues across every page', async () => {
+    const fetchMock = mockSharedPedigree(11);
+    const input = { a: 1, b: 2, generations: 12, limit: 3000 };
+    const capNotice = ['The requested page size was capped at 2,000 shared ancestors.'];
+    const first = comparison(await runToolContract(findCommonAncestorsTool, input));
+    expect(first).toMatchObject({
+      limit: 2000,
+      common_total: 4094,
+      has_more: true,
+      next_offset: 2000,
+      notices: capNotice,
+      nearest: [
+        { id: 110000, generations_from_a: 2, generations_from_b: 1 },
+        { id: 110001, generations_from_a: 2, generations_from_b: 1 },
+      ],
+    });
+    expect(first.common).toHaveLength(2000);
+    expect(first.common?.[1999]).toMatchObject({
+      id: 20977,
+      generations_from_a: 11,
+      generations_from_b: 10,
+    });
+
+    const second = comparison(
+      await runToolContract(findCommonAncestorsTool, { ...input, offset: first.next_offset }),
+    );
+    expect(second).toMatchObject({ offset: 2000, next_offset: 4000, notices: capNotice });
+    expect(second.common).toHaveLength(2000);
+    expect(second.common?.[0]).toMatchObject({ id: 20978 });
+    expect(second.common?.[1999]).toMatchObject({ id: 11953 });
+
+    const third = comparison(
+      await runToolContract(findCommonAncestorsTool, { ...input, offset: second.next_offset }),
+    );
+    expect(third).toMatchObject({ offset: 4000, has_more: false, notices: capNotice });
+    expect(third).not.toHaveProperty('next_offset');
+    expect(third.common).toHaveLength(94);
+    expect(third.common?.[0]).toMatchObject({ id: 11954 });
+    expect(third.common?.at(-1)).toMatchObject({
+      id: 12047,
+      generations_from_a: 12,
+      generations_from_b: 11,
+    });
+
+    const all = [...(first.common ?? []), ...(second.common ?? []), ...(third.common ?? [])];
+    expect(new Set(ids(all)).size).toBe(4094);
+    // Distance-major keys: with unique IDs, a sorted sequence is strictly ordered with no overlap or gap.
+    const keys = all.map((row) => (row.generations_from_a + row.generations_from_b) * 1e6 + row.id);
+    expect(keys).toEqual([...keys].sort((left, right) => left - right));
+    // Five upstream pages per walk, two walks per call, three calls.
+    expect(fetchMock).toHaveBeenCalledTimes(30);
+  });
+
+  it.each([
+    [{ limit: 0 }, 'limit'],
+    [{ offset: -1 }, 'offset'],
+  ])('rejects %o before fetch', async (bounds, field) => {
+    const fetchMock = mockWikiTree(() => []);
+    const result = await runToolContract(findCommonAncestorsTool, { a: 1, b: 2, ...bounds });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
+      },
+    });
+    expect(resultText(result)).toContain(`${field}: Too small`);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('fails an incomplete walk without exposing provider data', async () => {

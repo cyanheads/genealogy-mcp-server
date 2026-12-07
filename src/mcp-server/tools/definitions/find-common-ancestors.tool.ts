@@ -14,7 +14,7 @@ import { wikiTreeDeadline } from '../../../services/wikitree/wiki-request.js';
 export const findCommonAncestorsTool = tool('genealogy_find_common_ancestors', {
   title: 'Find Common WikiTree Ancestors',
   description:
-    'Compare the visible ancestors of two WikiTree profiles within a generation limit. Returns shared ancestors and all ties for the shortest combined distance, including a starting profile when it is an ancestor of the other. Reports same_profile when both keys resolve to one profile. Use genealogy_get_relatives to inspect either profile’s pedigree and gaps.',
+    'Compare the visible ancestors of two WikiTree profiles within a generation limit. Returns shared ancestors ordered by combined distance, a page at a time with common_total and next_offset, and on every page all ties for the shortest combined distance, including a starting profile when it is an ancestor of the other. Reports same_profile when both keys resolve to one profile. Counts unavailable parent slots on each side; set include_open_ends to list them, or use genealogy_get_relatives to inspect either profile’s pedigree and gaps.',
   annotations: readOnly,
   errors: [
     {
