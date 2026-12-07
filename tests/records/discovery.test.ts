@@ -3,6 +3,8 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { findPersonTool } from '../../src/mcp-server/tools/definitions/find-person.tool.js';
 import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
+import { searchProfilesTool } from '../../src/mcp-server/tools/definitions/search-profiles.tool.js';
+import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 import * as mirror from '../../src/services/mirror/mirror-service.js';
 import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.js';
 
@@ -58,6 +60,7 @@ it('fans out only to covered sources and keeps profile evidence independent of a
     death_year: 1890,
     country: 'nl',
     place: 'Sample',
+    limit: 10,
   });
   expectParity(result);
   const data = findPersonTool.output.parse(result.structuredContent);
@@ -77,15 +80,181 @@ it('fans out only to covered sources and keeps profile evidence independent of a
       .filter((entry) => entry.source !== 'openarchieven')
       .every((entry) => entry.status === 'skipped' && entry.reason === 'country_outside_coverage'),
   ).toBe(true);
-  expect(data.coverage).toContainEqual(
-    expect.objectContaining({
-      source: 'ny_deaths',
-      country: ['US'],
-      year_from: 1957,
-      year_to: 1972,
-    }),
-  );
+  // A limit at the cap is applied as sent, without a notice.
+  expect(result.structuredContent).not.toHaveProperty('notices');
+  expect(result.structuredContent).not.toHaveProperty('coverage');
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('searches every source for five matches by default and continues each at its own next_offset', async () => {
+  const deaths = Array.from({ length: 7 }, (_, i) => ({
+    first_name: 'Ada',
+    year: String(1940 + i),
+  }));
+  const fetch = mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com') {
+      expect(url.searchParams.get('limit')).toBe('5');
+      return [{ status: 0, start: 0, limit: 5, total: 0, matches: [] }];
+    }
+    if (url.origin === 'https://api.openarchieven.nl') {
+      expect(url.searchParams.get('number_show')).toBe('5');
+      return { response: { number_found: 0, docs: [] } };
+    }
+    if (!url.searchParams.has('$offset')) {
+      return [{ matches: url.pathname.includes('797j-9xvg') ? String(deaths.length) : '0' }];
+    }
+    expect(url.searchParams.get('$limit')).toBe('5');
+    const offset = Number(url.searchParams.get('$offset'));
+    return url.pathname.includes('797j-9xvg')
+      ? deaths.slice(offset, offset + Number(url.searchParams.get('$limit')))
+      : [];
+  });
+  const result = await runToolContract(findPersonTool, { first_name: 'Ada' });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+  expect(data.query).toEqual({ first_name: 'Ada', limit: 5 });
+  expect(data.profiles).toMatchObject({ status: 'ok', applied_filters: { limit: 5 } });
+  const nyc = data.records.find(({ source }) => source === 'nyc_deaths');
+  expect(nyc).toMatchObject({
+    status: 'ok',
+    total: 7,
+    has_more: true,
+    next_offset: 5,
+    applied_filters: { limit: 5, offset: 0 },
+  });
+  expect(nyc?.rows).toHaveLength(5);
+  for (const outcome of data.records.filter(({ status }) => status === 'ok'))
+    expect(outcome.applied_filters).toMatchObject({ limit: 5 });
+  expect(data.records.filter(({ status }) => status === 'ok').length).toBeGreaterThan(1);
+  expect(data.has_more).toBe(true);
+  expect(result.structuredContent).not.toHaveProperty('notices');
+  expect(result.structuredContent).not.toHaveProperty('coverage');
+  expect(resultText(result)).not.toContain('"coverage"');
+  expect(fetch.mock.calls.some(([url]) => url.origin === 'https://api.openarchieven.nl')).toBe(
+    true,
+  );
+});
+
+it('caps limit at ten with a request notice and rejects a zero limit before I/O', async () => {
+  const fetch = mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com') {
+      expect(url.searchParams.get('limit')).toBe('10');
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    }
+    expect(url.searchParams.get('number_show')).toBe('10');
+    return { response: { number_found: 0, docs: [] } };
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    country: 'NL',
+    limit: 25,
+  });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+  expect(data.notices).toEqual(['The requested limit was capped at 10 matches per source.']);
+  expect(data.query).toMatchObject({ limit: 25 });
+  expect(data.profiles.applied_filters).toMatchObject({ limit: 10 });
+  expect(data.records.find(({ source }) => source === 'openarchieven')).toMatchObject({
+    status: 'ok',
+    applied_filters: { limit: 10 },
+  });
+  expect(data.has_more).toBe(false);
+  expect(resultText(result)).toContain('capped at 10 matches per source');
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const zero = await runToolContract(findPersonTool, { first_name: 'Ada', limit: 0 });
+  expectInvalid(zero, 'limit');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('continues WikiTree at its upstream position, past withheld profiles, without re-reading rows', async () => {
+  const withheld = new Set([2, 5, 9]);
+  const slots = Array.from({ length: 15 }, (_, i) => ({
+    Id: i + 1,
+    Name: `Fixture-${i + 1}`,
+    IsLiving: withheld.has(i + 1) ? 1 : 0,
+    Privacy: 60,
+  }));
+  const fetch = mockFetch((url) => {
+    expect(url.origin).toBe('https://api.wikitree.com');
+    const start = Number(url.searchParams.get('start'));
+    const limit = Number(url.searchParams.get('limit'));
+    return [
+      { status: 0, start, limit, total: slots.length, matches: slots.slice(start, start + limit) },
+    ];
+  });
+  const result = await runToolContract(findPersonTool, { last_name: 'Fixture', country: 'XX' });
+  expectParity(result);
+  const { profiles } = findPersonTool.output.parse(result.structuredContent);
+  expect(profiles.rows?.map(({ id }) => id)).toEqual([1, 3, 4, 6, 7]);
+  // Seven upstream positions were read for five visible rows.
+  expect(profiles).toMatchObject({ status: 'ok', has_more: true, next_offset: 7 });
+  const filters = JSON.parse(JSON.stringify(profiles.applied_filters));
+  const seen = profiles.rows?.map(({ id }) => id) ?? [];
+  let offset: number | undefined = profiles.next_offset;
+  const pages: number[][] = [];
+  while (offset !== undefined) {
+    const next = await runToolContract(searchProfilesTool, { ...filters, offset });
+    expectParity(next);
+    const page = searchProfilesTool.output.parse(next.structuredContent);
+    pages.push(page.profiles.map(({ id }) => id));
+    offset = page.next_offset;
+  }
+  expect(pages).toEqual([
+    [8, 10, 11, 12, 13],
+    [14, 15],
+  ]);
+  const all = [...seen, ...pages.flat()];
+  expect(new Set(all).size).toBe(all.length);
+  expect(all).toEqual(slots.filter(({ Id }) => !withheld.has(Id)).map(({ Id }) => Id));
+  // Continuing at rows.length instead re-reads the last two rows of the first page.
+  const rowsLength = await runToolContract(searchProfilesTool, { ...filters, offset: seen.length });
+  expect(
+    searchProfilesTool.output
+      .parse(rowsLength.structuredContent)
+      .profiles.map(({ id }) => id)
+      .slice(0, 2),
+  ).toEqual([6, 7]);
+  expect(fetch.mock.calls.every(([url]) => url.origin === 'https://api.wikitree.com')).toBe(true);
+});
+
+it('continues a record index from its outcome with the applied filters and next_offset', async () => {
+  const docs = Array.from({ length: 12 }, (_, i) => ({
+    archive_code: 'abc',
+    identifier: `fixture-${i + 1}`,
+    personname: 'Ada Fixture',
+  }));
+  mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 5, total: 0, matches: [] }];
+    const start = Number(url.searchParams.get('start'));
+    const size = Number(url.searchParams.get('number_show'));
+    return { response: { number_found: docs.length, docs: docs.slice(start, start + size) } };
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    last_name: 'Fixture',
+    country: 'NL',
+  });
+  expectParity(result);
+  const archive = findPersonTool.output
+    .parse(result.structuredContent)
+    .records.find(({ source }) => source === 'openarchieven');
+  expect(archive).toMatchObject({ status: 'ok', has_more: true, next_offset: 5 });
+  const filters = JSON.parse(JSON.stringify(archive?.applied_filters));
+  const ids = [archive?.rows?.map((row) => row.record_id)];
+  let offset: number | undefined = archive?.next_offset;
+  while (offset !== undefined) {
+    const next = await runToolContract(searchRecordsTool, { ...filters, offset });
+    expectParity(next);
+    const page = searchRecordsTool.output.parse(next.structuredContent);
+    ids.push(page.records.map(({ record_id }) => record_id));
+    offset = page.next_offset;
+  }
+  expect(ids).toEqual([
+    ['abc:fixture-1', 'abc:fixture-2', 'abc:fixture-3', 'abc:fixture-4', 'abc:fixture-5'],
+    ['abc:fixture-6', 'abc:fixture-7', 'abc:fixture-8', 'abc:fixture-9', 'abc:fixture-10'],
+    ['abc:fixture-11', 'abc:fixture-12'],
+  ]);
 });
 
 it.each([
@@ -106,6 +275,7 @@ it.each([
     first_name: 'Ada',
     last_name: 'Fixture',
     country: 'NL',
+    limit: 10,
     ...years,
   });
   expectParity(result);
@@ -148,6 +318,135 @@ it('attributes empty WikiTree result advice to the tool that accepts the filter'
   });
   expect(resultText(invalid)).toContain('Unknown key date_spread_years');
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('skips WikiTree when it refuses the birth year and still returns the record sources', async () => {
+  const fetch = mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com') {
+      expect(url.searchParams.get('BirthDate')).toBe('1950');
+      return [
+        {
+          status:
+            'Birth dates after 1940 can only be searched within the Watchlists of logged-in members.',
+        },
+      ];
+    }
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'John',
+    last_name: 'Fixture',
+    birth_year: 1950,
+    country: 'US',
+  });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+  expect(data.profiles).toEqual({
+    source: 'wikitree',
+    status: 'skipped',
+    reason: 'birth_date_restricted',
+    notices: [
+      'WikiTree searches birth years before 1940 only. Search it with genealogy_search_profiles without birth_date, narrowing by death_date or birth_location.',
+    ],
+  });
+  expect(data.records.find(({ source }) => source === 'va_gravesites')).toMatchObject({
+    status: 'ok',
+  });
+  expect(fetch.mock.calls.some(([url]) => url.origin === 'https://data.va.gov')).toBe(true);
+  expect(
+    fetch.mock.calls.filter(([url]) => url.origin === 'https://api.wikitree.com'),
+  ).toHaveLength(1);
+});
+
+it.each([
+  [{ death_year: 2010 }, { DeathDate: '2010' }],
+  [{ place: 'Example County' }, { BirthLocation: 'Example County' }],
+] as const)(
+  'searches WikiTree without a refused birth year when %o can still narrow it',
+  async (narrowing, sent) => {
+    const wikiTree: URLSearchParams[] = [];
+    mockFetch((url) => {
+      if (url.origin !== 'https://api.wikitree.com')
+        return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+      wikiTree.push(url.searchParams);
+      if (url.searchParams.has('BirthDate'))
+        return [
+          {
+            status:
+              'Birth dates after 1940 can only be searched within the Watchlists of logged-in members.',
+          },
+        ];
+      return [
+        {
+          status: 0,
+          start: 0,
+          limit: 5,
+          total: 9,
+          matches: [1, 2, 3, 4, 5].map((id) => ({
+            Id: id,
+            Name: `Fixture-${id}`,
+            FirstName: 'John',
+            LastNameAtBirth: 'Fixture',
+            IsLiving: 0,
+            DeathDate: '2010-01-01',
+            Privacy: 60,
+          })),
+        },
+      ];
+    });
+    const result = await runToolContract(findPersonTool, {
+      first_name: 'John',
+      last_name: 'Fixture',
+      birth_year: 1950,
+      country: 'US',
+      ...narrowing,
+    });
+    expectParity(result);
+    const { profiles } = findPersonTool.output.parse(result.structuredContent);
+    expect(wikiTree.map((query) => query.get('BirthDate'))).toEqual(['1950', null]);
+    expect(Object.fromEntries(wikiTree[1] ?? [])).toMatchObject(sent);
+    expect(profiles).toMatchObject({
+      source: 'wikitree',
+      status: 'ok',
+      has_more: true,
+      next_offset: 5,
+    });
+    expect(profiles.rows).toHaveLength(5);
+    expect(profiles.applied_filters).not.toHaveProperty('birth_date');
+    expect(profiles.notices?.[0]).toBe(
+      'WikiTree searches birth years from 1940 on only for logged-in members, so it was searched without birth_year.',
+    );
+    expect(resultText(result)).toContain('searched without birth_year');
+  },
+);
+
+it('stops the record searches still running when WikiTree fails the call', async () => {
+  let recordSignal: AbortSignal | undefined;
+  let recordStarted = () => {};
+  const started = new Promise<void>((resolve) => {
+    recordStarted = resolve;
+  });
+  vi.stubGlobal('fetch', (url: URL, options: RequestInit) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return started.then(() => new Response('Rejected', { status: 400 }));
+    recordSignal = options.signal ?? undefined;
+    recordStarted();
+    return new Promise((_resolve, reject) => {
+      options.signal?.addEventListener('abort', () => reject(options.signal?.reason), {
+        once: true,
+      });
+    });
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    last_name: 'Fixture',
+    country: 'NL',
+  });
+  expect(result).toMatchObject({
+    isError: true,
+    structuredContent: { error: { data: { reason: 'upstream_rejected' } } },
+  });
+  expect(recordSignal?.aborted).toBe(true);
 });
 
 it('reports a record source whose own deadline expired as unavailable instead of failing the search', async () => {
@@ -288,7 +587,7 @@ it('skips unsupported NYC places without suppressing other discovery providers',
   expect(fetch.mock.calls.some(([url]) => url.origin === 'https://data.ct.gov')).toBe(true);
 });
 
-it('finds Connecticut deaths before the catalogue start and shows both kinds of coverage', async () => {
+it('finds Connecticut deaths before the catalogue start and leaves coverage to the sources reference', async () => {
   const fetch = mockFetch((url) => {
     if (url.origin === 'https://api.wikitree.com')
       return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
@@ -315,11 +614,8 @@ it('finds Connecticut deaths before the catalogue start and shows both kinds of 
     applied_filters: { year_from: 1895, year_to: 1899 },
     rows: [{ persons: [{ name: 'Ida Blanchard' }], event_date: { year: 1895 } }],
   });
-  expect(data.coverage.find(({ source }) => source === 'ct_deaths')).toMatchObject({
-    year_from: 1897,
-    searchable_year_from: 1806,
-    searchable_year_to: 2001,
-  });
+  // The catalogue and verified spans are static; the sources reference test asserts them.
+  expect(result.structuredContent).not.toHaveProperty('coverage');
   expect(
     fetch.mock.calls.filter(([url]) => url.pathname === '/resource/psf6-3vsu.json'),
   ).toHaveLength(2);
@@ -355,6 +651,7 @@ it.each([
       country: 'US',
       birth_year,
       death_year: 1920,
+      limit: 10,
     });
     expectParity(result);
     const { records } = findPersonTool.output.parse(result.structuredContent);
@@ -438,6 +735,7 @@ it('passes the Hawaii release start and privacy cutoff to the marriage mirror lo
     country: 'US',
     birth_year: 1870,
     death_year: 1935,
+    limit: 10,
   });
   expectParity(result);
   const { records } = findPersonTool.output.parse(result.structuredContent);

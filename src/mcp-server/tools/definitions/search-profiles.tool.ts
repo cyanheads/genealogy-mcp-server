@@ -4,6 +4,7 @@ import { tool } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
 import {
+  birthDateRestricted,
   searchProfiles,
   searchProfilesInput,
   searchProfilesOutput,
@@ -22,6 +23,15 @@ export const searchProfilesTool = tool('genealogy_search_profiles', {
       code: JsonRpcErrorCode.InvalidParams,
       when: 'WikiTree reports that the search has no usable name.',
       recovery: 'Provide first_name or last_name as a nonblank name.',
+      retryable: false,
+      thrownBy: 'service',
+    },
+    {
+      reason: birthDateRestricted,
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'WikiTree refuses an anonymous search by a birth date from 1940 on.',
+      recovery:
+        'Remove birth_date or use a date before 1940. death_date and the other filters still narrow the search.',
       retryable: false,
       thrownBy: 'service',
     },

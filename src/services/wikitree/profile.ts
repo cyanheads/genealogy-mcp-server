@@ -169,7 +169,8 @@ export function summarize(
     name:
       [
         profile.Prefix,
-        profile.RealName || profile.FirstName,
+        // Private profiles share only the preferred name (RealName); FirstName is the given name.
+        profile.FirstName || profile.RealName,
         profile.MiddleName,
         profile.LastNameCurrent || profile.LastNameAtBirth,
         profile.Suffix,

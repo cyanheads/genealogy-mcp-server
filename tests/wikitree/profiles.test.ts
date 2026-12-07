@@ -57,6 +57,109 @@ describe('genealogy_search_profiles', () => {
     expect(resultText(result)).toContain('Provide first_name or last_name as a nonblank name.');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    ['1950', '1950'],
+    ['1940-01-01', '1940-01-01'],
+    ['1940-03', '1940'],
+  ])(
+    'maps the WikiTree refusal of a %s birth date to a nonretryable input error',
+    async (birth_date, sent) => {
+      const fetchMock = mockWikiTree((query) => {
+        expect(query.get('BirthDate')).toBe(sent);
+        return [
+          {
+            status:
+              'Birth dates after 1940 can only be searched within the Watchlists of logged-in members.',
+          },
+        ];
+      });
+      const result = await runToolContract(searchProfilesTool, {
+        first_name: 'John',
+        last_name: 'Fixture',
+        birth_date,
+        date_spread_years: 2,
+      });
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: {
+          error: {
+            code: JsonRpcErrorCode.InvalidParams,
+            data: {
+              reason: 'birth_date_restricted',
+              retryable: false,
+              recovery: {
+                hint: 'Remove birth_date or use a date before 1940. death_date and the other filters still narrow the search.',
+              },
+            },
+          },
+        },
+      });
+      expect(resultText(result)).toContain('before 1940');
+      expect(resultText(result)).toContain('birth_date_restricted');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      input: { birth_date: '1880-06' },
+      sent: { BirthDate: '1880', DeathDate: null },
+      notices: ['WikiTree compares dates by year, so birth_date 1880-06 was searched as 1880.'],
+    },
+    {
+      input: { birth_date: '1880-06-15', death_date: '1950-03' },
+      sent: { BirthDate: '1880-06-15', DeathDate: '1950' },
+      notices: ['WikiTree compares dates by year, so death_date 1950-03 was searched as 1950.'],
+    },
+    {
+      input: { birth_date: '1880-06', death_date: '1950-03' },
+      sent: { BirthDate: '1880', DeathDate: '1950' },
+      notices: [
+        'WikiTree compares dates by year, so birth_date 1880-06 was searched as 1880.',
+        'WikiTree compares dates by year, so death_date 1950-03 was searched as 1950.',
+      ],
+    },
+    {
+      input: { birth_date: '1880', death_date: '1950-03-02' },
+      sent: { BirthDate: '1880', DeathDate: '1950-03-02' },
+      notices: [],
+    },
+  ])(
+    'searches a year-month date by its year with a notice ($input)',
+    async ({ input, sent, notices }) => {
+      const fetchMock = mockWikiTree((query) => {
+        expect(query.get('BirthDate')).toBe(sent.BirthDate);
+        expect(query.get('DeathDate')).toBe(sent.DeathDate);
+        return [{ status: 0, start: 0, limit: 10, total: 1, matches: [person(1)] }];
+      });
+      const result = await runToolContract(searchProfilesTool, { last_name: 'Fixture', ...input });
+      expectParity(result);
+      const output = searchProfilesTool.output.parse(result.structuredContent);
+      expect(output.profiles).toMatchObject([{ id: 1 }]);
+      expect(output.notices?.filter((notice) => notice.includes('compares dates')) ?? []).toEqual(
+        notices,
+      );
+      for (const notice of notices) expect(resultText(result)).toContain(notice);
+      if (!notices.length) expect(resultText(result)).not.toContain('compares dates');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps an unrecognized WikiTree status an unexpected response', async () => {
+    mockWikiTree(() => [{ status: 'Birth dates are unavailable today.' }]);
+    const result = await runToolContract(searchProfilesTool, {
+      last_name: 'Fixture',
+      birth_date: '1950',
+    });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: JsonRpcErrorCode.SerializationError, data: { reason: 'invalid_response' } },
+      },
+    });
+    expect(resultText(result)).not.toContain('Birth dates are unavailable today.');
+  });
+
   it('advances by the searched upstream window when a middle entry is omitted', async () => {
     const slots = [person(1), undefined, person(3), person(4), person(5)];
     mockWikiTree((q) => {
@@ -80,6 +183,45 @@ describe('genealogy_search_profiles', () => {
       has_more: true,
     });
   });
+  it('names a profile by its given name and uses the preferred name only when no given name is shared', async () => {
+    mockWikiTree(() => [
+      {
+        status: 0,
+        start: 0,
+        limit: 10,
+        total: 4,
+        matches: [
+          person(1, {
+            FirstName: 'George',
+            RealName: 'Babe',
+            MiddleName: 'Herman',
+            LastNameAtBirth: 'Ruth',
+            Suffix: 'Jr.',
+          }),
+          person(2, {
+            FirstName: 'Anna',
+            RealName: 'Eleanor',
+            MiddleName: 'Eleanor',
+            LastNameAtBirth: 'Roosevelt',
+          }),
+          person(3, { FirstName: 'Ada', LastNameAtBirth: 'Fixture' }),
+          // A Private profile shares RealName with no FirstName, middle name or surname.
+          person(4, { Privacy: 40, RealName: 'Mary' }),
+        ],
+      },
+    ]);
+    const result = await runToolContract(searchProfilesTool, { last_name: 'Fixture' });
+    expectParity(result);
+    const { profiles } = searchProfilesTool.output.parse(result.structuredContent);
+    expect(profiles.map(({ name }) => name)).toEqual([
+      'George Herman Ruth Jr.',
+      'Anna Eleanor Roosevelt',
+      'Ada Fixture',
+      'Mary',
+    ]);
+    expect(resultText(result)).not.toContain('Babe');
+  });
+
   it('withholds invalid calendar evidence while preserving a real partial date', async () => {
     mockWikiTree(() => [
       {
@@ -313,6 +455,36 @@ describe('genealogy_get_profiles', () => {
       not_found: ['Missing-1', 'Hidden-1'],
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the given and preferred names apart while naming the profile by its given name', async () => {
+    mockWikiTree(() =>
+      peoplePage({ 'Fixture-1': { Id: 1 } }, [
+        person(1, {
+          FirstName: 'George',
+          RealName: 'Babe',
+          MiddleName: 'Herman',
+          LastNameAtBirth: 'Ruth',
+          Suffix: 'Jr.',
+        }),
+      ]),
+    );
+    const result = await runToolContract(getProfilesTool, { ids: ['Fixture-1'] });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      profiles: [
+        {
+          name: 'George Herman Ruth Jr.',
+          names: {
+            given: 'George',
+            preferred: 'Babe',
+            middle: 'Herman',
+            birth_surname: 'Ruth',
+            suffix: 'Jr.',
+          },
+        },
+      ],
+    });
   });
 
   it.each([{ people: [] }, { people: [person(2, { Name: 'Different-2' })] }])(

@@ -61,8 +61,16 @@ export const searchProfilesInput = z
     last_name: text.optional().describe('Surname to match. Required when first_name is absent.'),
     real_name: text.optional().describe('Preferred given name to match.'),
     last_name_current: text.optional().describe('Current surname to match.'),
-    birth_date: date.optional().describe('Birth year, year-month, or date to match.'),
-    death_date: date.optional().describe('Death year, year-month, or date to match.'),
+    birth_date: date
+      .optional()
+      .describe(
+        'Birth year or date to match. WikiTree compares years, so a year-month searches its year.',
+      ),
+    death_date: date
+      .optional()
+      .describe(
+        'Death year or date to match. WikiTree compares years, so a year-month searches its year.',
+      ),
     birth_location: text.optional().describe('Birthplace to match.'),
     death_location: text.optional().describe('Place of death to match.'),
     gender: z.enum(['Male', 'Female']).optional().describe('WikiTree gender filter.'),
@@ -140,6 +148,16 @@ const searchPage = z.tuple([
 const missingSearchTerms = z.tuple([
   z.object({ status: z.literal('You must provide something to search with.') }),
 ]);
+/** Reason for WikiTree's refusal of an anonymous search by a birth date from 1940 on. */
+export const birthDateRestricted = 'birth_date_restricted';
+// Sent for any BirthDate from 1940-01-01 on, with or without dateSpread; DeathDate is unrestricted.
+const restrictedBirthDate = z.tuple([
+  z.object({
+    status: z.literal(
+      'Birth dates after 1940 can only be searched within the Watchlists of logged-in members.',
+    ),
+  }),
+]);
 
 /** Search WikiTree, preserving page positions and giving advice for the calling surface. */
 export async function searchProfiles(
@@ -153,6 +171,16 @@ export async function searchProfiles(
     const value = query[key as keyof typeof parameters];
     if (value !== undefined)
       params[parameter] = typeof value === 'boolean' ? String(Number(value)) : String(value);
+  }
+  const notices: string[] = [];
+  // WikiTree matches dates by year and ignores a year-month outright, returning every name match.
+  for (const key of ['birth_date', 'death_date'] as const) {
+    const year = query[key]?.match(/^(\d{4})-\d{2}$/)?.[1];
+    if (!year) continue;
+    params[parameters[key]] = year;
+    notices.push(
+      `WikiTree compares dates by year, so ${key} ${query[key]} was searched as ${year}.`,
+    );
   }
 
   const profiles: z.infer<typeof profileSummarySchema>[] = [];
@@ -170,6 +198,11 @@ export async function searchProfiles(
     );
     if (missingSearchTerms.safeParse(reply).success)
       throw invalidParams(nameRequirement, { reason: 'search_name_required' });
+    if (restrictedBirthDate.safeParse(reply).success)
+      throw invalidParams(
+        'WikiTree searches birth dates from 1940 on only for logged-in members.',
+        { reason: birthDateRestricted },
+      );
     const [page] = parseWikiTree(searchPage, reply);
     if (
       page.start !== start ||
@@ -189,7 +222,6 @@ export async function searchProfiles(
     hasMore = page.matches.length > 0 && start < total;
   } while (hasMore && profiles.length < effectiveLimit);
 
-  const notices: string[] = [];
   if (query.limit > pageCap) notices.push('The requested page size was capped at 100 profiles.');
   if (withholdLiving || omitted)
     notices.push(
