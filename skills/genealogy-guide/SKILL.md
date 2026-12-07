@@ -4,7 +4,7 @@ description: Use genealogy_* tools to distinguish people with similar names, tra
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -26,15 +26,15 @@ Keep the source with each identifier. To link a profile to an archival record, c
 
 - Before selecting a candidate, compare the dates, places, and named relatives. Keep plausible candidates separate when those clues leave a tie. Read the person's role on each record before treating the event as theirs, and preserve the precision of the source dates.
 - Before reporting an index miss, check its geography, available years, filters and readiness under the `sources` topic in `genealogy_list_reference`. Check the discovery outcome and its applied filters. `skipped` and `unavailable` indicate searches that could not supply matches. A successful empty result establishes what was visible under the applied filters and privacy policy.
-- Before drawing a kinship conclusion from an empty comparison, check the generation limit and the reported open ends on each side. Withheld or unknown parent links leave those branches unresolved.
+- Before drawing a kinship conclusion from an empty comparison, check the generation limit and `open_end_count_a` and `open_end_count_b`. Withheld or unknown parent links leave those branches unresolved. List them with `include_open_ends: true`, or inspect one branch with `genealogy_get_relatives`.
 
 ## Workflows
 
 ### Trace a family
 
-Start with `genealogy_find_person` when the evidence could be in several sources. Discovery interprets a place as a birth location in WikiTree and as an event place or an index-specific place in archival records. A country filter scopes record sources. If discovery is too broad, use `genealogy_search_profiles` with known parents or distinct birth and death locations.
+Start with `genealogy_find_person` when the evidence could be in several sources. Discovery interprets a place as a birth location in WikiTree and as an event place or an index-specific place in archival records. A country filter scopes record sources. Discovery returns up to `limit` matches per source, 5 by default and 10 at most. To read further in one source, pass its `applied_filters` with its `next_offset` as `offset` to `genealogy_search_profiles` or `genealogy_search_records`. If discovery is too broad, use `genealogy_search_profiles` with known parents or distinct birth and death locations.
 
-After choosing a candidate, read the profile with `genealogy_get_profiles` and inspect its family with `genealogy_get_relatives`. For two resolved candidates, `genealogy_find_common_ancestors` compares their visible pedigrees. Use the generation distances to describe the reported connection, then inspect each branch and seek evidence for the connecting relationships.
+After choosing a candidate, read the profile with `genealogy_get_profiles` and inspect its family with `genealogy_get_relatives`. For two resolved candidates, `genealogy_find_common_ancestors` compares their visible pedigrees. `nearest` holds the closest shared ancestors on every page, `common_total` counts all of them, and `common` pages the full list nearest first, continued with `next_offset`. Use the generation distances to describe the reported connection, then inspect each branch and seek evidence for the connecting relationships.
 
 ### Verify an event or relationship
 

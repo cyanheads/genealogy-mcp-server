@@ -66,14 +66,15 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 ### `genealogy_find_person` <sub>tool</sub>
 
 - Supply `first_name` or `last_name`. Birth, death and burial indexes search within two years of the applicable event year. Open Archives searches from two years before `birth_year` through two years after `death_year`, leaving either end open when omitted. Marriage and divorce searches start ten years after the supplied birth year (minimum age twelve, with two years of birth-year tolerance), or at the index’s later verified start. Discovery skips that index if the resulting window is empty. The optional `place` scopes the WikiTree birthplace or the index-specific location. A two-letter `country` scopes record sources while WikiTree stays worldwide.
-- Up to 10 matches per source. Each source reports its own `status` (`ok`, `skipped` outside its country or years, or `unavailable`, which includes mirror sources while the mirror is off) with `has_more` and the `applied_filters` to continue in `genealogy_search_profiles` or `genealogy_search_records`
+- `limit` matches per source, 5 by default and capped at 10. Each source reports its own `status` (`ok`, `skipped` outside its country or years, or `unavailable`, which includes mirror sources while the mirror is off). An `ok` source carries `has_more`, its `next_offset` while it has more, and the `applied_filters` to continue in `genealogy_search_profiles` or `genealogy_search_records`, and the top-level `has_more` says whether any source has more. WikiTree searches a birth year from 1940 on only for logged-in members: with a `death_year` or `place` to narrow by, discovery searches WikiTree without the birth year and says so in a notice, and otherwise it reports WikiTree `skipped` as `birth_date_restricted`
 
 ---
 
 ### `genealogy_search_profiles` <sub>tool</sub>
 
-- Supply `first_name` or `last_name`. Narrow the search with `real_name` (preferred given name), `last_name_current`, a birth or death date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`) or place, `gender`, or a parent’s name. `date_spread_years` (1–20), `last_name_match`, `skip_variants`, `century_typo`, `date_include`, and `sort` tune matching
+- Supply `first_name` or `last_name`. Narrow the search with `real_name` (preferred given name), `last_name_current`, a birth or death year or date (`YYYY` or `YYYY-MM-DD`) or place, `gender`, or a parent’s name. WikiTree compares dates by year, so a `YYYY-MM` date searches its year, with a notice. `date_spread_years` (1–20), `last_name_match`, `skip_variants`, `century_typo`, `date_include`, and `sort` tune matching
 - Up to 100 profiles per page (default 10), continued with `next_offset`; `total` is omitted when the privacy policy may have withheld matches
+- Fails as `search_name_required`, or as `birth_date_restricted` for a `birth_date` from 1940 on, which WikiTree searches only for logged-in members; `death_date` has no such limit
 
 ---
 
@@ -94,14 +95,14 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 ### `genealogy_find_common_ancestors` <sub>tool</sub>
 
 - Two profile keys, `a` and `b`, each searched up to 25 generations back (default 10)
-- `common` lists every shared visible ancestor with `generations_from_a` and `generations_from_b`, a starting profile on the other’s verified ancestor path has distance zero on its own side, `nearest` holds all ties for the shortest combined distance, and `open_ends_a` / `open_ends_b` mark the gaps. Equivalent keys return `same_profile: true` with empty `common` and `nearest`. Fails as `pedigree_permission_denied` or the retryable `walk_incomplete`
+- `common` pages the shared visible ancestors, nearest combined distance first and then by ID: 25 per page by default, up to 2,000, continued with `next_offset`, with `common_total` counting them all. Each carries `generations_from_a` and `generations_from_b`, and a starting profile on the other’s verified ancestor path has distance zero on its own side. `nearest` holds all ties for the shortest combined distance on every page. `open_end_count_a` / `open_end_count_b` count the gaps; `include_open_ends: true` lists them as `open_ends_a` / `open_ends_b`. Every page repeats both walks, so page a deep comparison with a larger `limit`. Equivalent keys return `same_profile: true` with empty `common` and `nearest`. Fails as `pedigree_permission_denied` or the retryable `walk_incomplete`
 
 ---
 
 ### `genealogy_search_records` <sub>tool</sub>
 
 - One `source` per call with a name (or, for Open Archives, a `query` expression), inclusive `year_from` / `year_to` on the event, and `place` where the source supports it (VA cemetery city, or a state, district or territory by name or USPS code, Connecticut event town, or Open Archives event place, for example). Socrata indexes match the full surname and accept a given name before a space and additional names. The New York State death index ignores padding in its stored names. NYC `soundex` matches the published code, which marriage parties can share. A `certificate_number` with a single year and borough can stand in for a name. `topic=sources` lists the accepted borough and county names. Open Archives adds `archive_code`, `source_type`, `relation_type`, `event_place`, `birth_place`, `country`, and `sort`
-- Pages up to 100 rows for Open Archives and 1,200–2,000 for the US indexes, continued with `next_offset`. Open Archives accepts exact Dutch roles and known English aliases. It preserves the Dutch citation and includes `role_en` and `event_type_en` in `details` when a translation is available. Only Open Archives rows carry a `record_id` for `genealogy_get_record`, and its `total` counts person entries, so several hits can share one record
+- Pages up to 100 rows for Open Archives and 900–2,000 for the US indexes (each cap in `genealogy_list_reference` `topic: "limits"`), continued with `next_offset`. Open Archives accepts exact Dutch roles and known English aliases. It preserves the Dutch citation and includes `role_en` and `event_type_en` in `details` when a translation is available. Only Open Archives rows carry a `record_id` for `genealogy_get_record`, and its `total` counts person entries, so several hits can share one record
 - Fails as `unsupported_filter`, `years_outside_coverage`, `years_outside_privacy`, `unsupported_place`, `certificate_scope_required`, `unknown_reference_value`, `page_out_of_range`, `mirror_disabled`, or `mirror_not_ready`
 
 ---
@@ -130,7 +131,8 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 ### `genealogy_list_reference` <sub>tool</sub>
 
 - One `topic` per call: `sources`, `identifiers`, `privacy_levels`, `dates`, `archives`, `source_types`, `relation_types`, `search_syntax`, or `limits`
-- `sources` gives each source's years under the active privacy policy, publisher, dataset link, and supported filters, plus `ready` and `loaded_rows` for mirror sources. `archives` and `source_types` come from Open Archives, cached for a day, and fall back to the last good copy with a notice while it is unavailable
+- `sources` gives each source's years under the active privacy policy, publisher, dataset link, and supported filters, plus `ready` and `loaded_rows` for mirror sources. `archives` and `source_types` come from Open Archives, cached for a day, and fall back to the last good copy with a notice while it is unavailable. `limits` gives each tool's default and maximum page size and each record source's cap
+- `filter` keeps the `archives` whose code or name, or the `source_types` whose value or English label, contains its text, ignoring case and accents. It fails as `unsupported_filter` with any other topic
 
 ## Features
 
