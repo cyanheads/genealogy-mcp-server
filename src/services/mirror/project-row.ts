@@ -222,10 +222,15 @@ export interface ProjectedRow {
   record: RecordResult;
 }
 
-/** Whole-word tokens with the same boundaries on both sides of the FTS comparison. */
+/**
+ * Whole-word tokens with the same boundaries on both sides of the FTS comparison. Marks are dropped
+ * before NFKD as well as after, which keeps tokenizing linear in the input; the tokens are identical
+ * either way, so stored snapshots still match.
+ */
 export function nameTokens(value: string): string[] {
   return (
     value
+      .replace(/\p{M}/gu, '')
       .normalize('NFKD')
       .toLowerCase()
       .replace(/\p{M}/gu, '')

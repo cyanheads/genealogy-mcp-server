@@ -5,7 +5,7 @@ import {
   layoutSignatures,
   selectMirrorFiles,
 } from '../../src/services/mirror/mirror-sources.js';
-import { projectRow } from '../../src/services/mirror/project-row.js';
+import { nameTokens, projectRow } from '../../src/services/mirror/project-row.js';
 
 type Case = {
   kind?: string;
@@ -360,3 +360,54 @@ it('selects overlapping protected files for row-level policy and keeps only revi
     all.filter((file) => file.source === 'mo_deaths'),
   );
 });
+
+const words = (value: string) =>
+  nameTokens(value).map((token) => Buffer.from(token, 'hex').toString());
+
+it.each([
+  ["Ádám O'Neill", ['adam', 'o', 'neill']],
+  ['MÜLLER-Lüdenscheidt', ['muller', 'ludenscheidt']],
+  ['İlkay Ǆoković ﬁnn', ['ilkay', 'dzokovic', 'finn']],
+  ['Ｓｍｉｔｈ ①', ['smith', '1']],
+  ['  -- ', []],
+])('folds %j into the same whole-word tokens on both sides of the search', (value, expected) => {
+  expect(words(value)).toEqual(expected);
+});
+
+/** Microseconds of this thread's own CPU time across `runs` calls. */
+function threadCpu(run: () => unknown, runs = 1) {
+  const start = process.threadCpuUsage();
+  for (let call = 0; call < runs; call++) run();
+  const end = process.threadCpuUsage();
+  return end.user - start.user + (end.system - start.system);
+}
+
+const nameShapes = {
+  combining_marks: (n: number) => `a${'́'.repeat(n / 2)}${'̖'.repeat(n / 2)}`,
+  long_line_break: (n: number) => `${'§1 x'.repeat(n / 4)}\ny`,
+  breaks_throughout: (n: number) => `x${'  \r\n'.repeat(n / 4)}x`,
+  digits: (n: number) => '7'.repeat(n),
+};
+
+it.each(Object.entries(nameShapes))(
+  'tokenizes a %s name in time linear in its length',
+  (_shape, make) => {
+    const small = make(5_000);
+    for (let n = 10_000; n <= 320_000; n *= 2) {
+      const large = make(n);
+      // Least of interleaved pairs: a collection pause or a slower core only ever adds time.
+      let base = Infinity;
+      let cpu = Infinity;
+      for (let pair = 0; pair < 3; pair++) {
+        base = Math.min(base, threadCpu(() => nameTokens(small), 4) / 4);
+        cpu = Math.min(
+          cpu,
+          threadCpu(() => nameTokens(large)),
+        );
+      }
+      expect(cpu, `${n} characters`).toBeLessThan(20_000 + 2 * n);
+      expect(cpu / base, `${n} characters`).toBeLessThan((4 * n) / 5_000);
+    }
+  },
+  0,
+);
