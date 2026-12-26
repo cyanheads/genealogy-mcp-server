@@ -4,6 +4,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { recordPageSchema } from '../../../services/genealogy/records.js';
 import { recordSources, searchRecords } from '../../../services/genealogy/search-records.js';
 import {
+  blankAsUnset,
   formatData,
   limit,
   offset,
@@ -11,10 +12,11 @@ import {
   readOnly,
   year,
 } from '../../../services/genealogy/tool-fields.js';
+import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
 export const searchRecordsTool = tool('genealogy_search_records', {
   title: 'Search Documentary Records',
   description:
-    'Search one source for documentary records by person and event year. Use genealogy_list_reference with topic=sources to choose an archive or vital, veteran, or burial index and check its filters. Use next_offset to continue or pass an Open Archives record ID to genealogy_get_record.',
+    'Search one source for documentary records by person and event year. Use genealogy_list_reference with topic=sources (and filter set to the source ID) to check a source’s filters, places, and years. Use next_offset to continue or pass an Open Archives record ID to genealogy_get_record.',
   annotations: readOnly,
   input: z.object({
     source: z
@@ -30,8 +32,14 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     ),
     year_from: year.describe('Earliest event year, inclusive.'),
     year_to: year.describe('Latest event year, inclusive.'),
+    birth_year_from: year.describe(
+      'Earliest decedent birth year, inclusive, supported on va_gravesites, va_birls, nj_deaths, and mn_deaths. Excludes rows without a recorded birth year.',
+    ),
+    birth_year_to: year.describe(
+      'Latest decedent birth year, inclusive, supported on va_gravesites, va_birls, nj_deaths, and mn_deaths. Excludes rows without a recorded birth year.',
+    ),
     place: optionalText.describe(
-      'Source-specific place. For VA gravesites, use the cemetery city, or the full name or USPS code of its state, district, or territory. See the sources reference for other indexes.',
+      'Source-specific place. VA gravesites accepts cemetery city, state/district/territory, or city, state. Connecticut, NYC, and US mirror indexes accept trailing state names or USPS codes, and New York City searches all five NYC boroughs. Open Archives matches place names as spelled and capitalized by the holding archive.',
     ),
     query: optionalText.describe('Open Archives name expression, in place of separate names.'),
     archive_code: optionalText.describe('Case-insensitive Open Archives holding archive code.'),
@@ -39,27 +47,67 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     relation_type: optionalText.describe(
       'Exact Dutch Open Archives role or a known English alias. Consult genealogy_list_reference with topic=relation_types for examples.',
     ),
-    event_place: optionalText.describe('Open Archives event place, an alternative to place.'),
-    birth_place: optionalText.describe('Open Archives birthplace.'),
+    event_place: optionalText.describe(
+      'Open Archives event place, an alternative to place. Matches the exact place spelling and capitalization recorded by the holding archive.',
+    ),
+    birth_place: optionalText.describe(
+      'Open Archives birthplace. Matches the exact place spelling and capitalization recorded by the holding archive.',
+    ),
     country: optionalText.describe('Open Archives country code.'),
-    sort: z
-      .number()
-      .int()
-      .min(-6)
-      .max(6)
-      .refine((v) => v !== 0)
-      .optional()
-      .describe('Open Archives order: signed 1–6 for name, role, event, date, place or source.'),
+    sort: blankAsUnset(
+      z
+        .number()
+        .int()
+        .min(-6)
+        .max(6)
+        .refine((v) => v !== 0)
+        .optional(),
+    ).describe('Open Archives order: signed 1–6 for name, role, event, date, place or source.'),
     limit,
     offset,
   }),
   output: recordPageSchema,
   errors: [
     {
+      reason: 'name_required',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'No name, Open Archives query, or NYC certificate number is supplied.',
+      recovery:
+        'Provide first_name or last_name, an Open Archives query, or an NYC certificate_number with borough and single year.',
+      retryable: false,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'conflicting_filters',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'query is paired with name fields, place with event_place, or years in both query and year fields.',
+      recovery:
+        'Use either query or separate name fields, either place or event_place, and put years in one place.',
+      retryable: false,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'reversed_years',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'year_from is later than year_to, or birth_year_from is later than birth_year_to.',
+      recovery: 'Set the start year to a year no later than the end year.',
+      retryable: false,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'empty_term',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'A mirror name or place search term contains no letter or number.',
+      recovery: 'Supply a name or place containing at least one letter or digit.',
+      retryable: false,
+      thrownBy: 'service',
+    },
+    {
       reason: 'unsupported_filter',
       code: JsonRpcErrorCode.InvalidParams,
       when: 'A filter is unavailable for the selected source.',
-      recovery: 'Read genealogy_list_reference with topic=sources and remove unsupported filters.',
+      recovery:
+        'Read genealogy_list_reference with topic=sources and filter set to the source ID, then remove unsupported filters.',
       thrownBy: 'service',
     },
     {
@@ -81,7 +129,8 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       reason: 'unsupported_place',
       code: JsonRpcErrorCode.InvalidParams,
       when: 'The selected NYC vital index does not recognize the borough or county.',
-      recovery: 'Use an accepted borough or county name from this error or topic=sources.',
+      recovery:
+        'Use an accepted borough or county name from this error, or check genealogy_list_reference with topic=sources and filter set to the source ID.',
       thrownBy: 'service',
     },
     {
@@ -117,7 +166,31 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'A complete compatible snapshot is unavailable.',
       recovery:
-        'Initialize a compatible mirror or use genealogy_list_reference with topic=sources to choose an available source.',
+        'Initialize a compatible mirror or check genealogy_list_reference with topic=sources and filter set to the source ID.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'retry_deadline_exceeded',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'The record source did not answer within the upstream retry deadline.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The record source returned a transient server error or network failure.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'rate_limited',
+      code: JsonRpcErrorCode.RateLimited,
+      when: 'The record source rate-limited requests.',
+      recovery: rateLimitedHint,
+      retryable: true,
       thrownBy: 'service',
     },
   ],

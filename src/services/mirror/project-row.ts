@@ -310,9 +310,12 @@ export function projectRow(
       candidate = JSON.stringify([nameTokens(name), birth, death]);
   }
   const place = spec.place?.map(value).filter(Boolean).join(', ');
+  const lastTokens = nameTokens(last ?? '');
+  const indexedLast =
+    lastTokens.length > 1 ? [...lastTokens, lastTokens.join('')].join(' ') : lastTokens.join(' ');
   return {
     first: nameTokens(first ?? '').join(' '),
-    last: nameTokens(last ?? '').join(' '),
+    last: indexedLast,
     record: {
       record_type: kind,
       persons,

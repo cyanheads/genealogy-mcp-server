@@ -12,11 +12,22 @@ const requestSchema = z.object({
   offset: z.number().int(),
   yearFrom: z.number().int().optional(),
   yearTo: z.number().int().optional(),
+  birthYearFrom: z.number().int().optional(),
+  birthYearTo: z.number().int().optional(),
 });
 
 export type MirrorQuery = z.infer<typeof requestSchema>;
 
-function query({ path, match, limit, offset, yearFrom, yearTo }: MirrorQuery) {
+function query({
+  path,
+  match,
+  limit,
+  offset,
+  yearFrom,
+  yearTo,
+  birthYearFrom,
+  birthYearTo,
+}: MirrorQuery) {
   const location = pathToFileURL(path);
   // Publication checkpoints and closes the store before exposing it. The
   // caller pins that immutable generation through this process's exit.
@@ -24,7 +35,12 @@ function query({ path, match, limit, offset, yearFrom, yearTo }: MirrorQuery) {
   using db = new DatabaseSync(location, { readOnly: true });
   const args: SQLInputValue[] = [match];
   let from = 'FROM records_fts WHERE records_fts MATCH ?';
-  if (yearFrom !== undefined || yearTo !== undefined) {
+  if (
+    yearFrom !== undefined ||
+    yearTo !== undefined ||
+    birthYearFrom !== undefined ||
+    birthYearTo !== undefined
+  ) {
     from =
       'FROM records_fts CROSS JOIN records ON records.rowid = records_fts.rowid WHERE records_fts MATCH ?';
     if (yearFrom !== undefined) {
@@ -34,6 +50,14 @@ function query({ path, match, limit, offset, yearFrom, yearTo }: MirrorQuery) {
     if (yearTo !== undefined) {
       from += ' AND records.year <= ?';
       args.push(yearTo);
+    }
+    if (birthYearFrom !== undefined) {
+      from += " AND json_extract(records.body, '$.details.birth_date.year') >= ?";
+      args.push(birthYearFrom);
+    }
+    if (birthYearTo !== undefined) {
+      from += " AND json_extract(records.body, '$.details.birth_date.year') <= ?";
+      args.push(birthYearTo);
     }
   }
   const total = db.prepare(`SELECT COUNT(*) AS total ${from}`).get(...args)?.total;

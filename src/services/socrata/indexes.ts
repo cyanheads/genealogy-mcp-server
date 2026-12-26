@@ -9,7 +9,7 @@ export interface Party {
   suffix?: string;
 }
 export interface Index {
-  asOf: string;
+  birthDate?: string;
   catalogueYears?: [number, number];
   dataset: string;
   date: string;
@@ -33,7 +33,6 @@ const nyc = {
   nycVital: true,
   portal: 'data.cityofnewyork.us',
   publisher: 'NYC Department of Records and Information Services',
-  asOf: '2026-07-09',
   parties: [{ role: 'registered person', first: 'first_name', last: 'last_name' }],
   date: 'year',
   year: 'year',
@@ -43,7 +42,7 @@ const nyc = {
 const nycPlaces = new Map(
   (
     [
-      ['Bronx', 'Bronx County'],
+      ['Bronx', 'Bronx County', 'The Bronx'],
       ['Kings', 'Kings County', 'Brooklyn'],
       ['Manhattan', 'New York County'],
       ['Queens', 'Queens County'],
@@ -53,17 +52,49 @@ const nycPlaces = new Map(
     [county, ...aliases].map((name) => [name.toUpperCase(), { name, county }] as const),
   ),
 );
+const nycAllBoroughs = new Set(['NEW YORK', 'NEW YORK CITY', 'NYC']);
+const nycTailPattern = /,\s*(?:NY|NEW YORK|NYC|NEW YORK CITY)\s*$/iu;
+
+export type NycPlaceResolution = { kind: 'county'; county: string } | { kind: 'all_boroughs' };
+
+/**
+ * Resolve an NYC borough/county (including `The Bronx` and trailing `, NY`/`New York`/`NYC`) or
+ * recognize `New York` / `New York City` / `NYC` as all five boroughs.
+ */
+export function resolveNycPlace(place: string): NycPlaceResolution | undefined {
+  const trimmed = place.trim();
+  const stripped = trimmed.replace(nycTailPattern, '').trim();
+  const upper = stripped.toUpperCase();
+  const direct = nycPlaces.get(upper);
+  if (direct) return { kind: 'county', county: direct.county };
+  if (nycAllBoroughs.has(upper)) return { kind: 'all_boroughs' };
+  return undefined;
+}
 
 /** Resolve a documented NYC borough or county spelling to its index value. */
 export function nycCounty(place: string) {
-  return nycPlaces.get(place.trim().toUpperCase())?.county;
+  const resolved = resolveNycPlace(place);
+  return resolved?.kind === 'county' ? resolved.county : undefined;
 }
 
-const nycPlaceValues = [...nycPlaces.values()].map(({ name }) => name);
+const nycPlaceValues = [
+  'Bronx',
+  'Bronx County',
+  'Kings',
+  'Kings County',
+  'Brooklyn',
+  'Manhattan',
+  'New York County',
+  'Queens',
+  'Queens County',
+  'Richmond',
+  'Richmond County',
+  'Staten Island',
+];
 const ct = {
   portal: 'data.ct.gov',
   publisher: 'Connecticut State Library and State Vital Records Office',
-  placeFilter: 'event town',
+  placeFilter: 'event town (optional trailing CT or Connecticut)',
 };
 const suffixYear = (column: string) => `substring(trim(${column}), length(trim(${column})) - 3, 4)`;
 
@@ -76,8 +107,7 @@ export const indexes: Index[] = [
     publisher: 'National Cemetery Administration',
     kind: 'burial',
     description:
-      'US veteran and family-member gravesites. Event year filters on the decedent’s death date.',
-    asOf: '2022-11-08',
+      'US veteran and family-member gravesites. Event year filters on the decedent’s death date; birth_year_from and birth_year_to filter on the decedent’s birth date.',
     parties: [
       {
         role: 'decedent',
@@ -88,8 +118,9 @@ export const indexes: Index[] = [
       },
     ],
     date: 'd_death_date',
+    birthDate: 'd_birth_date',
     year: 'substring(d_death_date,7,4)',
-    placeFilter: 'cemetery city or state, district, or territory (name or USPS code)',
+    placeFilter: 'cemetery city, state/district/territory (name or USPS code), or city, state',
     places: ['city', 'state'],
     detail: [
       'decedent_id',
@@ -117,7 +148,6 @@ export const indexes: Index[] = [
     kind: 'death',
     description: 'New York State genealogy death index.',
     searchableYears: [1957, 1972],
-    asOf: '2023-03-21',
     parties: [
       { role: 'decedent', first: 'decedent_fn', middle: 'decedent_mn', last: 'decedent_ln' },
     ],
@@ -147,7 +177,6 @@ export const indexes: Index[] = [
     description: 'Connecticut statewide death index.',
     catalogueYears: [1897, 2001],
     searchableYears: [1806, 2001],
-    asOf: '2024-06-28',
     parties: [{ role: 'decedent', first: 'firstname', last: 'lastname' }],
     date: 'date',
     year: 'substring(date,1,4)',
@@ -162,7 +191,6 @@ export const indexes: Index[] = [
     kind: 'marriage',
     description: 'Connecticut marriages indexed by either party.',
     catalogueYears: [1897, 2001],
-    asOf: '2026-11-23',
     parties: [
       { role: 'groom', first: 'groom_first_name', last: 'groom_surname' },
       { role: 'bride', first: 'bride_first_name', last: 'bride_surname' },
@@ -202,7 +230,6 @@ export const indexes: Index[] = [
     description:
       'Connecticut divorce index. Year filters require one unambiguous terminal four-digit divorce year.',
     catalogueYears: [1655, 1953],
-    asOf: '2025-05-05',
     parties: [
       { role: 'husband', first: 'husb_first_name_s', last: 'husband_surname' },
       { role: 'wife', first: 'wife_first_name_s', last: 'wife_former_name' },
@@ -234,13 +261,13 @@ export const socrataSources: SourceDescriptor[] = indexes.map((index) => {
     count_date: '2026-12-01',
     metadata_url: datasetMetadataUrl(index),
     url: `https://${index.portal}/d/${index.dataset}`,
-    as_of: index.asOf,
     access: 'live',
     filters: [
       'first_name',
       'last_name',
       'year_from',
       'year_to',
+      ...(index.birthDate ? ['birth_year_from', 'birth_year_to'] : []),
       ...(index.places.length ? ['place'] : []),
       ...(index.nycVital ? ['certificate_number', 'soundex'] : []),
     ],

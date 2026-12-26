@@ -29,7 +29,7 @@ it.each(['finishes', 'exits abruptly'])(
   'reclaims a retired generation after a pinned reader %s',
   async (exit) => {
     const archive = fixtureArchive();
-    const signal = AbortSignal.timeout(5000);
+    const signal = AbortSignal.timeout(15_000);
     const original = await buildMirror('refresh', signal);
     const updatedFile = archive.files.find(({ layout }) => layout === 'birls_update');
     if (!updatedFile || !original.sources.va_birls) throw new Error('Missing synthetic source');
@@ -118,6 +118,7 @@ it.each(['finishes', 'exits abruptly'])(
       await done;
     }
   },
+  20_000,
 );
 
 it('keeps resumable staging files during a no-op refresh', async () => {

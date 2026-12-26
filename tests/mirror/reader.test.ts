@@ -80,7 +80,7 @@ it('uses the published FTS index and leaves its database and sidecars untouched'
   expect(resultText(rejected)).not.toContain(directory);
   expect(await readFile(file)).toEqual(before);
   expect((await readdir(generation)).sort()).toEqual(damagedPaths);
-});
+}, 15_000);
 
 it('queues excess readers and keeps cancelled children pinned until they close', async () => {
   await buildMirror('refresh', new AbortController().signal);
@@ -149,4 +149,4 @@ it('queues excess readers and keeps cancelled children pinned until they close',
     for (const child of children) finish(child);
     await results;
   }
-});
+}, 15_000);

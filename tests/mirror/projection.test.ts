@@ -374,6 +374,21 @@ it.each([
   expect(words(value)).toEqual(expected);
 });
 
+it('appends a joined hex surname token for multi-part surnames and keeps single-word surnames unchanged (#34)', () => {
+  const multi = projectRow('oh', 'birth', {
+    ...examples.oh.fields,
+    'CHILD LAST NAME': "O'Brien",
+  });
+  expect(multi?.last).toBe(
+    `${Buffer.from('o').toString('hex')} ${Buffer.from('brien').toString('hex')} ${Buffer.from('obrien').toString('hex')}`,
+  );
+  const single = projectRow('oh', 'birth', {
+    ...examples.oh.fields,
+    'CHILD LAST NAME': 'North',
+  });
+  expect(single?.last).toBe(Buffer.from('north').toString('hex'));
+});
+
 /** Microseconds of this thread's own CPU time across `runs` calls. */
 function threadCpu(run: () => unknown, runs = 1) {
   const start = process.threadCpuUsage();

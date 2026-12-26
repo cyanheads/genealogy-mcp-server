@@ -125,12 +125,18 @@ it('requires a name or scoped certificate before searching a valid year window',
   expect(fetch).not.toHaveBeenCalled();
 });
 
+const resourceCalls = (fetch: ReturnType<typeof mockFetch>) =>
+  fetch.mock.calls.filter(([url]) => !url.pathname.startsWith('/api/views/'));
+
 it('compares the literal given-name term and trims padded index name fields', async () => {
   const fetch = mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     const where = url.searchParams.get('$where');
     const literalPrefix = "substring(upper(trim(decedent_fn)),1,length('A_%'' ')) = 'A_%'' '";
     const paddedNameMatches =
-      where?.includes(literalPrefix) && where.includes("upper(trim(decedent_ln)) = 'FIXTURE'");
+      where?.includes(literalPrefix) &&
+      where.includes('unaccent(upper(trim(decedent_ln)))') &&
+      where.includes("'FIXTURE'");
     if (!url.searchParams.has('$offset')) return [{ matches: paddedNameMatches ? '1' : '0' }];
     return paddedNameMatches
       ? [{ decedent_fn: "A_%' E.   ", decedent_ln: 'FIXTURE   ', data_year: '1963' }]
@@ -148,14 +154,16 @@ it('compares the literal given-name term and trims padded index name fields', as
     total: 1,
     records: [{ persons: [{ name: "A_%' E. FIXTURE" }] }],
   });
-  expect(fetch.mock.calls.map(([url]) => url.searchParams.get('$where'))).toEqual([
+  const calls = resourceCalls(fetch);
+  expect(calls.map(([url]) => url.searchParams.get('$where'))).toEqual([
     expect.any(String),
-    fetch.mock.calls[0]?.[0].searchParams.get('$where'),
+    calls[0]?.[0].searchParams.get('$where'),
   ]);
 });
 
 it('matches a VA state name and preserves the same-named city across pages', async () => {
   const fetch = mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return { rowsUpdatedAt: 1700000000 };
     const where = url.searchParams.get('$where');
     const cityMatches = where?.includes("upper(city) = 'WASHINGTON'");
     const stateMatches = where?.includes("upper(state) = 'WA'");
@@ -185,8 +193,9 @@ it('matches a VA state name and preserves the same-named city across pages', asy
   expectParity(past);
   expect(resultText(past)).toContain('Restart at offset 0');
   expect(resultText(past)).not.toContain('Place matched against');
-  expect(fetch.mock.calls.map(([url]) => url.searchParams.get('$where'))).toEqual(
-    Array.from({ length: 6 }, () => fetch.mock.calls[0]?.[0].searchParams.get('$where')),
+  const calls = resourceCalls(fetch);
+  expect(calls.map(([url]) => url.searchParams.get('$where'))).toEqual(
+    Array.from({ length: 6 }, () => calls[0]?.[0].searchParams.get('$where')),
   );
 });
 
@@ -234,7 +243,13 @@ it.each([
 );
 
 it('names the VA place fields when a filtered search returns no matches', async () => {
-  mockFetch((url) => (url.searchParams.has('$offset') ? [] : [{ matches: '0' }]));
+  mockFetch((url) =>
+    url.pathname.startsWith('/api/views/')
+      ? new Response(null, { status: 404 })
+      : url.searchParams.has('$offset')
+        ? []
+        : [{ matches: '0' }],
+  );
   const result = await runToolContract(searchRecordsTool, {
     source: 'va_gravesites',
     last_name: 'Fixture',
@@ -244,7 +259,7 @@ it('names the VA place fields when a filtered search returns no matches', async 
   expect(result.structuredContent).toMatchObject({
     total: 0,
     notices: expect.arrayContaining([
-      'Place matched against cemetery city or state, district, or territory (name or USPS code).',
+      'Place matched against cemetery city, state/district/territory (name or USPS code), or city, state.',
     ]),
   });
 });
@@ -255,21 +270,28 @@ it.each(cases)(
     const [host, dataset] = endpoint.split('/');
     const placeValue = place === 'county' ? 'Kings' : 'Fixture County';
     const fetch = mockFetch((url) => {
+      if (url.pathname === `/api/views/${dataset}.json`) return { rowsUpdatedAt: 1700000000 };
       expect(url.href.split('?')[0]).toBe(`https://${host}/resource/${dataset}.json`);
       const where = url.searchParams.get('$where');
       const surname = endpoint.startsWith('data.cityofnewyork.us/') ? last : `trim(${last})`;
       expect(where).toContain(
-        `(upper(trim(${first})) = 'ADA' OR substring(upper(trim(${first})),1,length('ADA ')) = 'ADA ') AND upper(${surname}) = 'O''FIXTURE'`,
+        `(upper(trim(${first})) = 'ADA' OR substring(upper(trim(${first})),1,length('ADA ')) = 'ADA ')`,
       );
+      expect(where).toContain(`unaccent(upper(${surname}))`);
+      expect(where).toContain("'OFIXTURE'");
       if (place) expect(where).toContain(`upper(${place}) = '${placeValue.toUpperCase()}'`);
-      if (source === 'ct_marriages')
+      if (source === 'ct_marriages') {
         expect(where).toContain(
-          "substring(upper(trim(groom_first_name)),1,length('ADA ')) = 'ADA ') AND upper(trim(groom_surname)) = 'O''FIXTURE'",
+          "substring(upper(trim(groom_first_name)),1,length('ADA ')) = 'ADA ')",
         );
-      if (source === 'ct_divorces')
+        expect(where).toContain('unaccent(upper(trim(groom_surname)))');
+      }
+      if (source === 'ct_divorces') {
         expect(where).toContain(
-          "substring(upper(trim(husb_first_name_s)),1,length('ADA ')) = 'ADA ') AND upper(trim(husband_surname)) = 'O''FIXTURE'",
+          "substring(upper(trim(husb_first_name_s)),1,length('ADA ')) = 'ADA ')",
         );
+        expect(where).toContain('unaccent(upper(trim(husband_surname)))');
+      }
       if (url.searchParams.get('$select') === 'count(*) as matches') return [{ matches: '4' }];
       expect(url.searchParams.get('$select')?.split(',')).toEqual(
         expect.arrayContaining([first, last, date]),
@@ -323,15 +345,17 @@ it.each(cases)(
       expect(resultText(result)).toContain('Fields projected and normalized');
     expect(resultText(result)).toContain(`up to ${cap}`);
     expect(resultText(result)).not.toContain('record_id');
-    expect(fetch.mock.calls.map(([url]) => url.searchParams.get('$where'))).toEqual([
+    const calls = resourceCalls(fetch);
+    expect(calls.map(([url]) => url.searchParams.get('$where'))).toEqual([
       expect.any(String),
-      fetch.mock.calls[0]?.[0].searchParams.get('$where'),
+      calls[0]?.[0].searchParams.get('$where'),
     ]);
   },
 );
 
 it('counts only unambiguous terminal divorce years across upstream pages', async () => {
   const fetch = mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     expect(url.pathname).toBe('/resource/nec2-j5qx.json');
     expect(url.searchParams.get('$where')).toContain("between '1880' and '1920'");
     expect(url.searchParams.get('$limit')).toBe('1000');
@@ -361,13 +385,14 @@ it('counts only unambiguous terminal divorce years across upstream pages', async
     has_more: false,
     records: [{ event_date: { raw: '1903', year: 1903 } }],
   });
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(resourceCalls(fetch)).toHaveLength(2);
 });
 
 it('filters protected event years and distinguishes empty matches from an offset past the end', async () => {
   vi.stubEnv('MCP_TRANSPORT_TYPE', 'http');
   const cutoff = new Date().getUTCFullYear() - 101;
   const fetch = mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     expect(url.searchParams.get('$where')).toContain(`between '1850' and '${cutoff}'`);
     if (url.searchParams.get('$select') !== 'count(*) as matches') return [];
     return [{ matches: url.searchParams.get('$where')?.includes('ABSENT') ? '0' : '1' }];
@@ -396,11 +421,12 @@ it('filters protected event years and distinguishes empty matches from an offset
   });
   expectInvalid(invalid, 'Available filters', 'unsupported_filter');
   expect(resultText(invalid)).toContain('topic=sources');
-  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(resourceCalls(fetch)).toHaveLength(4);
 });
 
 it('keeps the exact year and borough in direct record searches', async () => {
   const fetch = mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     expect(url.searchParams.get('$where')).toContain("upper(county) = 'KINGS'");
     expect(url.searchParams.get('$where')).toContain('year between 1935 and 1935');
     return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
@@ -414,7 +440,7 @@ it('keeps the exact year and borough in direct record searches', async () => {
   });
   expectParity(result);
   expect(resultText(result)).toContain('No matching entries');
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(resourceCalls(fetch)).toHaveLength(2);
 });
 
 it('rejects queries outside the verified New York State death index years before I/O', async () => {
@@ -434,6 +460,7 @@ it('rejects queries outside the verified New York State death index years before
 
 it('searches before a descriptive Connecticut marriage span and qualifies a genuine empty result', async () => {
   const fetch = mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     expect(url.searchParams.get('$where')).toContain("between '1880' and '1890'");
     return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
   });
@@ -447,13 +474,19 @@ it('searches before a descriptive Connecticut marriage span and qualifies a genu
   expect(result.structuredContent).toMatchObject({ total: 0, records: [] });
   expect(resultText(result)).toContain('outside the catalogue span');
   expect(resultText(result)).toContain('1897–2001');
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(resourceCalls(fetch)).toHaveLength(2);
 });
 
 it('rejects impossible venue and year scopes before any provider request', async () => {
   vi.stubEnv('MCP_TRANSPORT_TYPE', 'http');
   vi.spyOn(Date.prototype, 'getUTCFullYear').mockReturnValue(2026);
-  const fetch = mockFetch((url) => (url.searchParams.has('$offset') ? [] : [{ matches: '0' }]));
+  const fetch = mockFetch((url) =>
+    url.pathname.startsWith('/api/views/')
+      ? new Response(null, { status: 404 })
+      : url.searchParams.has('$offset')
+        ? []
+        : [{ matches: '0' }],
+  );
   const name = { first_name: 'Ada' };
   expectInvalid(
     await runToolContract(searchRecordsTool, {
@@ -479,7 +512,7 @@ it('rejects impossible venue and year scopes before any provider request', async
     await runToolContract(searchRecordsTool, {
       ...name,
       source: 'nyc_marriages',
-      place: 'New York',
+      place: 'Albany',
     }),
     'Manhattan',
     'unsupported_place',
@@ -493,11 +526,12 @@ it('rejects impossible venue and year scopes before any provider request', async
     year_to: 1937,
   });
   expectParity(result);
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(resourceCalls(fetch)).toHaveLength(2);
 });
 
 it('finds both marriage rows by certificate and normalizes Brooklyn for count and page', async () => {
   const fetch = mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     const where = url.searchParams.get('$where');
     expect(where).toContain("number = '39A'");
     expect(where).toContain("upper(county) = 'KINGS'");
@@ -537,11 +571,12 @@ it('finds both marriage rows by certificate and normalizes Brooklyn for count an
     has_more: false,
     records: [{ persons: [{ name: 'Ada Example' }] }],
   });
-  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(resourceCalls(fetch)).toHaveLength(4);
 });
 
 it('combines a given name and Soundex and requires scope for a nameless certificate request', async () => {
   const fetch = mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     const where = url.searchParams.get('$where');
     expect(where).toContain("upper(trim(first_name)) = 'ADA'");
     expect(where).toContain("upper(soundex) = 'K400'");
@@ -593,7 +628,7 @@ it('combines a given name and Soundex and requires scope for a nameless certific
     'soundex',
     'unsupported_filter',
   );
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(resourceCalls(fetch)).toHaveLength(2);
 });
 
 it('stops the page read when the count read fails the search', async () => {
@@ -603,6 +638,8 @@ it('stops the page read when the count read fails the search', async () => {
     pageStarted = resolve;
   });
   vi.stubGlobal('fetch', (url: URL, options: RequestInit) => {
+    if (url.pathname.startsWith('/api/views/'))
+      return Promise.resolve(new Response(null, { status: 404 }));
     if (!url.searchParams.has('$offset'))
       return started.then(() => new Response('Rejected', { status: 400 }));
     pageSignal = options.signal ?? undefined;
@@ -622,4 +659,329 @@ it('stops the page read when the count read fails the search', async () => {
     structuredContent: { error: { data: { reason: 'upstream_rejected' } } },
   });
   expect(pageSignal?.aborted).toBe(true);
+});
+
+it('folds Socrata surname punctuation, accents, spaces, and trailing suffixes while keeping negative controls strict', async () => {
+  const wheres: string[] = [];
+  mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
+    if (!url.searchParams.has('$offset')) {
+      wheres.push(url.searchParams.get('$where') ?? '');
+      return [{ matches: '0' }];
+    }
+    return [];
+  });
+  for (const variant of ["O'Brien", 'O’Brien', 'OBrien', 'O Brien', 'O-Brien']) {
+    const res = await runToolContract(searchRecordsTool, {
+      source: 'nyc_deaths',
+      last_name: variant,
+    });
+    expectParity(res);
+  }
+  expect(new Set(wheres).size).toBe(1);
+  expect(wheres[0]).toContain(
+    "in ('OBRIEN', 'OBRIENJR', 'OBRIENSR', 'OBRIENII', 'OBRIENIII', 'OBRIENIV')",
+  );
+  expect(wheres[0]).toContain("upper(last_name) like '% JR'");
+  expect(wheres[0]).toContain("upper(last_name) like '% II'");
+  // Negative control: Pal requires either exact fold 'PAL' or a space-separated suffix, never matching PALII.
+  wheres.length = 0;
+  await runToolContract(searchRecordsTool, { source: 'nyc_deaths', last_name: 'Pal' });
+  expect(wheres[0]).toContain("= 'PAL' OR upper(last_name) like '% JR'");
+  // Accented surnames fold and also keep an exact uppercase fallback for unaccented-vs-accented parity.
+  wheres.length = 0;
+  await runToolContract(searchRecordsTool, { source: 'ct_deaths', last_name: 'Blasé' });
+  expect(wheres[0]).toContain("'BLASE'");
+  expect(wheres[0]).toContain("OR upper(trim(lastname)) = 'BLASÉ'");
+  // Given-name accent and curly-quote folding keeps an exact fallback when folding changed the term.
+  wheres.length = 0;
+  await runToolContract(searchRecordsTool, {
+    source: 'nyc_deaths',
+    first_name: 'José',
+    last_name: 'García',
+  });
+  expect(wheres[0]).toContain("upper(trim(first_name)) = 'JOSE'");
+  expect(wheres[0]).toContain("upper(trim(first_name)) = 'JOSÉ'");
+  expect(wheres[0]).toContain("'GARCIA'");
+  expect(wheres[0]).toContain("OR upper(last_name) = 'GARCÍA'");
+});
+
+it('handles US city-and-state places across VA, Connecticut, and NYC indexes', async () => {
+  const wheres: string[] = [];
+  mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
+    if (!url.searchParams.has('$offset')) {
+      wheres.push(url.searchParams.get('$where') ?? '');
+      return [{ matches: '0' }];
+    }
+    return [];
+  });
+  // VA: City, State matches city AND state alongside the full string.
+  for (const [place, city, state] of [
+    ['CALVERTON, NY', 'CALVERTON', 'NY'],
+    ['Calverton, New York', 'CALVERTON', 'NY'],
+    ['AYR, SCOTLAND', 'AYR', 'SCOTLAND'],
+    ['ACHILL, CO MAYO, IE', 'ACHILL, CO MAYO', 'IE'],
+  ] as const) {
+    wheres.length = 0;
+    const res = await runToolContract(searchRecordsTool, {
+      source: 'va_gravesites',
+      last_name: 'Fixture',
+      place,
+    });
+    expectParity(res);
+    expect(wheres[0]).toContain(`(upper(city) = '${city}' AND upper(state) = '${state}')`);
+  }
+  // CT: strips trailing CT or Connecticut, preserves village-comma-town and out-of-state places.
+  for (const [place, expected] of [
+    ['Hartford, CT', 'HARTFORD'],
+    ['Hartford, Connecticut', 'HARTFORD'],
+    ['HIGHWOOD, HAMDEN', 'HIGHWOOD, HAMDEN'],
+    ['Providence, RI', 'PROVIDENCE, RI'],
+  ] as const) {
+    wheres.length = 0;
+    const res = await runToolContract(searchRecordsTool, {
+      source: 'ct_deaths',
+      last_name: 'Fixture',
+      place,
+    });
+    expectParity(res);
+    expect(wheres[0]).toContain(`upper(city) = '${expected}'`);
+  }
+  // NYC: resolves Brooklyn, NY / The Bronx / Manhattan, NYC; all-boroughs for New York / New York City / NYC.
+  for (const [place, county] of [
+    ['Brooklyn, NY', 'KINGS'],
+    ['Brooklyn, New York', 'KINGS'],
+    ['The Bronx', 'BRONX'],
+    ['The Bronx, NY', 'BRONX'],
+    ['Manhattan, NYC', 'MANHATTAN'],
+  ] as const) {
+    wheres.length = 0;
+    const res = await runToolContract(searchRecordsTool, {
+      source: 'nyc_deaths',
+      last_name: 'Fixture',
+      place,
+    });
+    expectParity(res);
+    expect(wheres[0]).toContain(`upper(county) = '${county}'`);
+  }
+  for (const allBoroughs of ['New York', 'New York City', 'NYC']) {
+    wheres.length = 0;
+    const res = await runToolContract(searchRecordsTool, {
+      source: 'nyc_deaths',
+      last_name: 'Fixture',
+      place: allBoroughs,
+    });
+    expectParity(res);
+    expect(wheres[0]).not.toContain('county');
+    expect(res.structuredContent).toMatchObject({
+      notices: expect.arrayContaining([
+        'New York City covers all five boroughs, so the search ran without a borough filter.',
+      ]),
+    });
+  }
+  // Certificate lookup without names still requires a specific borough (all-boroughs is rejected).
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'nyc_marriages',
+      certificate_number: '39A',
+      place: 'New York',
+      year_from: 1866,
+      year_to: 1866,
+    }),
+    'requires a borough',
+    'certificate_scope_required',
+  );
+});
+
+it('filters VA gravesites by birth_year_from and birth_year_to across all stored date formats', async () => {
+  const wheres: string[] = [];
+  mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
+    if (!url.searchParams.has('$offset')) {
+      wheres.push(url.searchParams.get('$where') ?? '');
+      return [{ matches: '0' }];
+    }
+    return [];
+  });
+  const res = await runToolContract(searchRecordsTool, {
+    source: 'va_gravesites',
+    last_name: 'Fixture',
+    birth_year_from: 1898,
+    birth_year_to: 1902,
+  });
+  expectParity(res);
+  expect(wheres[0]).toContain(
+    "length(trim(d_birth_date)) = 10 AND (substring(trim(d_birth_date),7,4) between '1898' and '1902'",
+  );
+  expect(wheres[0]).toContain(
+    "length(trim(d_birth_date)) = 7 AND (substring(trim(d_birth_date),4,4) between '1898' and '1902'",
+  );
+  expect(wheres[0]).toContain(
+    "length(trim(d_birth_date)) = 4 AND (trim(d_birth_date) between '1898' and '1902'",
+  );
+  expect(res.structuredContent).toMatchObject({
+    notices: expect.arrayContaining([
+      'Birth-year filtering excludes index rows without a recorded birth year.',
+    ]),
+  });
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'va_gravesites',
+      last_name: 'Fixture',
+      birth_year_from: 1910,
+      birth_year_to: 1900,
+    }),
+    'birth_year_from',
+    'reversed_years',
+  );
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'nyc_deaths',
+      last_name: 'Fixture',
+      birth_year_from: 1900,
+    }),
+    'birth_year_from',
+    'unsupported_filter',
+  );
+});
+
+it('caches live Socrata rowsUpdatedAt for 24h, coalesces reads, and degrades cleanly without caching failures', async () => {
+  vi.resetModules();
+  const { searchRecordsTool: isolatedTool } = await import(
+    '../../src/mcp-server/tools/definitions/search-records.tool.js'
+  );
+  const realNow = Date.now;
+  let offsetMs = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offsetMs);
+  let metaCalls = 0;
+  let metaReply: () => unknown = () => new Response(null, { status: 503 });
+  mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) {
+      metaCalls++;
+      return metaReply();
+    }
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+  // Cold failure omits as_of and does not cache the failure.
+  const coldFail = await runToolContract(isolatedTool, {
+    source: 'nyc_deaths',
+    last_name: 'Fixture',
+  });
+  expectParity(coldFail);
+  expect(coldFail.structuredContent).not.toHaveProperty('as_of');
+  expect(metaCalls).toBe(1);
+
+  // Subsequent success populates as_of and caches for 24h.
+  metaReply = () => ({ rowsUpdatedAt: Date.UTC(2026, 11, 22) / 1000 });
+  const populated = await runToolContract(isolatedTool, {
+    source: 'nyc_deaths',
+    last_name: 'Fixture',
+  });
+  expectParity(populated);
+  expect(populated.structuredContent).toMatchObject({ as_of: '2026-12-22' });
+  expect(metaCalls).toBe(2);
+
+  // Within 24h, metadata is served from cache without another fetch.
+  const cached = await runToolContract(isolatedTool, {
+    source: 'nyc_deaths',
+    last_name: 'Fixture',
+  });
+  expectParity(cached);
+  expect(cached.structuredContent).toMatchObject({ as_of: '2026-12-22' });
+  expect(metaCalls).toBe(2);
+
+  // After 24h expiry, a failure falls back to the last cached as_of.
+  offsetMs = 86_401_000;
+  metaReply = () => new Response(null, { status: 500 });
+  const stale = await runToolContract(isolatedTool, {
+    source: 'nyc_deaths',
+    last_name: 'Fixture',
+  });
+  expectParity(stale);
+  expect(stale.structuredContent).toMatchObject({ as_of: '2026-12-22' });
+  expect(metaCalls).toBe(3);
+
+  // Concurrent callers coalesce onto one in-flight metadata fetch and detach from a single caller's abort.
+  let resolveMeta = (_res: Response) => {};
+  let metaFetchCount = 0;
+  vi.stubGlobal('fetch', (url: URL, options: RequestInit) => {
+    if (url.pathname.startsWith('/api/views/')) {
+      metaFetchCount++;
+      return new Promise<Response>((resolve) => {
+        resolveMeta = resolve;
+      });
+    }
+    if (options.signal?.aborted) return Promise.reject(options.signal.reason);
+    return Promise.resolve(
+      Response.json(url.searchParams.has('$offset') ? [] : [{ matches: '0' }]),
+    );
+  });
+  const callerA = new AbortController();
+  const pendingA = runToolContract(
+    isolatedTool,
+    { source: 'ct_deaths', last_name: 'Fixture' },
+    { context: { signal: callerA.signal } },
+  );
+  const pendingB = runToolContract(isolatedTool, { source: 'ct_deaths', last_name: 'Fixture' });
+  await Promise.resolve();
+  callerA.abort();
+  resolveMeta(Response.json({ rowsUpdatedAt: Date.UTC(2026, 5, 1) / 1000 }));
+  const [resA, resB] = await Promise.all([pendingA, pendingB]);
+  expect(metaFetchCount).toBe(1);
+  expect(resA).toMatchObject({ isError: true });
+  expectParity(resB);
+  expect(resB.structuredContent).toMatchObject({ as_of: '2026-06-01' });
+});
+
+it('assigns distinct reasons to cross-field validation errors and marks retry deadline exceeded retryable', async () => {
+  expectInvalid(
+    await runToolContract(searchRecordsTool, { source: 'nyc_deaths' }),
+    'Supply a name',
+    'name_required',
+  );
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'openarchieven',
+      query: 'Ada',
+      last_name: 'Fixture',
+    }),
+    'either a query or name',
+    'conflicting_filters',
+  );
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'nyc_deaths',
+      last_name: 'Fixture',
+      year_from: 1920,
+      year_to: 1910,
+    }),
+    'no later',
+    'reversed_years',
+  );
+  // Advancing the clock past the 35s retry deadline after a 503 surfaces retry_deadline_exceeded with recovery hint.
+  const realNow = Date.now;
+  let clockOffsetMs = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffsetMs);
+  mockFetch((url) => {
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
+    clockOffsetMs = 40_000;
+    return new Response(null, { status: 503 });
+  });
+  const deadline = await runToolContract(searchRecordsTool, {
+    source: 'ct_deaths',
+    last_name: 'Fixture',
+  });
+  expect(deadline).toMatchObject({
+    isError: true,
+    structuredContent: {
+      error: {
+        data: {
+          reason: 'retry_deadline_exceeded',
+          retryable: true,
+          recovery: { hint: 'The source did not answer. Retry in a minute.' },
+        },
+      },
+    },
+  });
 });

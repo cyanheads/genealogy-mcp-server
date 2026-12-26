@@ -13,6 +13,7 @@ import { lockSnapshot } from './snapshot-lock.js';
 
 export const schemaVersion = 1;
 export const policyVersion = 1;
+export const nameIndexVersion = 2;
 
 const generationSchema = z.string().regex(/^generation-[0-9a-f-]{36}$/);
 const fileSchema = z.object({
@@ -29,6 +30,7 @@ const sourceSnapshotSchema = z.object({
   storage: generationSchema,
   total: z.number().int().positive(),
   asOf: z.iso.date(),
+  nameIndexVersion: z.number().int().positive().optional(),
   files: z.array(fileSchema).min(1),
   fileCounts: z
     .array(

@@ -27,11 +27,33 @@ function matchExpression(input: RecordQuery): string {
   for (const field of ['first_name', 'last_name', 'place'] as const) {
     const value = input[field];
     if (value === undefined) continue;
+    if (field === 'place' && input.source === 'mn_deaths') {
+      const parts = value
+        .split(',')
+        .map((part) => nameTokens(part))
+        .filter((tokens) => tokens.length > 0);
+      if (parts.length === 0)
+        throw invalidParams('Mirror search terms must contain a letter or number.', {
+          reason: 'empty_term',
+          field,
+        });
+      for (const tokens of parts) terms.push(`place : "${tokens.join(' ')}"`);
+      continue;
+    }
     const tokens = nameTokens(value);
     if (tokens.length === 0)
-      throw invalidParams('Mirror search terms must contain a letter or number.', { field });
-    if (field === 'place') terms.push(`place : "${tokens.join(' ')}"`);
-    else terms.push(...tokens.map((token) => `${field} : "${token}"`));
+      throw invalidParams('Mirror search terms must contain a letter or number.', {
+        reason: 'empty_term',
+        field,
+      });
+    if (field === 'place') {
+      terms.push(`place : "${tokens.join(' ')}"`);
+    } else if (field === 'last_name' && tokens.length > 1) {
+      const splitClause = tokens.map((token) => `last_name : "${token}"`).join(' AND ');
+      terms.push(`((${splitClause}) OR last_name : "${tokens.join('')}")`);
+    } else {
+      terms.push(...tokens.map((token) => `${field} : "${token}"`));
+    }
   }
   return terms.join(' AND ');
 }
@@ -70,6 +92,8 @@ export async function searchMirror(input: RecordQuery, signal: AbortSignal): Pro
       offset: input.offset,
       yearFrom: input.year_from,
       yearTo: input.year_to,
+      birthYearFrom: input.birth_year_from,
+      birthYearTo: input.birth_year_to,
     },
     signal,
   );
@@ -99,6 +123,8 @@ export async function searchMirror(input: RecordQuery, signal: AbortSignal): Pro
   const next = input.offset + records.length;
   const has_more = next < total;
   const notices = [];
+  if (input.birth_year_from !== undefined || input.birth_year_to !== undefined)
+    notices.push('Birth-year filtering excludes index rows without a recorded birth year.');
   if (provisional)
     notices.push(
       `Missouri’s provisional 2022 ${descriptor.kind} index may contain errors or omissions.`,

@@ -510,7 +510,9 @@ it('leaves the marriage and divorce lower bounds open when only a death year is 
     expect(outcome?.applied_filters?.year_from).toBeUndefined();
   }
   for (const dataset of ['j62e-7maa', 'fy7b-hj53', 'nec2-j5qx']) {
-    const calls = fetch.mock.calls.filter(([url]) => url.pathname.includes(dataset));
+    const calls = fetch.mock.calls.filter(
+      ([url]) => url.pathname.startsWith('/resource/') && url.pathname.includes(dataset),
+    );
     expect(calls.length).toBeGreaterThan(0);
     for (const [url] of calls)
       expect(url.searchParams.get('$where')).toContain("between '0001' and '1920'");
@@ -562,6 +564,7 @@ it('skips unsupported NYC places without suppressing other discovery providers',
   const fetch = mockFetch((url) => {
     if (url.origin === 'https://api.wikitree.com')
       return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     expect(url.origin).not.toBe('https://data.cityofnewyork.us');
     return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
   });
@@ -570,7 +573,7 @@ it('skips unsupported NYC places without suppressing other discovery providers',
     country: 'US',
     birth_year: 1900,
     death_year: 1921,
-    place: 'New York',
+    place: 'Albany',
   });
   expectParity(result);
   const data = findPersonTool.output.parse(result.structuredContent);
@@ -581,10 +584,121 @@ it('skips unsupported NYC places without suppressing other discovery providers',
     expect.objectContaining({
       source: 'ct_deaths',
       status: 'ok',
-      applied_filters: expect.objectContaining({ place: 'New York' }),
+      applied_filters: expect.objectContaining({ place: 'Albany' }),
     }),
   );
   expect(fetch.mock.calls.some(([url]) => url.origin === 'https://data.ct.gov')).toBe(true);
+});
+
+it('searches all five NYC boroughs for New York / NYC in find_person and applies other-life-year and birth-year bounds', async () => {
+  const fetch = mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+  const nyc = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    country: 'US',
+    birth_year: 1900,
+    death_year: 1921,
+    place: 'New York',
+  });
+  expectParity(nyc);
+  const nycData = findPersonTool.output.parse(nyc.structuredContent);
+  for (const source of ['nyc_births', 'nyc_deaths', 'nyc_marriages']) {
+    const entry = nycData.records.find((r) => r.source === source);
+    expect(entry).toMatchObject({
+      status: 'ok',
+      notices: expect.arrayContaining([
+        'New York City covers all five boroughs, so the search ran without a borough filter.',
+      ]),
+    });
+    expect(entry?.applied_filters?.place).toBeUndefined();
+  }
+  expect(nycData.records.find((r) => r.source === 'va_gravesites')).toMatchObject({
+    status: 'ok',
+    applied_filters: {
+      birth_year_from: 1898,
+      birth_year_to: 1902,
+      year_from: 1919,
+      year_to: 1923,
+    },
+  });
+
+  // #31: birth_year alone bounds death/burial year_from = birth_year - 2 and skips earlier death indexes.
+  const birthOnly = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    country: 'US',
+    birth_year: 1960,
+  });
+  expectParity(birthOnly);
+  const birthData = findPersonTool.output.parse(birthOnly.structuredContent);
+  expect(birthData.records.find((r) => r.source === 'nyc_deaths')).toEqual({
+    source: 'nyc_deaths',
+    status: 'skipped',
+    reason: 'years_outside_coverage',
+  });
+  expect(birthData.records.find((r) => r.source === 'ct_deaths')).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_from: 1958 },
+  });
+  expect(birthData.records.find((r) => r.source === 'va_gravesites')).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_from: 1958, birth_year_from: 1958, birth_year_to: 1962 },
+  });
+
+  // #31: death_year alone bounds birth year_to = death_year + 2, skipping later indexes and bounding covered ones.
+  const deathOnly = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    country: 'US',
+    death_year: 1840,
+  });
+  expectParity(deathOnly);
+  const deathData = findPersonTool.output.parse(deathOnly.structuredContent);
+  expect(deathData.records.find((r) => r.source === 'nyc_births')).toEqual({
+    source: 'nyc_births',
+    status: 'skipped',
+    reason: 'years_outside_coverage',
+  });
+  const deathCovered = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    country: 'US',
+    death_year: 1900,
+  });
+  expectParity(deathCovered);
+  const deathCoveredData = findPersonTool.output.parse(deathCovered.structuredContent);
+  const nycBirthsCovered = deathCoveredData.records.find((r) => r.source === 'nyc_births');
+  expect(nycBirthsCovered).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_to: 1902 },
+  });
+  expect(nycBirthsCovered?.applied_filters?.year_from).toBeUndefined();
+  expect(fetch).toHaveBeenCalled();
+});
+
+it('degrades WikiTree to rate_limited on HTTP 200 Limit exceeded. while returning record sources', async () => {
+  mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com') return [{ status: 'Limit exceeded.' }];
+    if (url.origin === 'https://api.openarchieven.nl')
+      return { response: { number_found: 0, docs: [] } };
+    if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    last_name: 'Fixture',
+    country: 'NL',
+    place: '  ',
+  });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+  expect(data.profiles).toEqual({
+    source: 'wikitree',
+    status: 'unavailable',
+    reason: 'rate_limited',
+  });
+  expect(data.records.find((r) => r.source === 'openarchieven')).toMatchObject({ status: 'ok' });
 });
 
 it('finds Connecticut deaths before the catalogue start and leaves coverage to the sources reference', async () => {
@@ -669,7 +783,9 @@ it.each([
       ['fy7b-hj53', starts.ct_marriages],
       ['nec2-j5qx', starts.ct_divorces],
     ] as const) {
-      const calls = fetch.mock.calls.filter(([url]) => url.pathname.includes(dataset));
+      const calls = fetch.mock.calls.filter(
+        ([url]) => url.pathname.startsWith('/resource/') && url.pathname.includes(dataset),
+      );
       expect(calls.length).toBeGreaterThan(0);
       for (const [url] of calls)
         expect(url.searchParams.get('$where')).toContain(`between '${lower}' and '1920'`);
@@ -771,7 +887,8 @@ it.each([
           expect.objectContaining({ id: 'wikitree', access: 'live' }),
           expect.objectContaining({
             id: 'va_gravesites',
-            place_filter: 'cemetery city or state, district, or territory (name or USPS code)',
+            place_filter:
+              'cemetery city, state/district/territory (name or USPS code), or city, state',
           }),
           expect.objectContaining({
             id: 'ct_deaths',
@@ -807,7 +924,9 @@ it.each([
         ]),
       });
       expect(resultText(result)).toContain('verified indexed event-year bounds');
+      expect(fetch.mock.calls.every(([url]) => url.pathname.startsWith('/api/views/'))).toBe(true);
+    } else {
+      expect(fetch).not.toHaveBeenCalled();
     }
-    expect(fetch).not.toHaveBeenCalled();
   },
 );

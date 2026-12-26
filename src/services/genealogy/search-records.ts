@@ -5,7 +5,7 @@ import { searchMirror } from '../mirror/mirror-service.js';
 import { mirrorSources } from '../mirror/mirror-sources.js';
 import { protectedSource } from '../mirror/project-row.js';
 import { archiveSource, searchArchiveRecords } from '../open-archives/search-records.js';
-import { indexes, nycCounty, socrataSources } from '../socrata/indexes.js';
+import { indexes, resolveNycPlace, socrataSources } from '../socrata/indexes.js';
 import { searchIndex } from '../socrata/search-index.js';
 import { searchProfilesInput } from '../wikitree/search-profiles.js';
 import type { RecordQuery, SourceDescriptor } from './records.js';
@@ -57,9 +57,53 @@ export function recordYearExclusion(source: SourceDescriptor, range: YearRange) 
   return;
 }
 
+const sourceOwnStateTails = new Map<string, readonly string[]>([
+  ['ct_deaths', ['CT', 'CONNECTICUT']],
+  ['ct_marriages', ['CT', 'CONNECTICUT']],
+  ['ct_divorces', ['CT', 'CONNECTICUT']],
+  ['ny_deaths_pre1957', ['NY', 'NEW YORK']],
+  ['mn_deaths', ['MN', 'MINNESOTA']],
+  ['ne_deaths', ['NE', 'NEBRASKA']],
+  ['vt_deaths', ['VT', 'VERMONT']],
+  ['oh_births', ['OH', 'OHIO']],
+  ['sd_births', ['SD', 'SOUTH DAKOTA']],
+]);
+
+function stripStateTail(place: string, tails: readonly string[]): string {
+  const trimmed = place.trim();
+  const comma = trimmed.lastIndexOf(',');
+  if (comma <= 0) return trimmed;
+  const prefix = trimmed.slice(0, comma).trim();
+  const suffix = trimmed
+    .slice(comma + 1)
+    .trim()
+    .toUpperCase();
+  if (prefix && tails.includes(suffix)) return prefix;
+  return trimmed;
+}
+
+export const allNycBoroughsNotice =
+  'New York City covers all five boroughs, so the search ran without a borough filter.';
+
+export type ResolvedRecordPlace = {
+  allNycBoroughs?: true;
+  place: string | undefined;
+};
+
 /** Resolve an accepted place to its effective query value, or return undefined if unsupported. */
-export function resolveRecordPlace(source: SourceDescriptor, place: string) {
-  return source.place_values ? nycCounty(place) : place;
+export function resolveRecordPlace(
+  source: SourceDescriptor,
+  place: string,
+): ResolvedRecordPlace | undefined {
+  if (source.place_values) {
+    const resolved = resolveNycPlace(place);
+    if (!resolved) return undefined;
+    return resolved.kind === 'all_boroughs'
+      ? { place: undefined, allNycBoroughs: true }
+      : { place: resolved.county };
+  }
+  const tails = sourceOwnStateTails.get(source.id);
+  return { place: tails ? stripStateTail(place, tails) : place };
 }
 const descriptorById = new Map(recordSources.map((source) => [source.id, source]));
 export const profileSource: SourceDescriptor = {
@@ -126,9 +170,17 @@ export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
         `Filter ${key} is unsupported for ${source.id}. Available filters: ${source.filters.join(', ')}.`,
         { reason: 'unsupported_filter', field: key },
       );
+  const resolvedPlace = q.place === undefined ? undefined : resolveRecordPlace(source, q.place);
   if (!q.query && !q.first_name && !q.last_name) {
-    if (!q.certificate_number) throw invalidParams('Supply a name or an Open Archives query.');
-    if (!q.place || q.year_from === undefined || q.year_from !== q.year_to)
+    if (!q.certificate_number)
+      throw invalidParams('Supply a name or an Open Archives query.', { reason: 'name_required' });
+    if (
+      !q.place ||
+      !resolvedPlace ||
+      resolvedPlace.allNycBoroughs ||
+      q.year_from === undefined ||
+      q.year_from !== q.year_to
+    )
       throw invalidParams(
         'A certificate lookup without names requires a borough and a single year.',
         { reason: 'certificate_scope_required' },
@@ -137,9 +189,18 @@ export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
   if ((q.query && (q.first_name || q.last_name)) || (q.event_place && q.place))
     throw invalidParams(
       'Supply either a query or name fields, and use only one event-place filter.',
+      { reason: 'conflicting_filters' },
     );
   if (q.year_from !== undefined && q.year_to !== undefined && q.year_from > q.year_to)
-    throw invalidParams('year_from must be no later than year_to.');
+    throw invalidParams('year_from must be no later than year_to.', { reason: 'reversed_years' });
+  if (
+    q.birth_year_from !== undefined &&
+    q.birth_year_to !== undefined &&
+    q.birth_year_from > q.birth_year_to
+  )
+    throw invalidParams('birth_year_from must be no later than birth_year_to.', {
+      reason: 'reversed_years',
+    });
   const exclusion = recordYearExclusion(source, q);
   if (exclusion)
     throw invalidParams(
@@ -149,20 +210,20 @@ export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
       exclusion,
     );
   const cutoff = historicalYearTo(source);
-  const place = q.place === undefined ? undefined : resolveRecordPlace(source, q.place);
-  if (q.place !== undefined && place === undefined)
+  if (q.place !== undefined && resolvedPlace === undefined)
     throw invalidParams(
       `Use one of these places for ${source.id}: ${source.place_values?.join(', ')}.`,
       { reason: 'unsupported_place', field: 'place' },
     );
   const cap = recordLimit(source);
-  const input = { ...q, place, limit: Math.min(q.limit, cap) };
+  const input = { ...q, place: resolvedPlace?.place, limit: Math.min(q.limit, cap) };
   const scoped = AbortSignal.any([signal, AbortSignal.timeout(48_000)]);
   const page = await (source.id === 'openarchieven'
     ? searchArchiveRecords(input, scoped)
     : source.access === 'mirror'
       ? searchMirror(input, scoped)
       : searchIndex(input, scoped, cutoff));
+  if (resolvedPlace?.allNycBoroughs) page.notices = [allNycBoroughsNotice, ...(page.notices ?? [])];
   if (!page.total && (input.place || input.event_place) && source.place_filter)
     page.notices = [...(page.notices ?? []), `Place matched against ${source.place_filter}.`];
   if (!page.total && outsideYears(input, source.year_from, source.year_to))

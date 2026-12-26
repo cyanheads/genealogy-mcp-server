@@ -107,17 +107,27 @@ async function isolatedReference() {
 const entryKey = (entry: Record<string, unknown>) => entry.code ?? entry.value;
 
 it('describes what the VA, Connecticut and Open Archives place filters match', async () => {
+  mockFetch(() => new Response(null, { status: 404 }));
   const result = await runToolContract(listReferenceTool, { topic: 'sources' });
   expectParity(result);
   expect(result.structuredContent).toMatchObject({
     data: expect.arrayContaining([
       expect.objectContaining({
         id: 'va_gravesites',
-        place_filter: 'cemetery city or state, district, or territory (name or USPS code)',
+        place_filter: 'cemetery city, state/district/territory (name or USPS code), or city, state',
       }),
-      expect.objectContaining({ id: 'ct_deaths', place_filter: 'event town' }),
-      expect.objectContaining({ id: 'ct_marriages', place_filter: 'event town' }),
-      expect.objectContaining({ id: 'ct_divorces', place_filter: 'event town' }),
+      expect.objectContaining({
+        id: 'ct_deaths',
+        place_filter: 'event town (optional trailing CT or Connecticut)',
+      }),
+      expect.objectContaining({
+        id: 'ct_marriages',
+        place_filter: 'event town (optional trailing CT or Connecticut)',
+      }),
+      expect.objectContaining({
+        id: 'ct_divorces',
+        place_filter: 'event town (optional trailing CT or Connecticut)',
+      }),
       expect.objectContaining({ id: 'openarchieven', place_filter: 'event place' }),
     ]),
   });
@@ -131,7 +141,7 @@ it('explains the Socrata rule for leading given names and full surnames', async 
       {
         source: 'socrata',
         names: expect.stringContaining(
-          'Match the full surname and the given name exactly or at the start of the given-name field followed by a space.',
+          'Surnames ignore accents, apostrophes, hyphens, periods, commas, spaces, and trailing suffixes',
         ),
       },
     ]),
@@ -356,28 +366,98 @@ it.each(['', '   '])('treats the blank filter %j as no filter', async (filter) =
   expectParity(limits);
 });
 
-it.each(['limits', 'sources', 'relation_types', 'identifiers'] as const)(
-  'rejects a filter with topic=%s before any request',
-  async (topic) => {
-    const { tool, fetch } = await isolatedReference();
-    const result = await runToolContract(tool, { topic, filter: 'delft' });
-    expectInvalid(result, 'archives', 'unsupported_filter');
-    expect(result.structuredContent).toMatchObject({
-      error: {
-        message: expect.stringContaining(`topic=${topic}`),
-        data: {
-          recovery: {
-            hint: expect.stringMatching(/topic=archives.*topic=source_types/u),
-          },
+it.each([
+  'limits',
+  'relation_types',
+  'identifiers',
+  'dates',
+  'privacy_levels',
+  'search_syntax',
+] as const)('rejects a filter with topic=%s before any request', async (topic) => {
+  const { tool, fetch } = await isolatedReference();
+  const result = await runToolContract(tool, { topic, filter: 'delft' });
+  expectInvalid(result, 'sources', 'unsupported_filter');
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      message: expect.stringContaining(`topic=${topic}`),
+      data: {
+        recovery: {
+          hint: expect.stringMatching(/topic=sources.*topic=archives.*topic=source_types/u),
         },
       },
-    });
-    expect(resultText(result)).toContain(
-      'Recovery: Use filter only with topic=archives or topic=source_types',
-    );
-    expect(fetch).not.toHaveBeenCalled();
-  },
-);
+    },
+  });
+  expect(resultText(result)).toContain(
+    'Recovery: Use filter only with topic=sources, topic=archives, or topic=source_types',
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('filters topic=sources across ID, kind, whole-code country, publisher, and description and fetches only matched Socrata metadata', async () => {
+  vi.resetModules();
+  const fetch = mockFetch((url) => {
+    if (url.pathname === '/api/views/797j-9xvg.json')
+      return { rowsUpdatedAt: Date.UTC(2026, 11, 22) / 1000 };
+    return new Response(null, { status: 404 });
+  });
+  const { listReferenceTool: tool } = await import(
+    '../../src/mcp-server/tools/definitions/list-reference.tool.js'
+  );
+  // Single Socrata source match fetches only that dataset's metadata URL.
+  const nyc = await runToolContract(tool, { topic: 'sources', filter: 'nyc_deaths' });
+  expectParity(nyc);
+  expect(nyc.structuredContent).toMatchObject({
+    data: [{ id: 'nyc_deaths', as_of: '2026-12-22' }],
+  });
+  expect(fetch.mock.calls.map(([u]) => u.pathname)).toEqual(['/api/views/797j-9xvg.json']);
+
+  // Whole-code country match ('BE' matches openarchieven; 'NL' matches openarchieven; 'U' does not match US country code).
+  const be = await runToolContract(tool, { topic: 'sources', filter: 'be' });
+  expectParity(be);
+  expect((be.structuredContent as { data: { id: string }[] }).data.map((s) => s.id)).toContain(
+    'openarchieven',
+  );
+  const burials = await runToolContract(tool, { topic: 'sources', filter: 'BURIAL' });
+  expectParity(burials);
+  expect((burials.structuredContent as { data: { id: string }[] }).data.map((s) => s.id)).toEqual([
+    'va_gravesites',
+  ]);
+  const ct = await runToolContract(tool, { topic: 'sources', filter: 'Connecticut' });
+  expectParity(ct);
+  expect((ct.structuredContent as { data: { id: string }[] }).data.map((s) => s.id)).toEqual([
+    'ct_deaths',
+    'ct_marriages',
+    'ct_divorces',
+  ]);
+
+  // No match returns empty data, keeps both coverage notices, adds empty-filter notice, and fetches nothing.
+  const callsBeforeMiss = fetch.mock.calls.length;
+  const miss = await runToolContract(tool, { topic: 'sources', filter: 'zzz-no-source' });
+  expectParity(miss);
+  expect(miss.structuredContent).toMatchObject({
+    data: [],
+    notices: [
+      expect.stringContaining('WikiTree covers a worldwide shared tree.'),
+      expect.stringContaining('year_from and year_to summarize catalogue coverage'),
+      'No source matches the filter text. Omit filter to list all 22 sources.',
+    ],
+  });
+  expect(fetch.mock.calls.length).toBe(callsBeforeMiss);
+});
+
+it('documents WikiTree data_status and parent_status codes in topic=dates', async () => {
+  const result = await runToolContract(listReferenceTool, { topic: 'dates' });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    data: expect.arrayContaining([
+      expect.objectContaining({ format: 'data_status' }),
+      expect.objectContaining({
+        format: 'parent_status',
+        meaning: expect.stringContaining('confirmed_with_dna (30)'),
+      }),
+    ]),
+  });
+});
 
 /** Microseconds of this thread's own CPU time for one call, so descheduling under load adds nothing. */
 async function threadCpu(run: () => Promise<unknown>) {

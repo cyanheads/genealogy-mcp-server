@@ -17,6 +17,7 @@ import {
 } from './archive-ingest.js';
 import {
   mirrorRoot,
+  nameIndexVersion,
   newGeneration,
   parseGeneration,
   policyVersion,
@@ -83,7 +84,15 @@ async function buildSource(
       accepted,
       excluded: input - accepted,
     }));
-    result = { storage, files: [...files], fileCounts, total, asOf, ...(overlap && { overlap }) };
+    result = {
+      storage,
+      files: [...files],
+      fileCounts,
+      total,
+      asOf,
+      nameIndexVersion,
+      ...(overlap && { overlap }),
+    };
   } finally {
     await store.close();
   }
@@ -124,6 +133,7 @@ function snapshotMatches(
       const source = snapshot.sources[id];
       return (
         source !== undefined &&
+        source.nameIndexVersion === nameIndexVersion &&
         sameFiles(
           source.files,
           files.filter((file) => file.source === id),
@@ -170,6 +180,7 @@ export async function buildMirror(
         JSON.stringify({
           schemaVersion,
           policyVersion,
+          nameIndexVersion,
           withholdLiving,
           cutoff,
           layoutSignatures: Object.fromEntries(
@@ -209,6 +220,7 @@ export async function buildMirror(
         const protectedYear = protectedSource(descriptor.id) ? cutoff : undefined;
         if (
           previous &&
+          previous.nameIndexVersion === nameIndexVersion &&
           (!protectedSource(descriptor.id) || active?.manifest.cutoff === cutoff) &&
           sameFiles(previous.files, files)
         ) {

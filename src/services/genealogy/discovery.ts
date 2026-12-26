@@ -4,6 +4,7 @@ import { birthDateRestricted, searchProfiles } from '../wikitree/search-profiles
 import { wikiTreeDeadline } from '../wikitree/wiki-request.js';
 import type { RecordQuery, SourceDescriptor } from './records.js';
 import {
+  allNycBoroughsNotice,
   historicalYearTo,
   recordSources,
   recordYearExclusion,
@@ -84,15 +85,27 @@ function recordLookup(q: PersonQuery, s: SourceDescriptor, limit: number): Recor
     offset: 0,
   };
   if (q.place && s.filters.includes('place')) query.place = q.place;
+  if (q.birth_year !== undefined && s.filters.includes('birth_year_from')) {
+    query.birth_year_from = Math.max(1, q.birth_year - yearTolerance);
+    query.birth_year_to = Math.min(9999, q.birth_year + yearTolerance);
+  }
   if (s.id === 'openarchieven') {
     query.country = q.country;
     if (q.birth_year !== undefined) query.year_from = Math.max(1, q.birth_year - yearTolerance);
     if (q.death_year !== undefined) query.year_to = Math.min(9999, q.death_year + yearTolerance);
-  } else if (s.kind === 'birth' || s.kind === 'death' || s.kind === 'burial') {
-    const year = s.kind === 'birth' ? q.birth_year : q.death_year;
-    if (year !== undefined) {
-      query.year_from = Math.max(1, year - yearTolerance);
-      query.year_to = Math.min(9999, year + yearTolerance);
+  } else if (s.kind === 'birth') {
+    if (q.birth_year !== undefined) {
+      query.year_from = Math.max(1, q.birth_year - yearTolerance);
+      query.year_to = Math.min(9999, q.birth_year + yearTolerance);
+    } else if (q.death_year !== undefined) {
+      query.year_to = Math.min(9999, q.death_year + yearTolerance);
+    }
+  } else if (s.kind === 'death' || s.kind === 'burial') {
+    if (q.death_year !== undefined) {
+      query.year_from = Math.max(1, q.death_year - yearTolerance);
+      query.year_to = Math.min(9999, q.death_year + yearTolerance);
+    } else if (q.birth_year !== undefined) {
+      query.year_from = Math.max(1, q.birth_year - yearTolerance);
     }
   } else {
     if (q.birth_year !== undefined) {
@@ -108,9 +121,12 @@ function recordLookup(q: PersonQuery, s: SourceDescriptor, limit: number): Recor
   return query;
 }
 export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
-  if (!q.first_name && !q.last_name) throw invalidParams('Supply at least one first or last name.');
+  if (!q.first_name && !q.last_name)
+    throw invalidParams('Supply at least one first or last name.', { reason: 'name_required' });
   if (q.birth_year !== undefined && q.death_year !== undefined && q.birth_year > q.death_year)
-    throw invalidParams('birth_year must be no later than death_year.');
+    throw invalidParams('birth_year must be no later than death_year.', {
+      reason: 'reversed_years',
+    });
   const limit = Math.min(q.limit, perSourceMaximum);
   // A failure that ends the call also stops the sibling searches still in flight.
   const abandon = new AbortController();
@@ -173,20 +189,19 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
         year_to: input.year_to ?? q.death_year,
       });
       if (exclusion) return { source: s.id, status: 'skipped' as const, reason: exclusion.reason };
+      let allNycBoroughs = false;
       if (input.place !== undefined) {
-        const place = resolveRecordPlace(s, input.place);
-        if (place === undefined)
+        const resolved = resolveRecordPlace(s, input.place);
+        if (resolved === undefined)
           return { source: s.id, status: 'skipped' as const, reason: 'unsupported_place' };
-        input.place = place;
+        allNycBoroughs = Boolean(resolved.allNycBoroughs);
+        input.place = resolved.place;
       }
       const { year_from: requestedStart, year_to: requestedEnd } = input;
-      const hasEventWindow =
-        (s.kind === 'birth' || s.kind === 'death' || s.kind === 'burial') &&
-        requestedStart !== undefined &&
-        requestedEnd !== undefined;
-      if (hasEventWindow && s.searchable_year_from !== undefined)
+      const isEventIndex = s.kind === 'birth' || s.kind === 'death' || s.kind === 'burial';
+      if (isEventIndex && requestedStart !== undefined && s.searchable_year_from !== undefined)
         input.year_from = Math.max(requestedStart, s.searchable_year_from);
-      if (hasEventWindow && s.searchable_year_to !== undefined)
+      if (isEventIndex && requestedEnd !== undefined && s.searchable_year_to !== undefined)
         input.year_to = Math.min(requestedEnd, s.searchable_year_to);
       const cutoff = historicalYearTo(s);
       if (cutoff !== undefined) input.year_to = Math.min(input.year_to ?? cutoff, cutoff);
@@ -206,8 +221,9 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
           as_of: r.as_of,
           applied_filters: input,
           notices: [
+            ...(allNycBoroughs ? [allNycBoroughsNotice] : []),
             ...(r.notices ?? []),
-            ...(q.place && !input.place ? ['This index has no place filter.'] : []),
+            ...(q.place && !s.filters.includes('place') ? ['This index has no place filter.'] : []),
           ],
         };
       });

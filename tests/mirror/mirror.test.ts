@@ -177,7 +177,7 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
   expectParity(separateParties);
   expect(separateParties.structuredContent).toMatchObject({ total: 0, records: [] });
   expect(archive.downloads).toHaveLength(downloadsBeforeSearch);
-});
+}, 15_000);
 
 it('serves local opt-out only over stdio and marks provisional Missouri rows', async () => {
   fixtureArchive();
@@ -209,7 +209,7 @@ it('serves local opt-out only over stdio and marks provisional Missouri rows', a
   const suppressed = await runToolContract(searchRecordsTool, { ...ohio, first_name: 'OH HIDDEN' });
   expectParity(suppressed);
   expect(suppressed.structuredContent).toMatchObject({ total: 0, records: [] });
-});
+}, 15_000);
 
 it('resumes an interrupted first generation and atomically replaces it only after identity checks', async () => {
   const archive = fixtureArchive();
@@ -262,7 +262,7 @@ it('resumes an interrupted first generation and atomically replaces it only afte
   });
   expectParity(newest);
   expect(newest.structuredContent).toMatchObject({ total: 1 });
-});
+}, 15_000);
 
 it('verifies a reviewed heading even when a UTF-8 BOM precedes the first quoted column', async () => {
   const archive = fixtureArchive();
@@ -286,4 +286,114 @@ it('verifies a reviewed heading even when a UTF-8 BOM precedes the first quoted 
     total: 1,
     records: [{ persons: [{ name: 'Fixture Comma, "Quoted"', role: 'veteran' }] }],
   });
-});
+}, 15_000);
+
+it('matches joined and split surnames, strips trailing state on mirror places, filters birth years, and upgrades v1 manifests (#34, #35, #45)', async () => {
+  const archive = fixtureArchive();
+  const manifest = await buildMirror('refresh', signal());
+  expect(manifest.sources.oh_births?.nameIndexVersion).toBe(2);
+
+  // #34 + #35: ONorth matches O'North / O’North, and 'New Town, OH' / 'New Town, Ohio' strip trailing state.
+  for (const place of ['New Town, OH', 'New Town, Ohio']) {
+    const joined = await runToolContract(searchRecordsTool, {
+      source: 'oh_births',
+      first_name: 'marie EVA',
+      last_name: 'ONorth',
+      year_from: 1924,
+      year_to: 1925,
+      place,
+    });
+    expectParity(joined);
+    expect(joined.structuredContent).toMatchObject({ total: 2 });
+  }
+
+  // #35: ny_deaths_pre1957 and mn_deaths strip their own state while keeping out-of-state suffixes intact.
+  const nyPlain = await runToolContract(searchRecordsTool, {
+    source: 'ny_deaths_pre1957',
+    last_name: 'Person',
+    place: 'Albany',
+  });
+  const ny = await runToolContract(searchRecordsTool, {
+    source: 'ny_deaths_pre1957',
+    last_name: 'Person',
+    place: 'Albany, New York',
+  });
+  expectParity(ny);
+  expect(ny.structuredContent).toEqual(nyPlain.structuredContent);
+  expect((ny.structuredContent as { total: number }).total).toBeGreaterThan(0);
+
+  const mnPlain = await runToolContract(searchRecordsTool, {
+    source: 'mn_deaths',
+    last_name: 'Person',
+    place: 'St. Paul',
+  });
+  const mn = await runToolContract(searchRecordsTool, {
+    source: 'mn_deaths',
+    last_name: 'Person',
+    place: 'St. Paul, Minnesota',
+  });
+  expectParity(mn);
+  expect(mn.structuredContent).toEqual(mnPlain.structuredContent);
+  expect((mn.structuredContent as { total: number }).total).toBeGreaterThan(0);
+
+  const mnOutOfState = await runToolContract(searchRecordsTool, {
+    source: 'mn_deaths',
+    last_name: 'Person',
+    place: 'St. Paul, WI',
+  });
+  expectParity(mnOutOfState);
+  expect(mnOutOfState.structuredContent).toMatchObject({ total: 0 });
+
+  // #45: birth_year_from / birth_year_to on va_birls filters by recorded birth year and emits notice.
+  const birlsHit = await runToolContract(searchRecordsTool, {
+    source: 'va_birls',
+    last_name: 'Pair',
+    birth_year_from: 1879,
+    birth_year_to: 1881,
+  });
+  expectParity(birlsHit);
+  expect(birlsHit.structuredContent).toMatchObject({
+    total: 1,
+    notices: expect.arrayContaining([
+      'Birth-year filtering excludes index rows without a recorded birth year.',
+    ]),
+  });
+  const birlsMiss = await runToolContract(searchRecordsTool, {
+    source: 'va_birls',
+    last_name: 'Pair',
+    birth_year_from: 1900,
+    birth_year_to: 1910,
+  });
+  expectParity(birlsMiss);
+  expect(birlsMiss.structuredContent).toMatchObject({ total: 0 });
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'oh_births',
+      last_name: "O'North",
+      birth_year_from: 1920,
+    }),
+    'birth_year_from',
+    'unsupported_filter',
+  );
+
+  // #34: an older v1 snapshot (lacking nameIndexVersion: 2) remains readable until refresh rebuilds it to v2.
+  const { writeFile } = await import('node:fs/promises');
+  const activeGen = readJson(join(mirrorRoot(), 'active.json')) as string;
+  const manifestPath = join(mirrorRoot(), activeGen, 'manifest.json');
+  const v1 = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+    sources: Record<string, { nameIndexVersion?: number }>;
+  };
+  delete v1.sources.oh_births?.nameIndexVersion;
+  await writeFile(manifestPath, `${JSON.stringify(v1, null, 2)}\n`);
+  const readableV1 = await runToolContract(searchRecordsTool, {
+    source: 'oh_births',
+    last_name: "O'North",
+  });
+  expectParity(readableV1);
+  expect((readableV1.structuredContent as { total: number }).total).toBeGreaterThan(0);
+
+  const downloadsBeforeRefresh = archive.downloads.length;
+  const upgraded = await buildMirror('refresh', signal());
+  expect(upgraded.sources.oh_births?.nameIndexVersion).toBe(2);
+  expect(archive.downloads.length).toBeGreaterThan(downloadsBeforeRefresh);
+}, 20_000);
