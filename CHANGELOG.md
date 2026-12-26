@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-25
+
+WikiTree descent lines, certainty statuses, and birth surnames; Open Archives facets, record fields, and place/query fixes; Socrata surname folding, US places, birth-year filters, and live as_of.
+
 ## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-07 · ⚠️ Breaking · 🛡️ Security
 
 Discovery and common-ancestor results page with smaller defaults, mirror-backed sources get explicit page caps, genealogy_list_reference filters archives and source types, and WikiTree's birth-year limit no longer fails discovery. find_person drops coverage and common ancestors lists open ends only on request.
