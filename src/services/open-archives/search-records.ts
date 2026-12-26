@@ -64,6 +64,68 @@ const searchPage = z.object({
     docs: z.array(docSchema).optional(),
   }),
 });
+const lowercaseParticles = new Set([
+  'aan',
+  'bij',
+  'de',
+  'den',
+  'der',
+  'en',
+  'het',
+  'in',
+  'op',
+  'sur',
+  'te',
+  'ten',
+  'ter',
+  'van',
+  'la',
+  'le',
+  'les',
+]);
+const alwaysLowerPlaceTokens = new Set(["'s", "'t", 'c.a.']);
+
+function capitalizePlaceSegment(segment: string, isFirst: boolean): string {
+  const lower = segment.toLocaleLowerCase('nl');
+  if (alwaysLowerPlaceTokens.has(lower)) return lower;
+  if (!isFirst && lowercaseParticles.has(lower)) return lower;
+  if (/^ij/u.test(lower)) return `IJ${lower.slice(2)}`;
+  return lower.replace(/\p{L}/u, (ch) => ch.toLocaleUpperCase('nl'));
+}
+
+/** Capitalize an Open Archives place string according to Dutch/French archive conventions. */
+export function capitalizeArchivePlace(place: string): string {
+  const cleaned = place.replace(/[’‘]/gu, "'").trim();
+  if (!cleaned) return cleaned;
+  let wordIndex = 0;
+  return cleaned.replace(/\S+/gu, (word) => {
+    const isFirstWord = wordIndex++ === 0;
+    return word
+      .split('-')
+      .map((seg, segIdx) => capitalizePlaceSegment(seg, isFirstWord && segIdx === 0))
+      .join('-');
+  });
+}
+
+/** Normalize curly apostrophes and uniform-case Open Archives places; keep mixed case as typed. */
+export function normalizeArchivePlace(place: string): string {
+  const cleaned = place.replace(/[’‘]/gu, "'").trim();
+  if (!cleaned) return cleaned;
+  const hasLetters = /\p{L}/u.test(cleaned);
+  if (
+    hasLetters &&
+    (cleaned === cleaned.toLocaleLowerCase('nl') || cleaned === cleaned.toLocaleUpperCase('nl'))
+  ) {
+    return capitalizeArchivePlace(cleaned);
+  }
+  return cleaned;
+}
+
+function fallbackArchivePlace(place: string): string {
+  const head = place.split(',')[0]?.trim() || place.trim();
+  return capitalizeArchivePlace(head.toLocaleLowerCase('nl'));
+}
+
 /** Page sizes arrive capped at the API's 100-row maximum by the shared record search. */
 export async function searchArchiveRecords(
   input: RecordQuery,
@@ -83,7 +145,9 @@ export async function searchArchiveRecords(
   let name = input.query ?? [input.first_name, input.last_name].filter(Boolean).join(' ');
   if (input.year_from !== undefined || input.year_to !== undefined) {
     if (input.query && /\b\d{4}\b/u.test(input.query))
-      throw invalidParams('Use years in the query or the structured year fields, once.');
+      throw invalidParams('Use years in the query or the structured year fields, once.', {
+        reason: 'conflicting_filters',
+      });
     const from = input.year_from ?? 1,
       to = input.year_to ?? 9999;
     const years = from === to ? String(from) : `${String(from).padStart(4, '0')}-${to}`;
@@ -99,16 +163,20 @@ export async function searchArchiveRecords(
   const role = input.relation_type
     ? resolveLabel(input.relation_type, relations, 'relation_types')
     : undefined;
-  const { response } = searchPage.parse(
-    await archiveJson(
+  const rawEventPlace = input.event_place ?? input.place;
+  const eventPlace = rawEventPlace !== undefined ? normalizeArchivePlace(rawEventPlace) : undefined;
+  const birthPlace =
+    input.birth_place !== undefined ? normalizeArchivePlace(input.birth_place) : undefined;
+  const runSearch = (ep: string | undefined, bp: string | undefined) =>
+    archiveJson(
       'records/search',
       {
         name,
         archive_code: input.archive_code,
         sourcetype: sourceType,
         relationtype: role,
-        eventplace: input.event_place ?? input.place,
-        birthplace: input.birth_place,
+        eventplace: ep,
+        birthplace: bp,
         country_code: input.country?.toLowerCase(),
         sort: input.sort,
         number_show: input.limit,
@@ -116,8 +184,22 @@ export async function searchArchiveRecords(
         lang: 'nl',
       },
       signal,
-    ),
-  );
+    ).then((raw) => searchPage.parse(raw).response);
+
+  let response = await runSearch(eventPlace, birthPlace);
+  const placeNotices: string[] = [];
+  if (response.number_found === 0 && (eventPlace !== undefined || birthPlace !== undefined)) {
+    const retryEvent = eventPlace !== undefined ? fallbackArchivePlace(eventPlace) : undefined;
+    const retryBirth = birthPlace !== undefined ? fallbackArchivePlace(birthPlace) : undefined;
+    if (retryEvent !== eventPlace || retryBirth !== birthPlace) {
+      response = await runSearch(retryEvent, retryBirth);
+      const retried = [
+        retryEvent !== eventPlace && retryEvent !== undefined ? `event_place "${retryEvent}"` : '',
+        retryBirth !== birthPlace && retryBirth !== undefined ? `birth_place "${retryBirth}"` : '',
+      ].filter(Boolean);
+      placeNotices.push(`Retried place search with ${retried.join(' and ')}.`);
+    }
+  }
   if (!response.docs && input.offset < response.number_found)
     throw serializationError('Open Archives omitted a populated records page.');
   const records = (response.docs ?? []).map((r) => {
@@ -156,12 +238,16 @@ export async function searchArchiveRecords(
   });
   const next = input.offset + records.length;
   const has_more = records.length > 0 && next < response.number_found && next <= 10000;
-  const notices: string[] = [];
+  const notices: string[] = [...placeNotices];
   if (!records.length)
     notices.push(
       response.number_found
         ? 'Restart at a smaller offset.'
         : 'No records matched. Widen the years or remove an archive or place. See genealogy_list_reference with topic=search_syntax.',
+    );
+  if (response.number_found === 0 && (eventPlace !== undefined || birthPlace !== undefined))
+    notices.push(
+      "Open Archives matches place names strictly as spelled and capitalized by the holding archive (for example, 's-Gravenhage rather than Den Haag).",
     );
   if (response.number_found === 0 && role)
     notices.push(

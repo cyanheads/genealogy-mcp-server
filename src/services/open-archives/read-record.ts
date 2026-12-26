@@ -27,6 +27,26 @@ function displayOptional(v: unknown) {
   const raw = text(v);
   return raw && displayText(raw);
 }
+function displayMultiline(v: unknown) {
+  const raw = text(v);
+  if (!raw) return;
+  const lines = raw
+    .split(/<br\s*\/?>/giu)
+    .map((line) => displayText(line).trim())
+    .filter(Boolean);
+  return lines.length ? lines.join('\n') : undefined;
+}
+function personRemarks(value: unknown) {
+  const items = nodes.parse(value);
+  const result: Array<{ key?: string | undefined; value: string }> = [];
+  for (const item of items) {
+    const rendered = displayMultiline(item.Value ?? item.value);
+    if (!rendered) continue;
+    const key = displayOptional(item['@Key'] ?? item['@key'] ?? item.Key ?? item.key);
+    result.push({ ...(key !== undefined && { key }), value: rendered });
+  }
+  return result.length ? result : undefined;
+}
 function displayValue(value: Json | undefined): unknown {
   if (typeof value === 'string') return publicUrl(value) ?? displayText(value);
   if (Array.isArray(value)) return value.map(displayValue);
@@ -64,6 +84,7 @@ export function recordKey(input: string) {
   if (!m?.[1] || !m[2])
     throw invalidParams(
       'Use archive_code:identifier or the canonical URL from genealogy_search_records.',
+      { reason: 'invalid_identifier' },
     );
   const archive = m[1].toLowerCase();
   return { id: `${archive}:${m[2]}`, archive, identifier: m[2] };
@@ -103,6 +124,9 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
   signal.throwIfAborted();
   const sourceType = displayOptional(data.Source.SourceType);
   const sourceTypeEn = sourceType === undefined ? undefined : detailSourceLabel(sourceType);
+  const book = displayOptional(ref.Book);
+  const documentNumber = displayOptional(ref.DocumentNumber);
+  const folio = displayOptional(ref.Folio);
   const citation = {
     type:
       sourceType === undefined
@@ -111,7 +135,10 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
     institution: displayValue(ref.InstitutionName),
     archive_number: ref.Archive,
     collection: displayValue(ref.Collection),
+    ...(book !== undefined && { book }),
     registry_number: ref.RegistryNumber,
+    ...(documentNumber !== undefined && { document_number: documentNumber }),
+    ...(folio !== undefined && { folio }),
     scan_url: allScans.map((s) => publicUrl(s.Uri)).find(Boolean),
     links,
     source_metadata: data.Source,
@@ -139,11 +166,25 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
     const roles = data.RelationEP.filter((r) => id !== undefined && r.PersonKeyRef === id)
       .map((r) => label(r.RelationType, relationLabels))
       .filter(Boolean);
+    const ageNode = dict(p.Age);
+    const age = displayOptional(
+      ageNode.PersonAgeLiteral ?? (typeof p.Age === 'string' ? p.Age : undefined),
+    );
+    const profession = displayOptional(p.Profession);
+    const residenceNode = dict(p.Residence);
+    const residence = displayOptional(
+      residenceNode.Place ?? (typeof p.Residence === 'string' ? p.Residence : undefined),
+    );
+    const remarks = personRemarks(p.PersonRemark);
     return {
       id,
       name: joined || displayOptional(p.PersonName),
       name_parts: p.PersonName,
       roles,
+      ...(age !== undefined && { age }),
+      ...(profession !== undefined && { profession }),
+      ...(residence !== undefined && { residence }),
+      ...(remarks !== undefined && { remarks }),
       birth_date: a2aDate(p.BirthDate),
       birth_place: displayValue(p.BirthPlace ?? undefined),
       attributes: p,

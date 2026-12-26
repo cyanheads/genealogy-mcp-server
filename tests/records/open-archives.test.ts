@@ -8,6 +8,8 @@ import { getTranscriptionTool } from '../../src/mcp-server/tools/definitions/get
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 import { searchTranscriptionsTool } from '../../src/mcp-server/tools/definitions/search-transcriptions.tool.js';
 import { resolveLabel } from '../../src/services/open-archives/reference.js';
+import { normalizeArchivePlace } from '../../src/services/open-archives/search-records.js';
+import { normalizeTranscriptionQuery } from '../../src/services/open-archives/transcriptions.js';
 import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.js';
 
 afterEach(() => {
@@ -1097,3 +1099,398 @@ it('preserves word boundaries and unfinished literal text in archival remarks', 
     },
   });
 });
+
+it('surfaces normalized citation book/document_number/folio and person age/profession/residence/remarks (#33)', async () => {
+  mockFetch(() => ({
+    Source: {
+      SourceType: 'Bevolkingsregister',
+      SourceReference: {
+        InstitutionName: 'Regionaal Historisch Centrum Eindhoven',
+        Book: 'Geboorteregister Zundert 1853',
+        DocumentNumber: '29',
+        Folio: '112',
+      },
+    },
+    Person: [
+      {
+        '@pid': 'P1',
+        PersonName: { PersonNameFirstName: 'Jan', PersonNameLastName: 'Jansen' },
+        Age: { PersonAgeLiteral: '24' },
+        Profession: 'werktuigkundig ingenieur',
+        Residence: { Place: 'Nuenen' },
+        PersonRemark: [
+          {
+            '@Key': 'Details',
+            Value:
+              'Volgnummer: 1<br/>Adres: de Berg F 523<br/>Burg.Staat: gehuwd<br/>Rel.Hfd.Gezin: Hoofd(bewoner)',
+          },
+        ],
+      },
+      {
+        '@pid': 'P2',
+        PersonName: 'Pieter Pieters',
+        PersonRemark: { '@Key': 'Adres', Value: 'Adres: Amsterdam &amp; Omstreken' },
+      },
+    ],
+  }));
+  const result = await runToolContract(getRecordTool, { record_id: 'rhe:fixture-33' });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    citation: {
+      book: 'Geboorteregister Zundert 1853',
+      document_number: '29',
+      folio: '112',
+    },
+    persons: [
+      {
+        id: 'P1',
+        age: '24',
+        profession: 'werktuigkundig ingenieur',
+        residence: 'Nuenen',
+        remarks: [
+          {
+            key: 'Details',
+            value:
+              'Volgnummer: 1\nAdres: de Berg F 523\nBurg.Staat: gehuwd\nRel.Hfd.Gezin: Hoofd(bewoner)',
+          },
+        ],
+      },
+      {
+        id: 'P2',
+        remarks: [{ key: 'Adres', value: 'Adres: Amsterdam & Omstreken' }],
+      },
+    ],
+  });
+  const parsed = getRecordTool.output.parse(result.structuredContent);
+  expect(parsed.persons?.[1]?.age).toBeUndefined();
+  expect(parsed.persons?.[1]?.profession).toBeUndefined();
+  expect(parsed.persons?.[1]?.residence).toBeUndefined();
+});
+
+it('normalizes Open Archives place casing, retries on zero hits with a notice, and warns about archive spelling (#36)', async () => {
+  expect(normalizeArchivePlace('BERGEN OP ZOOM')).toBe('Bergen op Zoom');
+  expect(normalizeArchivePlace('bergen op zoom')).toBe('Bergen op Zoom');
+  expect(normalizeArchivePlace('etten-leur')).toBe('Etten-Leur');
+  expect(normalizeArchivePlace('capelle aan den ijssel')).toBe('Capelle aan den IJssel');
+  expect(normalizeArchivePlace("'s-gravenhage")).toBe("'s-Gravenhage");
+  expect(normalizeArchivePlace('’s-Gravenhage')).toBe("'s-Gravenhage");
+  expect(normalizeArchivePlace('Kerkelijke gemeente Wildervank')).toBe(
+    'Kerkelijke gemeente Wildervank',
+  );
+  expect(normalizeArchivePlace('Leiden, Hooglandse Kerk')).toBe('Leiden, Hooglandse Kerk');
+  expect(normalizeArchivePlace('ZUNDERT')).toBe('Zundert');
+  expect(normalizeArchivePlace('uden c.a.')).toBe('Uden c.a.');
+
+  // Mixed-case comma place retries stripped/re-cased form on 0 hits, with notice.
+  const sentPlaces: Array<string | null> = [];
+  const fetch = mockFetch((url) => {
+    const ep = url.searchParams.get('eventplace');
+    sentPlaces.push(ep);
+    if (ep === 'Zundert') {
+      return {
+        response: {
+          number_found: 1,
+          docs: [{ archive_code: 'bhi', identifier: '1', personname: 'Vincent van Gogh' }],
+        },
+      };
+    }
+    return { response: { number_found: 0, docs: [] } };
+  });
+  const retried = await runToolContract(searchRecordsTool, {
+    source: 'openarchieven',
+    last_name: 'van Gogh',
+    event_place: 'Zundert, Noord-Brabant',
+  });
+  expectParity(retried);
+  expect(sentPlaces).toEqual(['Zundert, Noord-Brabant', 'Zundert']);
+  expect(retried.structuredContent).toMatchObject({
+    total: 1,
+    notices: ['Retried place search with event_place "Zundert".'],
+  });
+
+  // Skip retry when fallback equals the first attempt, and emit exact-spelling notice on 0 hits.
+  sentPlaces.length = 0;
+  const empty = await runToolContract(searchRecordsTool, {
+    source: 'openarchieven',
+    last_name: 'van Gogh',
+    event_place: 'Den Haag',
+  });
+  expectParity(empty);
+  expect(sentPlaces).toEqual(['Den Haag']);
+  expect(empty.structuredContent).toMatchObject({
+    total: 0,
+    notices: expect.arrayContaining([
+      "Open Archives matches place names strictly as spelled and capitalized by the holding archive (for example, 's-Gravenhage rather than Den Haag).",
+    ]),
+  });
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('returns transcription facets from search and full scopes from browse.json for query="*" without years (#32)', async () => {
+  const fiftyBuckets = Array.from({ length: 50 }, (_, i) => ({
+    archive_code: `a${i}`,
+    name: `Archive ${i}`,
+    count: 50 - i,
+  }));
+  const fiftyFiveBrowse = Array.from({ length: 55 }, (_, i) => ({
+    archive_code: `a${i}`,
+    name: `Archive ${i}`,
+    count: 55 - i,
+  }));
+  let browseFails = false;
+  const fetch = mockFetch((url) => {
+    if (url.pathname === '/1.1/transcriptions/browse.json') {
+      if (browseFails) return new Response(null, { status: 503 });
+      if (url.searchParams.has('archive_number')) {
+        return {
+          response: {
+            level: 3,
+            docs: [{ nr: '10', title: 'Inv 10', count: 12, url: 'https://example.org/inv/10' }],
+          },
+        };
+      }
+      return { response: { level: 1, docs: fiftyFiveBrowse } };
+    }
+    expect(url.pathname).toBe('/1.1/transcriptions/search.json');
+    if (url.searchParams.has('inventory_number')) {
+      return {
+        response: {
+          number_found: 1,
+          docs: [sparsePage],
+          facets: { inventory_number: [{ nr: '10', title: 'Inv 10', count: 1 }] },
+        },
+      };
+    }
+    return {
+      response: {
+        number_found: 200,
+        docs: [sparsePage],
+        facets: { source_archive: fiftyBuckets },
+      },
+    };
+  });
+
+  // Search with a word uses search.json facets and adds the 50-bucket notice when 50 buckets arrive.
+  const wordSearch = await runToolContract(searchTranscriptionsTool, { query: 'kroniek' });
+  expectParity(wordSearch);
+  expect(wordSearch.structuredContent).toMatchObject({
+    facets: {
+      level: 'archive',
+      buckets: expect.arrayContaining([{ code: 'a0', name: 'Archive 0', count: 50 }]),
+    },
+    notices: expect.arrayContaining([
+      'Facet counts return at most 50 scopes, largest first; smaller scopes may be omitted.',
+    ]),
+  });
+
+  // query="*" without years calls browse.json in parallel, returning >50 buckets without the 50-bucket notice.
+  const browseAll = await runToolContract(searchTranscriptionsTool, { query: '*' });
+  expectParity(browseAll);
+  const browseData = searchTranscriptionsTool.output.parse(browseAll.structuredContent);
+  expect(browseData.facets?.level).toBe('archive');
+  expect(browseData.facets?.buckets).toHaveLength(55);
+  expect(browseData.notices).not.toContain(
+    'Facet counts return at most 50 scopes, largest first; smaller scopes may be omitted.',
+  );
+
+  // Inventory-level browse carries url without duplicating facet URLs in the markdown citation footer.
+  const browseInv = await runToolContract(searchTranscriptionsTool, {
+    query: '*',
+    archive_code: 'abc',
+    archive_number: '1',
+  });
+  expectParity(browseInv);
+  expect(browseInv.structuredContent).toMatchObject({
+    facets: {
+      level: 'inventory',
+      buckets: [{ number: '10', title: 'Inv 10', count: 12, url: 'https://example.org/inv/10' }],
+    },
+  });
+  expect(resultText(browseInv)).not.toContain('[Source](<https://example.org/inv/10>)');
+
+  // query="*" WITH years does not call browse.json and keeps search.json facets.
+  const callsBeforeYears = fetch.mock.calls.length;
+  const withYears = await runToolContract(searchTranscriptionsTool, {
+    query: '*',
+    year_from: 1800,
+  });
+  expectParity(withYears);
+  expect(fetch.mock.calls.slice(callsBeforeYears).map(([u]) => u.pathname)).toEqual([
+    '/1.1/transcriptions/search.json',
+  ]);
+
+  // Transient browse.json failure makes one attempt (no retry) and degrades cleanly to search.json facets.
+  browseFails = true;
+  const callsBeforeDegraded = fetch.mock.calls.length;
+  const degraded = await runToolContract(searchTranscriptionsTool, { query: '*' });
+  expectParity(degraded);
+  expect(
+    searchTranscriptionsTool.output.parse(degraded.structuredContent).facets?.buckets,
+  ).toHaveLength(50);
+  expect(
+    fetch.mock.calls
+      .slice(callsBeforeDegraded)
+      .filter(([u]) => u.pathname === '/1.1/transcriptions/browse.json'),
+  ).toHaveLength(1);
+
+  // All three location filters omit facets.
+  const scoped = await runToolContract(searchTranscriptionsTool, {
+    query: '*',
+    archive_code: 'abc',
+    archive_number: '1',
+    inventory_number: '10',
+  });
+  expectParity(scoped);
+  expect(scoped.structuredContent).not.toHaveProperty('facets');
+
+  // If search.json rejects, the sibling browse.json request is aborted before the call returns.
+  let browseSignal: AbortSignal | undefined;
+  vi.stubGlobal('fetch', (url: URL, options: RequestInit) => {
+    if (url.pathname === '/1.1/transcriptions/browse.json') {
+      browseSignal = options.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => reject(options.signal?.reason), {
+          once: true,
+        });
+      });
+    }
+    return Promise.resolve(Response.json({ error_code: 1, error_description: 'Invalid archive' }));
+  });
+  const rejected = await runToolContract(searchTranscriptionsTool, {
+    query: '*',
+    archive_code: 'bad',
+  });
+  expectInvalid(rejected, 'archive code', 'unknown_reference_value');
+  expect(browseSignal?.aborted).toBe(true);
+});
+
+it('normalizes transcription punctuation, hyphens, and curly quotes, and short-circuits empty queries (#39, #42)', async () => {
+  expect(normalizeTranscriptionQuery('Etten-Leur')).toEqual({
+    query: '"Etten Leur"',
+    joined: ['EttenLeur'],
+    empty: false,
+  });
+  expect(normalizeTranscriptionQuery('1606-1669')).toEqual({
+    query: '"1606 1669"',
+    joined: ['16061669'],
+    empty: false,
+  });
+  expect(normalizeTranscriptionQuery('“Rembrandt van Rijn”')).toEqual({
+    query: '"Rembrandt van Rijn"',
+    joined: [],
+    empty: false,
+  });
+  expect(normalizeTranscriptionQuery('Etten-Leur*')).toEqual({
+    query: 'Etten Leur*',
+    joined: [],
+    empty: false,
+  });
+  expect(normalizeTranscriptionQuery('"Etten-Leur"')).toEqual({
+    query: '"Etten Leur"',
+    joined: [],
+    empty: false,
+  });
+  // Must remain unchanged:
+  for (const unchanged of ['Oud(Gastel', 'Oud:Gastel', '*', "'s Gravenhage", 'St. Jan']) {
+    expect(normalizeTranscriptionQuery(unchanged)).toMatchObject({
+      query: unchanged,
+      empty: false,
+    });
+  }
+  // Punctuation-only queries (except lone *) short-circuit without calling upstream.
+  const fetch = mockFetch(() => ({ response: { number_found: 10000, docs: [] } }));
+  for (const blankQuery of ['---', '()', '!!!', '/', '**', '.']) {
+    const empty = await runToolContract(searchTranscriptionsTool, { query: blankQuery });
+    expectParity(empty);
+    expect(empty.structuredContent).toMatchObject({
+      total: 0,
+      pages: [],
+      notices: [
+        'The query has no word to search for. Supply at least one word, or * to list every page of an inventory.',
+      ],
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+
+  // Hyphenated query sends phrase and emits joined-spelling notice.
+  const hyphenated = await runToolContract(searchTranscriptionsTool, { query: 'Etten-Leur' });
+  expectParity(hyphenated);
+  expect(fetch.mock.calls[0]?.[0].searchParams.get('q')).toBe('"Etten Leur"');
+  expect(hyphenated.structuredContent).toMatchObject({
+    notices: expect.arrayContaining([
+      'Query was searched as "Etten Leur". Search EttenLeur directly if the text prints it without a separator.',
+    ]),
+  });
+
+  // Cross-field reason checks (#42).
+  expectInvalid(
+    await runToolContract(searchTranscriptionsTool, { query: 'Ada', archive_number: '4' }),
+    'archive code',
+    'archive_scope_required',
+  );
+  expectInvalid(
+    await runToolContract(searchTranscriptionsTool, {
+      query: 'Ada',
+      year_from: 1900,
+      year_to: 1850,
+    }),
+    'no later',
+    'reversed_years',
+  );
+  expectInvalid(
+    await runToolContract(getRecordTool, { record_id: 'invalid-id' }),
+    'archive_code:identifier',
+    'invalid_identifier',
+  );
+  expectInvalid(
+    await runToolContract(getTranscriptionTool, { id: 'https://example.org/bad' }),
+    'canonical page URL',
+    'invalid_identifier',
+  );
+});
+
+/** Microseconds of this thread's own CPU time across `runs` calls. */
+function threadCpu(run: () => unknown, runs = 1) {
+  const start = process.threadCpuUsage();
+  for (let call = 0; call < runs; call++) run();
+  const end = process.threadCpuUsage();
+  return end.user - start.user + (end.system - start.system);
+}
+
+const linearShapes = {
+  combining_marks: (n: number) => `a${'\u0301'.repeat(n / 2)}${'\u0316'.repeat(n / 2)}`,
+  long_line_break: (n: number) => `${'a-b '.repeat(n / 4)}\ny`,
+  breaks_throughout: (n: number) => `x${'  \r\n'.repeat(n / 4)}x`,
+  hyphens_and_quotes: (n: number) => `“${'a-'.repeat(n / 4)}” ${'b/'.repeat(n / 4)}`,
+};
+
+it.each(Object.entries(linearShapes))(
+  'normalizes transcription queries and archive places in linear thread CPU time for %s',
+  (_shape, make) => {
+    const small = make(5_000);
+    for (let n = 10_000; n <= 320_000; n *= 2) {
+      const large = make(n);
+      let baseQ = Infinity;
+      let cpuQ = Infinity;
+      let baseP = Infinity;
+      let cpuP = Infinity;
+      for (let pair = 0; pair < 3; pair++) {
+        baseQ = Math.min(baseQ, threadCpu(() => normalizeTranscriptionQuery(small), 2) / 2);
+        cpuQ = Math.min(
+          cpuQ,
+          threadCpu(() => normalizeTranscriptionQuery(large)),
+        );
+        baseP = Math.min(baseP, threadCpu(() => normalizeArchivePlace(small), 2) / 2);
+        cpuP = Math.min(
+          cpuP,
+          threadCpu(() => normalizeArchivePlace(large)),
+        );
+      }
+      expect(cpuQ, `query ${n} chars`).toBeLessThan(30_000 + 4 * n);
+      expect(cpuQ / baseQ, `query ${n} chars`).toBeLessThan((4 * n) / 5_000);
+      expect(cpuP, `place ${n} chars`).toBeLessThan(30_000 + 4 * n);
+      expect(cpuP / baseP, `place ${n} chars`).toBeLessThan((4 * n) / 5_000);
+    }
+  },
+  0,
+);

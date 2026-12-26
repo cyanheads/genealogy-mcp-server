@@ -7,7 +7,7 @@ import {
   serviceUnavailable,
 } from '@cyanheads/mcp-ts-core/errors';
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
-import { requestJsonResponse } from '../genealogy/upstream.js';
+import { requestJsonResponse, unavailableHint } from '../genealogy/upstream.js';
 
 const pacer = createPacer({
   name: 'openarchieven',
@@ -54,6 +54,8 @@ export async function archiveReply(
     if (code === 52)
       throw serviceUnavailable('Open Archives is temporarily unavailable.', {
         reason: 'upstream_unavailable',
+        retryable: true,
+        recovery: { hint: unavailableHint },
       });
     if (code === 1 && url.searchParams.has(archiveParam))
       throw invalidParams('Open Archives did not recognize the archive code.', {

@@ -2,6 +2,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
+import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
 import { archiveCodeRecovery } from '../../../services/open-archives/client.js';
 import { readArchiveRecord } from '../../../services/open-archives/read-record.js';
 export const getRecordTool = tool('genealogy_get_record', {
@@ -11,10 +12,43 @@ export const getRecordTool = tool('genealogy_get_record', {
   annotations: readOnly,
   errors: [
     {
+      reason: 'invalid_identifier',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'record_id is not a valid archive_code:identifier key or Open Archives record URL.',
+      recovery:
+        'Copy record_id or the canonical record URL from a genealogy_search_records openarchieven result.',
+      retryable: false,
+      thrownBy: 'service',
+    },
+    {
       reason: 'unknown_reference_value',
       code: JsonRpcErrorCode.InvalidParams,
       when: 'The archive code in the record ID or URL is unknown.',
       recovery: archiveCodeRecovery,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'retry_deadline_exceeded',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'Open Archives did not answer within the upstream retry deadline.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'Open Archives returned a transient server error or network failure.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'rate_limited',
+      code: JsonRpcErrorCode.RateLimited,
+      when: 'Open Archives rate-limited the request.',
+      recovery: rateLimitedHint,
+      retryable: true,
       thrownBy: 'service',
     },
   ],
