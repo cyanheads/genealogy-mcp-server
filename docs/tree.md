@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-07 17:08:35
+Generated on: 2026-12-25 23:20:37
 
 ```text
 genealogy-mcp-server/
@@ -243,6 +243,7 @@ genealogy-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
