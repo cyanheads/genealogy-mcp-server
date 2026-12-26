@@ -3,12 +3,13 @@
 import { tool } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
+import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
 import {
   getRelatives,
   getRelativesInput,
   getRelativesOutput,
+  relativesDeadlineRecovery,
 } from '../../../services/wikitree/get-relatives.js';
-import { wikiTreeDeadline } from '../../../services/wikitree/wiki-request.js';
 
 /** Read WikiTree Relatives. */
 export const getRelativesTool = tool('genealogy_get_relatives', {
@@ -34,9 +35,41 @@ export const getRelativesTool = tool('genealogy_get_relatives', {
       recovery:
         'Retry with fewer generations or use genealogy_get_profiles for the starting profiles.',
     },
+    {
+      reason: 'walk_deadline',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'The pedigree walk reached the shared 45-second call deadline.',
+      retryable: true,
+      thrownBy: 'service',
+      recovery: relativesDeadlineRecovery,
+    },
+    {
+      reason: 'retry_deadline_exceeded',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'WikiTree did not answer within the upstream retry deadline.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'WikiTree returned a transient server error or network failure.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'rate_limited',
+      code: JsonRpcErrorCode.RateLimited,
+      when: 'WikiTree throttled or exhausted the anonymous request quota.',
+      recovery: rateLimitedHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
   ],
   input: getRelativesInput,
   output: getRelativesOutput,
-  handler: (input, ctx) => getRelatives(input, wikiTreeDeadline(ctx.signal)),
+  handler: (input, ctx) => getRelatives(input, ctx.signal),
   format: formatData,
 });

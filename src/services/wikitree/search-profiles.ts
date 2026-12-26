@@ -3,6 +3,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
+import { blankAsUnset } from '../genealogy/tool-fields.js';
 import {
   isVisible,
   parseWikiTree,
@@ -38,80 +39,66 @@ const parameters = {
   secondary_sort: 'secondarySort',
 } as const;
 
-const blankAsUnset = <T extends z.ZodType>(schema: T) =>
-  z.preprocess(
-    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
-    schema.optional(),
-  );
-const text = blankAsUnset(z.string().trim().min(1));
-const date = blankAsUnset(
+const text = blankAsUnset(z.string().trim().min(1).optional());
+const date = z.preprocess(
+  (value) => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    return trimmed.replace(/(?:-00){1,2}$/u, '');
+  },
   z
     .string()
-    .trim()
-    .regex(/^[1-9]\d{3}(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?$/),
+    .regex(/^[1-9]\d{3}(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?$/)
+    .optional(),
 );
-const sort = z.enum(['first', 'last', 'birth', 'death', 'manager']);
+const sort = blankAsUnset(z.enum(['first', 'last', 'birth', 'death', 'manager']).optional());
 const pageCap = 100;
 const nameRequirement = 'Provide first_name or last_name. Other filters narrow a name search.';
 
 /** Validated search predicates and upstream page position. */
 export const searchProfilesInput = z
   .object({
-    first_name: text.optional().describe('Given name to match. Required when last_name is absent.'),
-    last_name: text.optional().describe('Surname to match. Required when first_name is absent.'),
-    real_name: text.optional().describe('Preferred given name to match.'),
-    last_name_current: text.optional().describe('Current surname to match.'),
-    birth_date: date
-      .optional()
-      .describe(
-        'Birth year or date to match. WikiTree compares years, so a year-month searches its year.',
-      ),
-    death_date: date
-      .optional()
-      .describe(
-        'Death year or date to match. WikiTree compares years, so a year-month searches its year.',
-      ),
-    birth_location: text.optional().describe('Birthplace to match.'),
-    death_location: text.optional().describe('Place of death to match.'),
-    gender: z.enum(['Male', 'Female']).optional().describe('WikiTree gender filter.'),
-    father_first_name: text.optional().describe('Given name of the father.'),
-    father_last_name: text.optional().describe('Surname of the father.'),
-    mother_first_name: text.optional().describe('Given name of the mother.'),
-    mother_last_name: text.optional().describe('Surname of the mother.'),
-    date_spread_years: z
-      .int()
-      .min(1)
-      .max(20)
-      .optional()
-      .describe('Year tolerance for birth or death matches.'),
-    date_include: z
-      .enum(['both', 'neither'])
-      .optional()
-      .describe('Require dates with both or include profiles with missing dates with neither.'),
-    century_typo: z
-      .boolean()
-      .optional()
-      .describe('Include possible century errors in date matches.'),
-    skip_variants: z
-      .boolean()
-      .optional()
-      .describe('Require an exact surname instead of matching surname variants.'),
-    last_name_match: z
-      .enum(['all', 'current', 'birth', 'strict'])
-      .optional()
-      .describe('Which WikiTree surname fields to match. Defaults to all.'),
-    sort: sort.optional().describe('Primary ordering of matched profiles.'),
-    secondary_sort: sort.optional().describe('Secondary ordering of matched profiles.'),
-    offset: z
-      .int()
-      .nonnegative()
-      .default(0)
-      .describe('Start at zero or use next_offset from the previous page.'),
-    limit: z
-      .int()
-      .min(1)
-      .default(10)
-      .describe('Maximum visible profiles on this page, capped at 100.'),
+    first_name: text.describe('Given name to match. Required when last_name is absent.'),
+    last_name: text.describe('Surname to match. Required when first_name is absent.'),
+    real_name: text.describe('Preferred given name to match.'),
+    last_name_current: text.describe('Current surname to match.'),
+    birth_date: date.describe(
+      'Birth year or date to match. WikiTree compares years, so a year-month searches its year; trailing -00 or -00-00 placeholders are stripped.',
+    ),
+    death_date: date.describe(
+      'Death year or date to match. WikiTree compares years, so a year-month searches its year; trailing -00 or -00-00 placeholders are stripped.',
+    ),
+    birth_location: text.describe('Birthplace to match.'),
+    death_location: text.describe('Place of death to match.'),
+    gender: blankAsUnset(z.enum(['Male', 'Female']).optional()).describe('WikiTree gender filter.'),
+    father_first_name: text.describe('Given name of the father.'),
+    father_last_name: text.describe('Surname of the father.'),
+    mother_first_name: text.describe('Given name of the mother.'),
+    mother_last_name: text.describe('Surname of the mother.'),
+    date_spread_years: blankAsUnset(z.int().min(1).max(20).optional()).describe(
+      'Year tolerance for birth or death matches.',
+    ),
+    date_include: blankAsUnset(z.enum(['both', 'neither']).optional()).describe(
+      'Require dates with both or include profiles with missing dates with neither.',
+    ),
+    century_typo: blankAsUnset(z.boolean().optional()).describe(
+      'Include possible century errors in date matches.',
+    ),
+    skip_variants: blankAsUnset(z.boolean().optional()).describe(
+      'Require an exact surname instead of matching surname variants.',
+    ),
+    last_name_match: blankAsUnset(
+      z.enum(['all', 'current', 'birth', 'strict']).optional(),
+    ).describe('Which WikiTree surname fields to match. Defaults to all.'),
+    sort: sort.describe('Primary ordering of matched profiles.'),
+    secondary_sort: sort.describe('Secondary ordering of matched profiles.'),
+    offset: blankAsUnset(z.int().nonnegative().default(0)).describe(
+      'Start at zero or use next_offset from the previous page.',
+    ),
+    limit: blankAsUnset(z.int().min(1).default(10)).describe(
+      'Maximum visible profiles on this page, capped at 100.',
+    ),
   })
   .strict()
   .refine(

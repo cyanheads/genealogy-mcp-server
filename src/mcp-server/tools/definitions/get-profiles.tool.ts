@@ -1,7 +1,9 @@
 /** @fileoverview Read WikiTree profiles in request order, with optional biographies or categories. */
 
 import { tool } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
+import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
 import {
   getProfiles,
   getProfilesInput,
@@ -15,6 +17,32 @@ export const getProfilesTool = tool('genealogy_get_profiles', {
   description:
     'Read up to 100 WikiTree profiles in request order, with optional biographies or categories. Use genealogy_search_profiles to find profile IDs or locate an unresolved profile. Cite the linked WikiTree profile when using its contributor research.',
   annotations: readOnly,
+  errors: [
+    {
+      reason: 'retry_deadline_exceeded',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'WikiTree did not answer within the upstream retry deadline.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'WikiTree returned a transient server error or network failure.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'rate_limited',
+      code: JsonRpcErrorCode.RateLimited,
+      when: 'WikiTree throttled or exhausted the anonymous request quota.',
+      recovery: rateLimitedHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+  ],
   input: getProfilesInput,
   output: getProfilesOutput,
   handler: (input, ctx) => getProfiles(input, wikiTreeDeadline(ctx.signal)),

@@ -27,6 +27,13 @@ const fragment = rawProfileSchema.extend({
   marriage_end_date: z.string().nullish(),
   marriage_location: z.string().nullish(),
   do_not_display: z.union([z.string(), z.int(), z.boolean()]).nullish(),
+  data_status: z
+    .object({
+      marriage_date: z.string().nullish(),
+      marriage_end_date: z.string().nullish(),
+      marriage_location: z.string().nullish(),
+    })
+    .nullish(),
 });
 const familyCollection = z.union([z.record(z.string(), fragment), z.array(fragment)]);
 const envelope = z.tuple([
@@ -55,11 +62,39 @@ export const marriageSchema = z
     date: z.string().optional().describe('Recorded marriage date.'),
     end_date: z.string().optional().describe('Recorded marriage end date.'),
     place: z.string().optional().describe('Recorded place of marriage.'),
+    data_status: z
+      .object({
+        date: z.string().optional().describe('WikiTree qualification of the marriage date.'),
+        end_date: z
+          .string()
+          .optional()
+          .describe('WikiTree qualification of the marriage end date.'),
+        place: z.string().optional().describe('WikiTree qualification of the marriage place.'),
+      })
+      .optional()
+      .describe('Nonempty source qualifications for disclosed marriage date or place fields.'),
   })
   .describe('A marriage involving the starting profile.');
 
 function marriageDate(value: string | null | undefined) {
   return value && !value.startsWith('0000') ? value : undefined;
+}
+
+function marriageDataStatus(
+  raw: z.infer<typeof fragment>['data_status'],
+  shown: { date?: string | undefined; end_date?: string | undefined; place?: string | undefined },
+) {
+  if (!raw) return;
+  const pick = (present: string | undefined, value: string | null | undefined) => {
+    const trimmed = value?.trim();
+    return present && trimmed ? trimmed : undefined;
+  };
+  const out = {
+    date: pick(shown.date, raw.marriage_date),
+    end_date: pick(shown.end_date, raw.marriage_end_date),
+    place: pick(shown.place, raw.marriage_location),
+  };
+  return Object.values(out).some(Boolean) ? out : undefined;
 }
 
 async function requestFamily(key: string, signal: AbortSignal) {
@@ -143,11 +178,20 @@ export async function readFamily(key: string, withholdLiving: boolean, signal: A
     if (existing) existing.roles.add(role);
     else relatives.set(profile.Id, { row: profile, roles: new Set([role]) });
     if (role === 'spouse' && ![1, '1', true].includes(row.do_not_display ?? false)) {
+      const date = marriageDate(row.marriage_date);
+      const endDate = marriageDate(row.marriage_end_date);
+      const place = row.marriage_location || undefined;
+      const dataStatus = marriageDataStatus(row.data_status, {
+        date,
+        end_date: endDate,
+        place,
+      });
       marriages.push({
         spouse_id: profile.Id,
-        date: marriageDate(row.marriage_date),
-        end_date: marriageDate(row.marriage_end_date),
-        place: row.marriage_location || undefined,
+        date,
+        end_date: endDate,
+        place,
+        ...(dataStatus && { data_status: dataStatus }),
       });
     }
   }

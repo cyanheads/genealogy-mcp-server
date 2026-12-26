@@ -239,13 +239,98 @@ describe('genealogy_get_relatives', () => {
     expect(result).toMatchObject({
       isError: true,
       structuredContent: {
-        error: { code: JsonRpcErrorCode.Timeout },
+        error: {
+          code: JsonRpcErrorCode.Timeout,
+          data: {
+            reason: 'walk_deadline',
+            retryable: true,
+            recovery: {
+              hint: 'Retry with fewer generations to finish within the deadline.',
+            },
+          },
+        },
       },
     });
-    expect(resultText(result)).toMatch(/deadline|timed out/i);
+    expect(resultText(result)).toContain('walk_deadline');
+    expect(resultText(result)).toContain('fewer generations');
     expect(resultText(result)).not.toContain('Fixture-22');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(timeout.mock.calls.filter(([ms]) => ms === 45_000)).toHaveLength(1);
+
+    // Caller abort still maps to RequestCancelled rather than walk_deadline.
+    timeout.mockRestore();
+    const caller = new AbortController();
+    vi.stubGlobal('fetch', (_url: URL, options: RequestInit) => {
+      caller.abort();
+      return Promise.reject(options.signal?.reason);
+    });
+    const cancelled = await runToolContract(
+      getRelativesTool,
+      { id: 21, direction: 'ancestors' },
+      { context: { signal: caller.signal } },
+    );
+    expect(cancelled).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: JsonRpcErrorCode.RequestCancelled } },
+    });
+  });
+
+  it('exposes parent certainty and marriage data_status on get_relatives (#38)', async () => {
+    mockWikiTree((query) => {
+      if (query.get('action') === 'getPeople') {
+        const keys = (query.get('keys') ?? '').split(',').map(Number);
+        return peoplePage(
+          Object.fromEntries(keys.map((id) => [id, { Id: id }])),
+          keys.map((id) => person(id)),
+        );
+      }
+      return [
+        {
+          status: 0,
+          items: [
+            {
+              person: person(11, {
+                Father: 10,
+                Parents: [
+                  person(10, {
+                    DataStatus: { BirthDate: 'guess', DeathDate: 'certain' },
+                    BirthDate: '1850-00-00',
+                    DeathDate: '1920-01-01',
+                  }),
+                ],
+                Spouses: {
+                  12: {
+                    marriage_date: '1880-02-03',
+                    marriage_location: 'Example Parish',
+                    data_status: {
+                      marriage_date: 'before',
+                      marriage_end_date: '',
+                      marriage_location: 'guess',
+                    },
+                  },
+                },
+              }),
+            },
+          ],
+        },
+      ];
+    });
+    const result = await runToolContract(getRelativesTool, { id: 11, direction: 'family' });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      people: [
+        { id: 10, data_status: { birth_date: 'guess' } },
+        { id: 12, roles: ['spouse'] },
+      ],
+      marriages: [
+        {
+          spouse_id: 12,
+          date: '1880-02-03',
+          place: 'Example Parish',
+          data_status: { date: 'before', place: 'guess' },
+        },
+      ],
+    });
   });
 
   it('verifies a descendant’s off-walk parent and distinguishes omitted slots from explicit zeroes', async () => {
@@ -1004,5 +1089,117 @@ describe('genealogy_find_common_ancestors', () => {
     });
     expect(resultText(result)).toContain('fewer generations');
     expect(JSON.stringify(result)).not.toContain('Undelivered Record');
+  });
+
+  it('reports walk_deadline with exact recovery when find_common_ancestors exceeds 45s (#30)', async () => {
+    const deadline = new AbortController();
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === 45_000 ? deadline.signal : originalTimeout(ms),
+    );
+    vi.stubGlobal('fetch', (_url: URL, options: RequestInit) => {
+      deadline.abort(new DOMException('WikiTree deadline reached', 'TimeoutError'));
+      return Promise.reject(options.signal?.reason);
+    });
+    const result = await runToolContract(findCommonAncestorsTool, { a: 1, b: 2, generations: 15 });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.Timeout,
+          data: {
+            reason: 'walk_deadline',
+            retryable: true,
+            recovery: {
+              hint: 'Retry with fewer generations, or read one branch with genealogy_get_relatives.',
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it('builds deterministic line_from_a and line_from_b on nearest rows with link_status, and omits them on common (#43, #38)', async () => {
+    // Diamond pedigree on a (1 -> father 2 and mother 3, both -> father 4) and direct link from b (5 -> mother 4).
+    mockWikiTree((query) => {
+      const key = query.get('keys');
+      if (key === '1') {
+        return peoplePage({ 1: { Id: 1 } }, [
+          person(1, { Father: 2, Mother: 3, DataStatus: { Father: 30, Mother: 20 } }),
+          ancestor(2, 1, { Father: 4, DataStatus: { Father: '10' } }),
+          ancestor(3, 1, { Father: 4, DataStatus: { Father: 20 } }),
+          ancestor(4, 2, { Father: 6 }),
+          ancestor(6, 3),
+        ]);
+      }
+      if (key === '2') {
+        return peoplePage({ 2: { Id: 2 } }, [
+          person(2, { Father: 4, DataStatus: { Father: '10' } }),
+          ancestor(4, 1, { Father: 6 }),
+          ancestor(6, 2),
+        ]);
+      }
+      return peoplePage({ 5: { Id: 5 } }, [
+        person(5, { Mother: 4, DataStatus: { Mother: 5 } }),
+        ancestor(4, 1, { Father: 6 }),
+        ancestor(6, 2),
+      ]);
+    });
+    const result = comparison(
+      await runToolContract(findCommonAncestorsTool, { a: 1, b: 5, generations: 4 }),
+    );
+    // Father-before-mother tie-breaking picks 1 -> 2 -> 4 over 1 -> 3 -> 4.
+    expect(result.nearest).toMatchObject([
+      {
+        id: 4,
+        generations_from_a: 2,
+        generations_from_b: 1,
+        line_from_a: [
+          { id: 2, wikitree_id: 'Fixture-2', link: 'father', link_status: 'confirmed_with_dna' },
+          { id: 4, wikitree_id: 'Fixture-4', link: 'father', link_status: 'uncertain' },
+        ],
+        line_from_b: [
+          { id: 4, wikitree_id: 'Fixture-4', link: 'mother', link_status: 'non_biological' },
+        ],
+      },
+    ]);
+    // Common rows do not carry descent lines.
+    expect(result.common?.[0]).not.toHaveProperty('line_from_a');
+    expect(result.common?.[0]).not.toHaveProperty('line_from_b');
+    // Direct-line ancestor has empty line [] for distance 0.
+    const direct = comparison(
+      await runToolContract(findCommonAncestorsTool, { a: 1, b: 2, generations: 4 }),
+    );
+    expect(direct.nearest).toMatchObject([
+      {
+        id: 2,
+        generations_from_a: 1,
+        generations_from_b: 0,
+        line_from_a: [{ id: 2, link: 'father', link_status: 'confirmed_with_dna' }],
+        line_from_b: [],
+      },
+    ]);
+
+    // When opt-out upstream Meta.Degrees has no publishable parent chain of that exact length, line is omitted with a notice.
+    vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'false');
+    mockWikiTree((query) => {
+      const key = query.get('keys');
+      return key === '1'
+        ? peoplePage({ 1: { Id: 1 } }, [person(1), ancestor(99, 2)])
+        : peoplePage({ 2: { Id: 2 } }, [person(2, { Father: 99 }), ancestor(99, 1)]);
+    });
+    const unlinked = comparison(
+      await runToolContract(findCommonAncestorsTool, { a: 1, b: 2, generations: 4 }),
+    );
+    expect(unlinked.nearest?.[0]).toMatchObject({
+      id: 99,
+      generations_from_a: 2,
+      generations_from_b: 1,
+      line_from_b: [{ id: 99, link: 'father' }],
+    });
+    expect(unlinked.nearest?.[0]).not.toHaveProperty('line_from_a');
+    expect(unlinked.notices).toContain(
+      'One or more lines of descent could not be shown because the connecting parent links are not publishable at that distance.',
+    );
   });
 });

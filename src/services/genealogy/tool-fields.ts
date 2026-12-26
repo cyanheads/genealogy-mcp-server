@@ -1,25 +1,25 @@
 /** @fileoverview Common MCP input fields and lossless source-data rendering. */
 import { z } from '@cyanheads/mcp-ts-core';
 import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
+/** Treat blank or whitespace-only string inputs from form-style clients as unset. */
+export const blankAsUnset = <T extends z.ZodType>(schema: T) =>
+  z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    schema,
+  );
 export const optionalText = z.preprocess(
   (v) => (typeof v === 'string' ? v.trim() || undefined : v),
   z.string().optional(),
 );
-export const year = z.number().int().min(1).max(9999).optional();
-export const offset = z
-  .number()
-  .int()
-  .min(0)
-  .default(0)
-  .describe('Start at zero or pass next_offset from the previous page.');
-export const limit = z
-  .number()
-  .int()
-  .positive()
-  .default(10)
-  .describe(
-    'Results per page, 10 by default. genealogy_list_reference topic=limits lists each cap; a request above it returns the cap with a notice.',
-  );
+export const year = blankAsUnset(z.number().int().min(1).max(9999).optional());
+export const offset = blankAsUnset(z.number().int().min(0).default(0)).describe(
+  'Start at zero or pass next_offset from the previous page.',
+);
+export const pageLimit = (fallback = 10) =>
+  blankAsUnset(z.number().int().positive().default(fallback));
+export const limit = pageLimit(10).describe(
+  'Results per page, 10 by default. genealogy_list_reference topic=limits lists each cap; a request above it returns the cap with a notice.',
+);
 export const readOnly = {
   readOnlyHint: true,
   idempotentHint: true,
@@ -37,6 +37,7 @@ const rawFields = new Set([
   'relations',
   'place',
   'remarks',
+  'facets',
 ]);
 
 /** Keep the exact JSON visible and link to published citations outside the evidence block. */

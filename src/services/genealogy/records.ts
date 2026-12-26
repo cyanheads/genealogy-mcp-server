@@ -58,6 +58,8 @@ export type GenealogyDate = z.infer<typeof dateSchema>;
 export type RecordQuery = {
   archive_code?: string | undefined;
   birth_place?: string | undefined;
+  birth_year_from?: number | undefined;
+  birth_year_to?: number | undefined;
   certificate_number?: string | undefined;
   country?: string | undefined;
   event_place?: string | undefined;

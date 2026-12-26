@@ -52,6 +52,7 @@ export const sourceId = z
   .transform(Number)
   .pipe(z.int());
 const sourceText = z.string().nullish();
+const rawStatusCode = z.union([z.string(), z.number()]).nullish();
 const sourceDate = z.string().regex(/^[1-9]\d{3}(?:-(?:0\d|1[0-2])(?:-(?:[0-2]\d|3[01]))?)?$/);
 const exactDate = z.iso.date().refine((value) => !value.startsWith('0000'));
 const deathDecade = /^[1-9]\d{2}0s$/;
@@ -86,6 +87,8 @@ export const rawProfileSchema = z.object({
       DeathDate: sourceText,
       BirthLocation: sourceText,
       DeathLocation: sourceText,
+      Father: rawStatusCode,
+      Mother: rawStatusCode,
     })
     .nullish(),
   Father: sourceId.nullish(),
@@ -98,7 +101,76 @@ export type RawProfile = z.infer<typeof rawProfileSchema>;
 
 /** Provider fields shared by search, lookup and traversal. */
 export const profileFields =
-  'Id,Name,Privacy,IsLiving,FirstName,RealName,MiddleName,LastNameAtBirth,LastNameCurrent,LastNameOther,Nicknames,Prefix,Suffix,BirthDate,DeathDate,BirthDateDecade,DeathDateDecade,BirthLocation,DeathLocation,Gender,Father,Mother';
+  'Id,Name,Privacy,IsLiving,FirstName,RealName,MiddleName,LastNameAtBirth,LastNameCurrent,LastNameOther,Nicknames,Prefix,Suffix,BirthDate,DeathDate,BirthDateDecade,DeathDateDecade,BirthLocation,DeathLocation,Gender,DataStatus,Father,Mother';
+
+export const parentStatusSchema = z
+  .enum(['non_biological', 'uncertain', 'confident', 'confirmed_with_dna'])
+  .describe('WikiTree certainty status of a parent link.');
+export type ParentStatus = z.infer<typeof parentStatusSchema>;
+
+const parentStatusCodes = new Map<string, ParentStatus>([
+  ['5', 'non_biological'],
+  ['10', 'uncertain'],
+  ['20', 'confident'],
+  ['30', 'confirmed_with_dna'],
+]);
+
+/** Map a WikiTree parent certainty code (5, 10, 20, 30) to its label, ignoring unknown or absent values. */
+export function parentStatus(value: string | number | null | undefined): ParentStatus | undefined {
+  if (value == null) return undefined;
+  return parentStatusCodes.get(String(value).trim());
+}
+
+const summaryDataStatuses = new Set(['guess', 'before', 'after']);
+
+export const dataStatusSchema = z
+  .object({
+    birth_date: z.string().optional().describe('WikiTree qualification of the birth date.'),
+    death_date: z.string().optional().describe('WikiTree qualification of the death date.'),
+    birth_location: z.string().optional().describe('WikiTree qualification of the birthplace.'),
+    death_location: z.string().optional().describe('WikiTree qualification of the place of death.'),
+  })
+  .describe('Source qualifications for disclosed dates and places.');
+
+function pickDataStatus(
+  profile: RawProfile,
+  shown: {
+    birth_date?: string | undefined;
+    death_date?: string | undefined;
+    birth_location?: string | undefined;
+    death_location?: string | undefined;
+  },
+  includeAll: boolean,
+) {
+  const ds = profile.DataStatus;
+  if (!ds) return;
+  const pick = (present: string | undefined, value: string | null | undefined) => {
+    if (!present || !value) return;
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    return includeAll || summaryDataStatuses.has(trimmed) ? trimmed : undefined;
+  };
+  const out = {
+    birth_date: pick(shown.birth_date, ds.BirthDate),
+    death_date: pick(shown.death_date, ds.DeathDate),
+    birth_location: pick(shown.birth_location, ds.BirthLocation),
+    death_location: pick(shown.death_location, ds.DeathLocation),
+  };
+  return Object.values(out).some(Boolean) ? out : undefined;
+}
+
+/** Nonempty date/place qualifications for full profile reads (`genealogy_get_profiles`). */
+export function fullDataStatus(
+  profile: RawProfile,
+  shown: {
+    birth_date?: string | undefined;
+    death_date?: string | undefined;
+    birth_location?: string | undefined;
+    death_location?: string | undefined;
+  },
+) {
+  return pickDataStatus(profile, shown, true);
+}
 
 /** WikiTree's source attribution and shared profile response shape. */
 export const source = 'wikitree' as const;
@@ -110,6 +182,10 @@ export const profileSummarySchema = z
       .string()
       .optional()
       .describe('Display name assembled from the name fields WikiTree shares.'),
+    birth_surname: z
+      .string()
+      .optional()
+      .describe('Surname at birth when WikiTree supplies one that differs from the shown surname.'),
     birth_date: z.string().optional().describe('Birth date or decade as shared by WikiTree.'),
     death_date: z.string().optional().describe('Death date or decade as shared by WikiTree.'),
     birth_location: z
@@ -120,6 +196,11 @@ export const profileSummarySchema = z
       .string()
       .optional()
       .describe('Death location as recorded in the shared tree.'),
+    data_status: dataStatusSchema
+      .optional()
+      .describe(
+        'Qualifications for disclosed dates and places when marked guess, before, or after.',
+      ),
     privacy_limited: z
       .boolean()
       .describe('Whether WikiTree restricts ordinary public profile fields.'),
@@ -162,6 +243,31 @@ export function summarize(
   profile: RawProfile & { Id: number },
 ): z.infer<typeof profileSummarySchema> {
   const key = profile.Name && profilePageName.test(profile.Name) ? profile.Name : undefined;
+  const shownSurname = profile.LastNameCurrent || profile.LastNameAtBirth || undefined;
+  const birthSurname =
+    profile.LastNameAtBirth &&
+    shownSurname &&
+    profile.LastNameAtBirth.toLowerCase() !== shownSurname.toLowerCase()
+      ? profile.LastNameAtBirth
+      : undefined;
+  const birthDate = sourceDate.safeParse(profile.BirthDate).success
+    ? (profile.BirthDate ?? undefined)
+    : profile.BirthDateDecade || undefined;
+  const deathDate = sourceDate.safeParse(profile.DeathDate).success
+    ? (profile.DeathDate ?? undefined)
+    : profile.DeathDateDecade || undefined;
+  const birthLocation = profile.BirthLocation || undefined;
+  const deathLocation = profile.DeathLocation || undefined;
+  const dataStatus = pickDataStatus(
+    profile,
+    {
+      birth_date: birthDate,
+      death_date: deathDate,
+      birth_location: birthLocation,
+      death_location: deathLocation,
+    },
+    false,
+  );
   return {
     id: profile.Id,
     wikitree_id: key,
@@ -172,19 +278,17 @@ export function summarize(
         // Private profiles share only the preferred name (RealName); FirstName is the given name.
         profile.FirstName || profile.RealName,
         profile.MiddleName,
-        profile.LastNameCurrent || profile.LastNameAtBirth,
+        shownSurname,
         profile.Suffix,
       ]
         .filter(Boolean)
         .join(' ') || key,
-    birth_date: sourceDate.safeParse(profile.BirthDate).success
-      ? (profile.BirthDate ?? undefined)
-      : profile.BirthDateDecade || undefined,
-    death_date: sourceDate.safeParse(profile.DeathDate).success
-      ? (profile.DeathDate ?? undefined)
-      : profile.DeathDateDecade || undefined,
-    birth_location: profile.BirthLocation || undefined,
-    death_location: profile.DeathLocation || undefined,
+    birth_surname: birthSurname,
+    birth_date: birthDate,
+    death_date: deathDate,
+    birth_location: birthLocation,
+    death_location: deathLocation,
+    data_status: dataStatus,
     privacy_limited: (profile.Privacy ?? 0) < 50,
   };
 }

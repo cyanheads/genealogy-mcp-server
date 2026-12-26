@@ -2,6 +2,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { getServerConfig } from '../../config/server-config.js';
+import { blankAsUnset } from '../genealogy/tool-fields.js';
 import { profileKeySchema, profileSummarySchema, source } from './profile.js';
 import { marriageSchema, readFamily } from './read-family.js';
 import { requireProfileKey } from './read-people.js';
@@ -11,9 +12,12 @@ import {
   personWithLinksSchema,
   walkPedigree,
 } from './walk-pedigree.js';
+import { wikiTreeDeadline, withWalkDeadline } from './wiki-request.js';
 
 const direction = z.enum(['ancestors', 'descendants', 'family']);
 const pageCap = 1_000;
+export const relativesDeadlineRecovery =
+  'Retry with fewer generations to finish within the deadline.';
 
 /** The family direction accepts only one generation and needs no generation input. */
 export const getRelativesInput = z
@@ -22,24 +26,15 @@ export const getRelativesInput = z
       'WikiTree numeric ID, page name, or profile link from genealogy_search_profiles.',
     ),
     direction: direction.describe('Follow parents, children, or immediate family roles.'),
-    generations: z
-      .int()
-      .min(1)
-      .max(25)
-      .optional()
-      .describe(
-        'Pedigree depth, default 3 and maximum 25 for ancestors or 10 for descendants. Omit for family.',
-      ),
-    offset: z
-      .int()
-      .nonnegative()
-      .default(0)
-      .describe('Visible row offset. Use next_offset from the previous result.'),
-    limit: z
-      .int()
-      .min(1)
-      .default(25)
-      .describe('Maximum visible relatives per page, capped at 1,000.'),
+    generations: blankAsUnset(z.int().min(1).max(25).optional()).describe(
+      'Pedigree depth, default 3 and maximum 25 for ancestors or 10 for descendants. Omit for family.',
+    ),
+    offset: blankAsUnset(z.int().nonnegative().default(0)).describe(
+      'Visible row offset. Use next_offset from the previous result.',
+    ),
+    limit: blankAsUnset(z.int().min(1).default(25)).describe(
+      'Maximum visible relatives per page, capped at 1,000.',
+    ),
   })
   .superRefine((input, ctx) => {
     if (input.generations === undefined) return;
@@ -115,14 +110,25 @@ export async function getRelatives(
   const generations = input.generations ?? 3;
   const limit = Math.min(input.limit, pageCap);
   const family =
-    input.direction === 'family' ? await readFamily(key, withholdLiving, signal) : undefined;
+    input.direction === 'family'
+      ? await readFamily(key, withholdLiving, wikiTreeDeadline(signal))
+      : undefined;
   const pedigree =
     input.direction === 'family'
       ? undefined
-      : await walkPedigree(key, input.direction, generations, withholdLiving, signal, {
-          offset: input.offset,
-          limit,
-        });
+      : await withWalkDeadline(signal, relativesDeadlineRecovery, (deadline) =>
+          walkPedigree(
+            key,
+            input.direction as 'ancestors' | 'descendants',
+            generations,
+            withholdLiving,
+            deadline,
+            {
+              offset: input.offset,
+              limit,
+            },
+          ),
+        );
   const walk = family ?? pedigree;
   if (!walk) return { source, found: false, guidance: missingRootGuidance };
 

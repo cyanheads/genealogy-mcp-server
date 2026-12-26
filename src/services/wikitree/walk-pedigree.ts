@@ -2,8 +2,14 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-import type { RawProfile } from './profile.js';
-import { isVisible, profileSummarySchema, summarize } from './profile.js';
+import type { ParentStatus, RawProfile } from './profile.js';
+import {
+  isVisible,
+  parentStatus,
+  parentStatusSchema,
+  profileSummarySchema,
+  summarize,
+} from './profile.js';
 import { readPeople, resolveVisibleLinks, visiblePeople } from './read-people.js';
 
 const pageSize = 1_000;
@@ -18,12 +24,25 @@ export const personWithLinksSchema = profileSummarySchema.extend({
     .positive()
     .optional()
     .describe('Numeric ID when the father link can be shown.'),
+  father_status: parentStatusSchema
+    .optional()
+    .describe('WikiTree certainty status of the father link, when supplied.'),
   mother_id: z
     .int()
     .positive()
     .optional()
     .describe('Numeric ID when the mother link can be shown.'),
+  mother_status: parentStatusSchema
+    .optional()
+    .describe('WikiTree certainty status of the mother link, when supplied.'),
 });
+
+export interface ParentLinks {
+  father_id?: number | undefined;
+  father_status?: ParentStatus | undefined;
+  mother_id?: number | undefined;
+  mother_status?: ParentStatus | undefined;
+}
 
 export const openEndSchema = z
   .object({
@@ -51,11 +70,15 @@ export function describeParents(person: VisibleProfile, parentLink: ParentLink) 
       openEnds.push({ child_id: person.Id, parent, reason });
     }
   }
+  const fatherId = person.Father ? parentLink(person.Father) : undefined;
+  const motherId = person.Mother ? parentLink(person.Mother) : undefined;
   return {
     person: {
       ...summarize(person),
-      father_id: person.Father ? parentLink(person.Father) : undefined,
-      mother_id: person.Mother ? parentLink(person.Mother) : undefined,
+      father_id: fatherId,
+      father_status: fatherId ? parentStatus(person.DataStatus?.Father) : undefined,
+      mother_id: motherId,
+      mother_status: motherId ? parentStatus(person.DataStatus?.Mother) : undefined,
     },
     openEnds,
   };
@@ -124,7 +147,7 @@ export async function walkPedigree(
       {
         [direction]: String(generations),
         fields:
-          'Id,Name,Privacy,IsLiving,FirstName,RealName,MiddleName,LastNameAtBirth,LastNameCurrent,Prefix,Suffix,BirthDate,DeathDate,BirthDateDecade,DeathDateDecade,BirthLocation,DeathLocation,Father,Mother,Meta',
+          'Id,Name,Privacy,IsLiving,FirstName,RealName,MiddleName,LastNameAtBirth,LastNameCurrent,Prefix,Suffix,BirthDate,DeathDate,BirthDateDecade,DeathDateDecade,BirthLocation,DeathLocation,DataStatus,Father,Mother,Meta',
         limit: String(stride),
         start: String(start),
       },
@@ -208,12 +231,24 @@ export async function walkPedigree(
     const row = id === root?.Id ? root : published.get(id)?.row;
     return row && (row.Privacy ?? 0) >= 50 ? row.Id : offWalkParents.get(id);
   };
-  const openEnds = describeParents(root, parentLink).openEnds;
+  const rootDetails = describeParents(root, parentLink);
+  const openEnds = rootDetails.openEnds;
   const people = selected.map(({ row, degrees }) => {
     const details = describeParents(row, parentLink);
     if (direction === 'descendants' || degrees < generations) openEnds.push(...details.openEnds);
     return { ...details.person, degrees };
   });
   signal.throwIfAborted();
-  return { root: summarize(root), people, openEnds, hasMore };
+  return {
+    root: summarize(root),
+    rootLinks: {
+      father_id: rootDetails.person.father_id,
+      father_status: rootDetails.person.father_status,
+      mother_id: rootDetails.person.mother_id,
+      mother_status: rootDetails.person.mother_status,
+    } satisfies ParentLinks,
+    people,
+    openEnds,
+    hasMore,
+  };
 }

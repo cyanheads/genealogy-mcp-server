@@ -3,6 +3,7 @@
 import { tool } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
+import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
 import {
   birthDateRestricted,
   searchProfiles,
@@ -33,6 +34,30 @@ export const searchProfilesTool = tool('genealogy_search_profiles', {
       recovery:
         'Remove birth_date or use a date before 1940. death_date and the other filters still narrow the search.',
       retryable: false,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'retry_deadline_exceeded',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'WikiTree did not answer within the upstream retry deadline.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'WikiTree returned a transient server error or network failure.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'rate_limited',
+      code: JsonRpcErrorCode.RateLimited,
+      when: 'WikiTree throttled or exhausted the anonymous request quota.',
+      recovery: rateLimitedHint,
+      retryable: true,
       thrownBy: 'service',
     },
   ],

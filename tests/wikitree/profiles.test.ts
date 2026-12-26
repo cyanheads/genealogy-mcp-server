@@ -681,4 +681,150 @@ describe('genealogy_get_profiles', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
+
+  it('exposes birth_surname and uncertain data_status on summary rows (#38, #44)', async () => {
+    mockWikiTree(() => [
+      {
+        status: 0,
+        start: 0,
+        limit: 10,
+        total: 2,
+        matches: [
+          person(1, {
+            Name: 'Langdon-1',
+            FirstName: 'Olivia',
+            MiddleName: 'Louise',
+            LastNameAtBirth: 'Langdon',
+            LastNameCurrent: 'Clemens',
+            BirthDate: '1845-11-27',
+            DeathDate: '1904-06-05',
+            BirthLocation: 'Elmira, New York',
+            DataStatus: {
+              BirthDate: 'certain',
+              DeathDate: 'before',
+              BirthLocation: 'guess',
+              DeathLocation: 'after',
+            },
+          }),
+          person(2, {
+            FirstName: 'Samuel',
+            LastNameAtBirth: 'clemens',
+            LastNameCurrent: 'CLEMENS',
+          }),
+        ],
+      },
+    ]);
+    const result = await runToolContract(searchProfilesTool, { last_name: 'Clemens' });
+    expectParity(result);
+    const { profiles } = searchProfilesTool.output.parse(result.structuredContent);
+    expect(profiles[0]).toMatchObject({
+      name: 'Olivia Louise Clemens',
+      birth_surname: 'Langdon',
+      data_status: { death_date: 'before', birth_location: 'guess' },
+    });
+    expect(profiles[0]?.data_status?.birth_date).toBeUndefined();
+    expect(profiles[0]?.data_status?.death_location).toBeUndefined();
+    expect(profiles[1]?.birth_surname).toBeUndefined();
+  });
+
+  it('treats blank optional fields as omitted and strips trailing -00 WikiTree date placeholders (#41)', async () => {
+    const queries: URLSearchParams[] = [];
+    mockWikiTree((query) => {
+      queries.push(query);
+      return [{ status: 0, start: 0, limit: 10, total: 1, matches: [person(1)] }];
+    });
+    const fullZero = await runToolContract(searchProfilesTool, {
+      last_name: 'Fixture',
+      first_name: '  ',
+      birth_date: '1662-00-00',
+      death_date: '1720-05-00',
+      birth_location: '',
+      gender: '',
+      sort: '   ',
+    } as Record<string, unknown>);
+    expectParity(fullZero);
+    expect(queries[0]?.get('BirthDate')).toBe('1662');
+    expect(queries[0]?.get('DeathDate')).toBe('1720');
+    expect(queries[0]?.has('FirstName')).toBe(false);
+    expect(queries[0]?.has('BirthLocation')).toBe(false);
+    expect(queries[0]?.has('Gender')).toBe(false);
+    expect(resultText(fullZero)).toContain('death_date 1720-05 was searched as 1720');
+    expect(resultText(fullZero)).not.toContain('birth_date 1662');
+
+    for (const bad of ['0000-00-00', '1662-00-14']) {
+      const invalid = await runToolContract(searchProfilesTool, {
+        last_name: 'Fixture',
+        birth_date: bad,
+      });
+      expect(invalid).toMatchObject({
+        isError: true,
+        structuredContent: {
+          error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
+        },
+      });
+    }
+  });
+
+  it('maps WikiTree HTTP 200 Limit exceeded. to retryable rate_limited and retries before failing (#37)', async () => {
+    let calls = 0;
+    mockWikiTree(() => {
+      calls++;
+      if (calls === 1) return [{ status: 'Limit exceeded.' }];
+      return [{ status: 0, start: 0, limit: 10, total: 1, matches: [person(1)] }];
+    });
+    const recovered = await runToolContract(searchProfilesTool, { last_name: 'Fixture' });
+    expectParity(recovered);
+    expect(calls).toBe(2);
+
+    let failCalls = 0;
+    mockWikiTree(() => {
+      failCalls++;
+      return [{ status: 'Limit exceeded.' }];
+    });
+    const exhausted = await runToolContract(searchProfilesTool, { last_name: 'Fixture' });
+    expect(exhausted).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.RateLimited,
+          data: { reason: 'rate_limited', retryable: true },
+        },
+      },
+    });
+    expect(failCalls).toBe(3);
+  });
+
+  it('exposes father_status and mother_status on get_profiles, omits them when parent is withheld, and omits top-level birth_surname (#38, #44)', async () => {
+    mockWikiTree((query) => {
+      if (query.get('keys') === '202,903') {
+        return peoplePage({ 202: { Id: 202 }, 903: { Id: 903 } }, [
+          person(202),
+          person(903, { IsLiving: 1 }),
+        ]);
+      }
+      return peoplePage({ 'Langdon-1': { Id: 101 } }, [
+        person(101, {
+          Name: 'Langdon-1',
+          FirstName: 'Olivia',
+          LastNameAtBirth: 'Langdon',
+          LastNameCurrent: 'Clemens',
+          Father: 202,
+          Mother: 903,
+          DataStatus: { Father: '30', Mother: 20 },
+        }),
+      ]);
+    });
+    const result = await runToolContract(getProfilesTool, { ids: ['Langdon-1'] });
+    expectParity(result);
+    const parsed = getProfilesTool.output.parse(result.structuredContent);
+    expect(parsed.profiles[0]).toMatchObject({
+      id: 101,
+      father_id: 202,
+      father_status: 'confirmed_with_dna',
+      names: { birth_surname: 'Langdon', current_surname: 'Clemens' },
+    });
+    expect(parsed.profiles[0]?.mother_id).toBeUndefined();
+    expect(parsed.profiles[0]?.mother_status).toBeUndefined();
+    expect(parsed.profiles[0]).not.toHaveProperty('birth_surname');
+  });
 });

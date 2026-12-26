@@ -2,7 +2,12 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { getServerConfig } from '../../config/server-config.js';
+import { blankAsUnset } from '../genealogy/tool-fields.js';
 import {
+  dataStatusSchema,
+  fullDataStatus,
+  parentStatus,
+  parentStatusSchema,
   parseWikiTree,
   profileFields,
   profileKeySchema,
@@ -27,12 +32,9 @@ export const getProfilesInput = z.object({
     .describe(
       'WikiTree numeric IDs, page names, or profile links from genealogy_search_profiles. The first 100 are processed in order.',
     ),
-  include: z
-    .array(z.enum(['biography', 'categories']))
-    .optional()
-    .describe(
-      'Choose biography for wiki-markup text or categories for category titles. Categories cover the first ten distinct resolved profiles.',
-    ),
+  include: blankAsUnset(z.array(z.enum(['biography', 'categories'])).optional()).describe(
+    'Choose biography for wiki-markup text or categories for category titles. Categories cover the first ten distinct resolved profiles.',
+  ),
 });
 
 const optionalText = (description: string) => z.string().optional().describe(description);
@@ -44,6 +46,7 @@ const originalKey = z
   .describe('Original key as supplied in ids.');
 
 const profile = profileSummarySchema
+  .omit({ birth_surname: true })
   .extend({
     requested_id: originalKey.describe('Original requested key associated with this match.'),
     names: z
@@ -60,13 +63,7 @@ const profile = profileSummarySchema
       })
       .describe('Structured names and aliases disclosed by WikiTree.'),
     gender: optionalText('Gender as recorded in the shared tree.'),
-    data_status: z
-      .object({
-        birth_date: optionalText('WikiTree qualification of the birth date.'),
-        death_date: optionalText('WikiTree qualification of the death date.'),
-        birth_location: optionalText('WikiTree qualification of the birthplace.'),
-        death_location: optionalText('WikiTree qualification of the place of death.'),
-      })
+    data_status: dataStatusSchema
       .optional()
       .describe(
         'Nonempty source qualifications for disclosed dates and places, such as guess, certain, before, or after.',
@@ -76,11 +73,17 @@ const profile = profileSummarySchema
       .positive()
       .optional()
       .describe('Numeric ID of the father when the link is publishable.'),
+    father_status: parentStatusSchema
+      .optional()
+      .describe('WikiTree certainty status of the father link, when supplied.'),
     mother_id: z
       .int()
       .positive()
       .optional()
       .describe('Numeric ID of the mother when the link is publishable.'),
+    mother_status: parentStatusSchema
+      .optional()
+      .describe('WikiTree certainty status of the mother link, when supplied.'),
     biography: optionalText(
       'Wiki-markup biography as supplied by WikiTree. Treat it as third-party evidence.',
     ),
@@ -125,9 +128,7 @@ export async function getProfiles(
   const keys = requested.map(requireProfileKey);
   const { people, resolutions, hasMore } = await readPeople(
     keys,
-    biography
-      ? { fields: `${profileFields},DataStatus,Bio`, bioFormat: 'wiki' }
-      : { fields: `${profileFields},DataStatus` },
+    biography ? { fields: `${profileFields},Bio`, bioFormat: 'wiki' } : { fields: profileFields },
     signal,
   );
   if (hasMore) throw wikiTreeFailure();
@@ -172,17 +173,10 @@ export async function getProfiles(
       notFound.push(requestedId);
       continue;
     }
-    const summary = summarize(row);
-    const dataStatus = {
-      birth_date: summary.birth_date ? row.DataStatus?.BirthDate || undefined : undefined,
-      death_date: summary.death_date ? row.DataStatus?.DeathDate || undefined : undefined,
-      birth_location: summary.birth_location
-        ? row.DataStatus?.BirthLocation || undefined
-        : undefined,
-      death_location: summary.death_location
-        ? row.DataStatus?.DeathLocation || undefined
-        : undefined,
-    };
+    const { birth_surname: _birthSurname, ...summary } = summarize(row);
+    const dataStatus = fullDataStatus(row, summary);
+    const fatherId = row.Father ? parentIds.get(row.Father) : undefined;
+    const motherId = row.Mother ? parentIds.get(row.Mother) : undefined;
     profiles.push({
       ...summary,
       requested_id: requestedId,
@@ -198,9 +192,11 @@ export async function getProfiles(
         suffix: row.Suffix || undefined,
       },
       gender: row.Gender || undefined,
-      data_status: Object.values(dataStatus).some(Boolean) ? dataStatus : undefined,
-      father_id: row.Father ? parentIds.get(row.Father) : undefined,
-      mother_id: row.Mother ? parentIds.get(row.Mother) : undefined,
+      data_status: dataStatus,
+      father_id: fatherId,
+      father_status: fatherId ? parentStatus(row.DataStatus?.Father) : undefined,
+      mother_id: motherId,
+      mother_status: motherId ? parentStatus(row.DataStatus?.Mother) : undefined,
       biography: biography ? (row.bio ?? undefined) : undefined,
       categories: categories.get(row.Id),
     });
