@@ -3,12 +3,24 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../../config/server-config.js';
 import { perSourceDefault, perSourceMaximum } from '../../../services/genealogy/discovery.js';
+import {
+  matchProfilesDefaultLimit,
+  matchProfilesMaxLimit,
+  matchProfilesMaxPersons,
+} from '../../../services/genealogy/match-profiles.js';
+import {
+  matchRecordsDefaultLimit,
+  matchRecordsMaxDetailReads,
+  matchRecordsMaxLimit,
+  matchRecordsMaxSurnames,
+} from '../../../services/genealogy/match-records.js';
 import { recordProviders } from '../../../services/genealogy/record-providers.js';
 import type { SourceDescriptor } from '../../../services/genealogy/records.js';
 import {
   profileSource,
   recordAsOf,
   recordLimit,
+  recordSource,
   recordSources,
   recordYearCoverage,
 } from '../../../services/genealogy/search-records.js';
@@ -185,6 +197,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               : undefined;
           return {
             ...s,
+            ...(s.id !== profileSource.id && { group: recordSource(s.id).group }),
             ...recordYearCoverage(s),
             ready: s.access === 'mirror' ? Boolean(status) : undefined,
             loaded_rows: status?.total,
@@ -198,7 +211,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
         data,
         notices: [
           'WikiTree covers a worldwide shared tree. Documentary records cover participating archives and selected indexes from the countries listed. A missing match cannot exclude a record elsewhere.',
-          'year_from and year_to summarize catalogue coverage, with published_year_to retaining the original end when privacy lowers year_to. searchable_year_from and searchable_year_to identify verified indexed event-year bounds where available. privacy_year_to is the policy cutoff.',
+          'year_from and year_to summarize catalogue coverage, with published_year_to retaining the original end when privacy lowers year_to. searchable_year_from and searchable_year_to identify verified indexed event-year bounds where available. privacy_year_to is the policy cutoff. group classifies each record source for genealogy_find_person kinds.',
           ...(filter !== undefined && !data.length
             ? [
                 `No source matches the filter text. Omit filter to list all ${allSources.length} sources.`,
@@ -249,7 +262,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
             {
               withhold_living: config.withholdLiving,
               meaning:
-                'Anonymous provider visibility still applies. The protected policy withholds living people and uncertain identities on WikiTree, and index entries from the last 100 years about people who may be living, such as births, marriages, divorces, prisoners and wards. privacy_year_to in topic=sources gives each source’s latest visible year.',
+                'Anonymous provider visibility still applies. The protected policy withholds living people and uncertain identities on WikiTree, marriages and divorces from the last 85 years, and births and other protected index entries (such as prisoners, wards, teachers and immigration) from the last 100 years. privacy_year_to in topic=sources gives each source’s latest visible year.',
             },
           ],
         };
@@ -312,6 +325,8 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               applies_to: 'each source',
               default: perSourceDefault,
               maximum: perSourceMaximum,
+              filtered_maximum: 100,
+              note: 'Default maximum is 10 per source; when kinds or sources is set, each active source scales up to floor(100 / active sources) (minimum 10, capped by each source’s own limit).',
             },
             { tool: 'genealogy_search_profiles', default: 10, maximum: 100 },
             { tool: 'genealogy_get_profiles', batch: 100, categories: 10 },
@@ -327,6 +342,21 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               applies_to: 'common',
               default: commonPageDefault,
               maximum: commonPageMaximum,
+            },
+            {
+              tool: 'genealogy_match_records',
+              applies_to: 'matches',
+              default: matchRecordsDefaultLimit,
+              maximum: matchRecordsMaxLimit,
+              max_surnames: matchRecordsMaxSurnames,
+              max_detail_reads: matchRecordsMaxDetailReads,
+            },
+            {
+              tool: 'genealogy_match_profiles',
+              applies_to: 'candidates per person',
+              default: matchProfilesDefaultLimit,
+              maximum: matchProfilesMaxLimit,
+              max_persons: matchProfilesMaxPersons,
             },
             { tool: 'genealogy_search_transcriptions', maximum: 100, result_window: 10000 },
             ...recordSources.map((s) => ({

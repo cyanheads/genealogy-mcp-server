@@ -1,12 +1,15 @@
 /** @fileoverview Reference responses, filters, page limits and last-good cache behavior through MCP. */
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
+import { findPersonTool } from '../../src/mcp-server/tools/definitions/find-person.tool.js';
 import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 import { searchTranscriptionsTool } from '../../src/mcp-server/tools/definitions/search-transcriptions.tool.js';
+import { recordGroups } from '../../src/services/genealogy/records.js';
 import {
   profileSource,
   recordLimit,
+  recordSource,
   recordSources,
 } from '../../src/services/genealogy/search-records.js';
 import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.js';
@@ -58,6 +61,15 @@ const liveCaps = {
   qld_wills: 1500,
   qld_inquests: 1600,
   qld_naturalizations: 1400,
+  qld_convicts: 1100,
+  qld_prisoners: 1200,
+  qld_orphanages: 1100,
+  qld_hospitals_relief: 1200,
+  qld_south_sea_islanders: 1100,
+  qld_seamen: 1300,
+  qld_teachers: 1200,
+  qld_land: 1100,
+  qld_boer_war: 1200,
   be_seneffe_births: 1900,
   be_seneffe_deaths: 1900,
   be_seneffe_marriages: 1600,
@@ -67,7 +79,7 @@ const mirrorCaps = {
   va_birls: 1000,
   ny_deaths_pre1957: 1300,
   nj_deaths: 1300,
-  mn_deaths: 900,
+  mn_deaths: 600,
   hi_deaths: 1500,
   ne_deaths: 1500,
   vt_deaths: 1400,
@@ -82,6 +94,25 @@ const mirrorCaps = {
   african_names: 1200,
   nsw_estates: 1100,
   nsw_convicts: 1100,
+  de_ww1_casualties: 800,
+  us_german_arrivals: 800,
+  us_italian_arrivals: 800,
+  us_russian_arrivals: 800,
+  es_basque_civil_war: 600,
+  se_medelstad_court: 700,
+  se_vastra_harad_court: 900,
+  se_ostersund_prison: 1200,
+  se_ostersund_hospital: 800,
+  ro_war_dead: 800,
+  za_cape_opgaaf: 800,
+  za_cape_almanacs: 900,
+  za_cape_emancipation: 700,
+  za_cape_voortrekkers: 700,
+  za_cape_voortrekker_marriages: 700,
+  za_cape_runaways: 500,
+  za_cape_petition_1779: 1100,
+  enslaved_org: 500,
+  us_ssdi: 1200,
 };
 
 async function limitRows() {
@@ -263,16 +294,48 @@ it('lists one explicit page cap for every record source and the discovery and co
   );
   expect(rows).toEqual(
     expect.arrayContaining([
-      { tool: 'genealogy_find_person', applies_to: 'each source', default: 5, maximum: 10 },
+      {
+        tool: 'genealogy_find_person',
+        applies_to: 'each source',
+        default: 5,
+        maximum: 10,
+        filtered_maximum: 100,
+        note: expect.stringMatching(/kinds or sources.*100/u),
+      },
       {
         tool: 'genealogy_find_common_ancestors',
         applies_to: 'common',
         default: 25,
         maximum: 2000,
       },
+      {
+        tool: 'genealogy_match_records',
+        applies_to: 'matches',
+        default: 25,
+        maximum: 100,
+        max_surnames: 3,
+        max_detail_reads: 10,
+      },
+      {
+        tool: 'genealogy_match_profiles',
+        applies_to: 'candidates per person',
+        default: 5,
+        maximum: 10,
+        max_persons: 12,
+      },
     ]),
   );
   expect(rows).not.toContainEqual(expect.objectContaining({ per_source: expect.anything() }));
+});
+
+it('keeps find_person kinds and search_records descriptions aligned with current sources', () => {
+  const kindsDesc = findPersonTool.input.shape.kinds.description ?? '';
+  expect(kindsDesc).toContain('other (');
+  expect(kindsDesc).not.toContain('plus se_seafarers, african_names, vic_wards, vic_teachers)');
+  expect(kindsDesc).toMatch(/hospital|orphanage|tax|emancipation|slavery/iu);
+
+  expect(searchRecordsTool.description).toContain('se_medelstad_court');
+  expect(searchRecordsTool.description).toContain('se_vastra_harad_court');
 });
 
 it('refuses a record source without an explicit page cap', () => {
@@ -455,12 +518,36 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
   // A country code or name lists that country's sources only, never the text that contains it.
   const namur = 'be_namur_burials';
   const seneffe = ['be_seneffe_births', 'be_seneffe_deaths', 'be_seneffe_marriages'];
-  const sweden = ['se_births', 'se_marriages', 'se_deaths', 'se_seafarers', 'se_soldiers'];
+  const sweden = [
+    'se_births',
+    'se_marriages',
+    'se_deaths',
+    'se_seafarers',
+    'se_soldiers',
+    'se_medelstad_court',
+    'se_vastra_harad_court',
+    'se_ostersund_prison',
+    'se_ostersund_hospital',
+  ];
   for (const [filter, ids] of [
     ['be', ['openarchieven', ...seneffe, namur]],
     ['Sweden', sweden],
     ['SE', sweden],
-    ['spain', ['es_catalonia_trials']],
+    ['spain', ['es_catalonia_trials', 'es_basque_civil_war']],
+    ['DE', ['de_ww1_casualties']],
+    ['Romania', ['ro_war_dead']],
+    [
+      'ZA',
+      [
+        'za_cape_opgaaf',
+        'za_cape_almanacs',
+        'za_cape_emancipation',
+        'za_cape_voortrekkers',
+        'za_cape_voortrekker_marriages',
+        'za_cape_runaways',
+        'za_cape_petition_1779',
+      ],
+    ],
   ] as const) {
     const result = await runToolContract(tool, { topic: 'sources', filter });
     expectParity(result);
@@ -479,6 +566,7 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
     'qld_deaths',
     'be_namur_burials',
     'se_deaths',
+    'es_basque_civil_war',
   ]);
   const ct = await runToolContract(tool, { topic: 'sources', filter: 'Connecticut' });
   expectParity(ct);
@@ -498,10 +586,105 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
     notices: [
       expect.stringContaining('WikiTree covers a worldwide shared tree.'),
       expect.stringContaining('year_from and year_to summarize catalogue coverage'),
-      'No source matches the filter text. Omit filter to list all 63 sources.',
+      `No source matches the filter text. Omit filter to list all ${recordSources.length + 1} sources.`,
     ],
   });
   expect(fetch.mock.calls.length).toBe(callsBeforeMiss);
+});
+
+it('exposes group on every record source in topic=sources and documents 85-year marriage and 100-year birth privacy cutoffs', async () => {
+  vi.stubEnv('MCP_TRANSPORT_TYPE', 'http');
+  vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'true');
+  mockFetch(() => new Response(null, { status: 404 }));
+  const sourcesResult = await runToolContract(listReferenceTool, { topic: 'sources' });
+  expectParity(sourcesResult);
+  const { data: sourcesData, notices } = listReferenceTool.output.parse(
+    sourcesResult.structuredContent,
+  );
+  expect(notices?.join(' ')).toContain('group');
+
+  const byId = new Map(sourcesData.map((entry) => [String(entry.id), entry]));
+  expect(byId.get('wikitree')).not.toHaveProperty('group');
+  const validGroups = new Set<string>(recordGroups);
+  for (const s of recordSources) {
+    const entry = byId.get(s.id);
+    expect(entry?.group, s.id).toBe(recordSource(s.id).group);
+    expect(validGroups.has(String(entry?.group)), s.id).toBe(true);
+  }
+  expect(byId.get('se_births')?.group).toBe('birth');
+  expect(byId.get('ct_divorces')?.group).toBe('marriage');
+  expect(byId.get('va_birls')?.group).toBe('death');
+  expect(byId.get('nsw_estates')?.group).toBe('probate');
+  expect(byId.get('santa_clara_naturalizations')?.group).toBe('migration');
+  expect(byId.get('es_catalonia_trials')?.group).toBe('court');
+  expect(byId.get('se_soldiers')?.group).toBe('military');
+  expect(byId.get('openarchieven')?.group).toBe('other');
+  expect(byId.get('ct_library_index')?.group).toBe('other');
+  expect(byId.get('african_names')?.group).toBe('other');
+
+  const marriageCutoff = new Date().getUTCFullYear() - 85;
+  const birthCutoff = new Date().getUTCFullYear() - 101;
+  for (const id of [
+    'nyc_marriages',
+    'ct_marriages',
+    'ns_marriages',
+    'ct_divorces',
+    'be_seneffe_marriages',
+    'se_marriages',
+    'macoupin_marriages',
+    'hi_marriages',
+  ]) {
+    expect(byId.get(id)?.privacy_year_to, id).toBe(marriageCutoff);
+  }
+  for (const id of [
+    'se_births',
+    'ns_births',
+    'be_seneffe_births',
+    'oh_births',
+    'mo_births',
+    'vic_prisoners',
+    'vic_wards',
+    'vic_teachers',
+    'qld_immigration',
+  ]) {
+    expect(byId.get(id)?.privacy_year_to, id).toBe(birthCutoff);
+  }
+
+  const privacyResult = await runToolContract(listReferenceTool, { topic: 'privacy_levels' });
+  expectParity(privacyResult);
+  const privacyData = listReferenceTool.output.parse(privacyResult.structuredContent);
+  const policy = privacyData.data.find((entry) => 'withhold_living' in entry);
+  expect(policy).toMatchObject({
+    withhold_living: true,
+    meaning: expect.stringMatching(/85 years.*100 years/u),
+  });
+  expect(resultText(privacyResult)).toContain('85 years');
+  expect(resultText(privacyResult)).toContain('100 years');
+  vi.unstubAllEnvs();
+});
+
+it('documents mirror court case identifiers in topic=identifiers and updated mirror name syntax in topic=search_syntax', async () => {
+  const identifiers = await runToolContract(listReferenceTool, { topic: 'identifiers' });
+  expectParity(identifiers);
+  expect(identifiers.structuredContent).toMatchObject({
+    data: expect.arrayContaining([
+      {
+        source: 'mirror',
+        identifiers: expect.stringMatching(/se_medelstad_court.*se_vastra_harad_court/u),
+      },
+    ]),
+  });
+
+  const syntax = await runToolContract(listReferenceTool, { topic: 'search_syntax' });
+  expectParity(syntax);
+  expect(syntax.structuredContent).toMatchObject({
+    data: expect.arrayContaining([
+      {
+        source: 'mirror',
+        names: expect.stringMatching(/manifest_id.*enslaved_org/u),
+      },
+    ]),
+  });
 });
 
 it('documents WikiTree data_status and parent_status codes in topic=dates', async () => {
