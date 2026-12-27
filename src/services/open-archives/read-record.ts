@@ -60,6 +60,24 @@ function dict(v: unknown): Obj {
   const r = obj.safeParse(v);
   return r.success ? r.data : {};
 }
+/**
+ * An age as the archive words it. Without a literal, years alone stay a bare number and any other
+ * unit is named, so an infant's age can't be read as years.
+ */
+function personAge(value: unknown) {
+  const age = dict(value);
+  const literal = displayOptional(typeof value === 'string' ? value : age.PersonAgeLiteral);
+  if (literal) return literal;
+  const parts = Object.entries(age).flatMap(([field, amount]) => {
+    const unit = /^PersonAge([A-Z][a-z]+)s$/u.exec(field)?.[1]?.toLowerCase();
+    const count = displayOptional(amount);
+    return unit && count ? [{ unit, count }] : [];
+  });
+  const [only] = parts;
+  if (parts.length === 1 && only?.unit === 'year') return only.count;
+  const worded = parts.map(({ unit, count }) => `${count} ${unit}${count === '1' ? '' : 's'}`);
+  return worded.join(', ') || undefined;
+}
 function a2aDate(value: unknown) {
   const date = dict(value);
   return recordDate(date.Year, date.Month, date.Day, displayOptional(date.LiteralDate ?? value));
@@ -166,10 +184,7 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
     const roles = data.RelationEP.filter((r) => id !== undefined && r.PersonKeyRef === id)
       .map((r) => label(r.RelationType, relationLabels))
       .filter(Boolean);
-    const ageNode = dict(p.Age);
-    const age = displayOptional(
-      ageNode.PersonAgeLiteral ?? (typeof p.Age === 'string' ? p.Age : undefined),
-    );
+    const age = personAge(p.Age);
     const profession = displayOptional(p.Profession);
     const residenceNode = dict(p.Residence);
     const residence = displayOptional(

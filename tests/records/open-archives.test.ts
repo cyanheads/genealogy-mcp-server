@@ -636,16 +636,31 @@ it('reports permanent HTTP failures without the requested name, upstream body or
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it.each(['120', 'Sun, 06 Nov 1994 08:49:37 GMT'])(
-  'preserves valid provider retry advice %s',
-  async (value) => {
-    mockFetch(() => new Response(null, { status: 403, headers: { 'Retry-After': value } }));
-    const result = await runToolContract(searchRecordsTool, {
+it.each([
+  [403, '120', 120],
+  [429, '120', 120],
+  [403, 'Sun, 01 Jan 2040 00:02:00 GMT', 120],
+  [429, 'Sun, 01 Jan 2040 00:02:00 GMT', 120],
+  [403, 'Sun, 06 Nov 1994 08:49:37 GMT', 0],
+])(
+  'reports HTTP %i retry advice %s in whole seconds without retrying',
+  async (status, value, seconds) => {
+    // The pacer keeps request times from this clock, so the pinned one needs its own instance.
+    vi.resetModules();
+    const { searchRecordsTool: isolatedSearchTool } = await import(
+      '../../src/mcp-server/tools/definitions/search-records.tool.js'
+    );
+    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2040, 0, 1) + 1);
+    const fetch = mockFetch(
+      () => new Response(null, { status, headers: { 'Retry-After': value } }),
+    );
+    const result = await runToolContract(isolatedSearchTool, {
       source: 'openarchieven',
       last_name: 'Fixture',
     });
-    expect(result.structuredContent).toMatchObject({ error: { data: { retryAfter: value } } });
-    expect(resultText(result)).toContain(value);
+    expect(result.structuredContent).toMatchObject({ error: { data: { retryAfter: seconds } } });
+    expect(resultText(result)).toContain(`retry after ${seconds} s`);
+    expect(fetch).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -1165,6 +1180,29 @@ it('surfaces normalized citation book/document_number/folio and person age/profe
   expect(parsed.persons?.[1]?.age).toBeUndefined();
   expect(parsed.persons?.[1]?.profession).toBeUndefined();
   expect(parsed.persons?.[1]?.residence).toBeUndefined();
+});
+
+it('reads an age recorded in units when the archive gives no literal age (#48)', async () => {
+  const ages: [attributes: unknown, age: string | undefined][] = [
+    [{ PersonAgeYears: '28' }, '28'],
+    [{ PersonAgeYears: '12½' }, '12½'],
+    [{ PersonAgeLiteral: '72 jaar', PersonAgeYears: '72' }, '72 jaar'],
+    [{ PersonAgeLiteral: '', PersonAgeYears: '40' }, '40'],
+    [{ PersonAgeMonths: '3' }, '3 months'],
+    [{ PersonAgeWeeks: '1' }, '1 week'],
+    [{ PersonAgeYears: '1', PersonAgeMonths: '6', PersonAgeDays: '' }, '1 year, 6 months'],
+    ['35', '35'],
+    [{ PersonAgeYears: '' }, undefined],
+    [undefined, undefined],
+  ];
+  mockFetch(() => ({
+    Source: {},
+    Person: ages.map(([Age], index) => ({ '@pid': `P${index}`, PersonName: 'Jan', Age })),
+  }));
+  const result = await runToolContract(getRecordTool, { record_id: 'rhl:fixture-48' });
+  expectParity(result);
+  const { persons } = getRecordTool.output.parse(result.structuredContent);
+  expect(persons?.map((person) => person.age)).toEqual(ages.map(([, age]) => age));
 });
 
 it('normalizes Open Archives place casing, retries on zero hits with a notice, and warns about archive spelling (#36)', async () => {
