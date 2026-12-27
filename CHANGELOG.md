@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.2](changelog/0.4.x/0.4.2.md) — 2026-12-27
+
+Record search grows from 21 to 62 sources: Swedish parish registers, soldiers and seafarers; Australian wills, immigration, convict and death indexes; Nova Scotia, Belgium, Catalonia and more US counties; and people freed from slave ships.
+
 ## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-25
 
 WikiTree descent lines, certainty statuses, and birth surnames; Open Archives facets, record fields, and place/query fixes; Socrata surname folding, US places, birth-year filters, and live as_of.
