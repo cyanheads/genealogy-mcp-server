@@ -3,7 +3,12 @@
  * @module services/odwb/tables
  */
 import { z } from '@cyanheads/mcp-ts-core';
-import { type GenealogyRecord, type RecordSource, vitalWindow } from '../genealogy/records.js';
+import {
+  type GenealogyRecord,
+  type RecordSource,
+  vitalGroup,
+  vitalWindow,
+} from '../genealogy/records.js';
 import { type FrenchDate, readFrenchDate } from './french-date.js';
 
 export const portal = 'www.odwb.be';
@@ -91,6 +96,7 @@ function defineTable(entry: TableDefinition): Table {
     read,
     ...(birthPlaceColumn && { birthPlaceColumn }),
     source: {
+      group: vitalGroup(entry.kind),
       window: vitalWindow(entry.kind),
       historical: entry.historical,
       pageLimit: entry.pageLimit,

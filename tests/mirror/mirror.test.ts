@@ -3,13 +3,30 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { defineMirror } from '@cyanheads/mcp-ts-core/mirror';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { findPersonTool } from '../../src/mcp-server/tools/definitions/find-person.tool.js';
+import { getRecordTool } from '../../src/mcp-server/tools/definitions/get-record.tool.js';
 import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 import { SourceIdentityError } from '../../src/services/mirror/download.js';
 import { buildMirror, verifyMirror } from '../../src/services/mirror/mirror-build.js';
-import { mirrorRoot, readJson } from '../../src/services/mirror/mirror-snapshot.js';
+import { openImmutableDatabase } from '../../src/services/mirror/mirror-query-worker.js';
+import { readMirrorRows } from '../../src/services/mirror/mirror-reader.js';
+import { getMirrorRecord } from '../../src/services/mirror/mirror-service.js';
+import {
+  mirrorRoot,
+  readJson,
+  registerSourceHook,
+} from '../../src/services/mirror/mirror-snapshot.js';
+import {
+  sourceStore,
+  verifyStore,
+  writeCaseRecords,
+} from '../../src/services/mirror/mirror-store.js';
+import { formatFileCheckpoint, toRecordRow } from '../../src/services/mirror/mirror-sync.js';
+import { manifestTokens, nameTokens, surnameIndex } from '../../src/services/mirror/name-tokens.js';
 import { expectInvalid, expectParity, resultText } from '../records/fixtures.js';
 import {
   csv,
@@ -66,7 +83,7 @@ it.each([
 it('publishes all stores and applies FTS, policy, exact count and stable pagination before formatting', async () => {
   const archive = fixtureArchive();
   const manifest = await buildMirror('refresh', signal());
-  expect(Object.keys(manifest.sources)).toHaveLength(18);
+  expect(Object.keys(manifest.sources)).toHaveLength(37);
   expect(manifest.sources.oh_births).toMatchObject({
     total: 10,
     fileCounts: expect.arrayContaining([{ input: 10, accepted: 7, excluded: 3 }]),
@@ -176,8 +193,49 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
   });
   expectParity(separateParties);
   expect(separateParties.structuredContent).toMatchObject({ total: 0, records: [] });
+
+  // Spot-check newly wired Wave 3 mirror sources end-to-end through MCP search and get_record.
+  const naraManifest = await runToolContract(searchRecordsTool, {
+    source: 'us_german_arrivals',
+    manifest_id: '41662',
+  });
+  expectParity(naraManifest);
+  expect(naraManifest.structuredContent).toMatchObject({
+    total: 1,
+    records: [{ persons: [{ name: 'JOHANN SCHMIDT', role: 'passenger' }] }],
+  });
+
+  const opgaafCrossParty = await runToolContract(searchRecordsTool, {
+    source: 'za_cape_opgaaf',
+    first_name: 'Izaak',
+    last_name: 'Botha',
+  });
+  expectParity(opgaafCrossParty);
+  expect(opgaafCrossParty.structuredContent).toMatchObject({ total: 0, records: [] });
+
+  const courtCase = await runToolContract(getRecordTool, {
+    record_id: 'se_medelstad_court:668002',
+  });
+  expectParity(courtCase);
+  expect(getRecordTool.output.parse(courtCase.structuredContent)).toMatchObject({
+    source: 'se_medelstad_court',
+    found: true,
+  });
+
+  const ssdiHit = await runToolContract(searchRecordsTool, {
+    source: 'us_ssdi',
+    last_name: 'Doe',
+    place: 'New York',
+  });
+  expectParity(ssdiHit);
+  expect(ssdiHit.structuredContent).toMatchObject({
+    total: 1,
+    records: [{ persons: [{ name: 'JOHN DOE', role: 'decedent' }] }],
+  });
+  expect(resultText(ssdiHit)).not.toContain('123456789');
+
   expect(archive.downloads).toHaveLength(downloadsBeforeSearch);
-}, 15_000);
+}, 30_000);
 
 it('serves local opt-out only over stdio and marks provisional Missouri rows', async () => {
   fixtureArchive();
@@ -209,7 +267,7 @@ it('serves local opt-out only over stdio and marks provisional Missouri rows', a
   const suppressed = await runToolContract(searchRecordsTool, { ...ohio, first_name: 'OH HIDDEN' });
   expectParity(suppressed);
   expect(suppressed.structuredContent).toMatchObject({ total: 0, records: [] });
-}, 15_000);
+}, 30_000);
 
 it('resumes an interrupted first generation and atomically replaces it only after identity checks', async () => {
   const archive = fixtureArchive();
@@ -606,4 +664,449 @@ it('searches the New South Wales indexes and discloses the surnames they lack (#
   expect((await search({ ...smith, place: 'Asia' })).total).toBe(0);
   // Six of the seven files hold the fixture's other convict, all read under one source.
   expect((await search({ ...convicts, last_name: 'Mellor', ship: 'Surry' })).total).toBe(6);
+}, 20_000);
+
+it('attaches details.publisher to mirrored search results on existing snapshots without rebuild (#87)', async () => {
+  fixtureArchive();
+  await buildMirror('refresh', signal());
+  const result = await runToolContract(searchRecordsTool, {
+    source: 'nsw_estates',
+    last_name: 'Smith',
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    total: 1,
+    records: [
+      {
+        details: {
+          publisher: 'Museums of History NSW',
+          release: { file: 'deceased-estates.csv' },
+        },
+      },
+    ],
+  });
+  expect(resultText(result)).toContain('Museums of History NSW');
+}, 15_000);
+
+it('keeps 0.4.2 snapshots readable with accurate hi_marriages privacy_year_to 1925 until selective rebuild (#50, #53, #85)', async () => {
+  const archive = fixtureArchive();
+  await buildMirror('refresh', signal());
+  // Simulate a 0.4.2 manifest: global cutoff 1926, no per-source cutoff/parentCutoff/sourceVersion.
+  const activeGen = readJson(join(mirrorRoot(), 'active.json')) as string;
+  const manifestPath = join(mirrorRoot(), activeGen, 'manifest.json');
+  const legacy = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+    cutoff?: number;
+    sources: Record<string, Record<string, unknown>>;
+  };
+  legacy.cutoff = 1926;
+  for (const entry of Object.values(legacy.sources)) {
+    delete entry.cutoff;
+    delete entry.parentCutoff;
+    delete entry.sourceVersion;
+  }
+  await writeFile(manifestPath, `${JSON.stringify(legacy, null, 2)}\n`);
+
+  // While on the 0.4.2 snapshot, hi_marriages reports privacy_year_to: 1925 & year_to: 1925, and rejects 1926.
+  const refsBefore = await runToolContract(listReferenceTool, {
+    topic: 'sources',
+    filter: 'hi_marriages',
+  });
+  expectParity(refsBefore);
+  expect(refsBefore.structuredContent).toMatchObject({
+    data: [
+      expect.objectContaining({
+        id: 'hi_marriages',
+        ready: true,
+        year_to: 1925,
+        privacy_year_to: 1925,
+        published_year_to: 2023,
+      }),
+    ],
+  });
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'hi_marriages',
+      last_name: 'Bride',
+      year_from: 1926,
+    }),
+    '1925',
+    'years_outside_privacy',
+  );
+
+  // buildMirror('init') rebuilds ONLY hi_marriages, mn_deaths, vt_deaths, and se_deaths — reusing va_birls and all other 14 stores!
+  const downloadsBefore = archive.downloads.length;
+  const publisherReadsBefore = archive.publisherReads.length;
+  const rebuilt = await buildMirror('init', signal());
+  expect(rebuilt.sources.va_birls?.storage).toBe(legacy.sources.va_birls?.storage);
+  expect(rebuilt.sources.oh_births?.storage).toBe(legacy.sources.oh_births?.storage);
+  expect(rebuilt.sources.mo_births?.storage).toBe(legacy.sources.mo_births?.storage);
+  expect(rebuilt.sources.se_seafarers?.storage).toBe(legacy.sources.se_seafarers?.storage);
+  expect(rebuilt.sources.hi_marriages?.storage).not.toBe(legacy.sources.hi_marriages?.storage);
+  expect(rebuilt.sources.mn_deaths?.storage).not.toBe(legacy.sources.mn_deaths?.storage);
+  expect(rebuilt.sources.vt_deaths?.storage).not.toBe(legacy.sources.vt_deaths?.storage);
+  expect(rebuilt.sources.se_deaths?.storage).not.toBe(legacy.sources.se_deaths?.storage);
+  const redownloadedIa = archive.downloads.slice(downloadsBefore);
+  expect(redownloadedIa.some((name) => name.includes('BIRLS'))).toBe(false);
+  expect(redownloadedIa.some((name) => name.includes('Ohio_Birth'))).toBe(false);
+  expect(redownloadedIa.some((name) => name.includes('Hawaii_marriage'))).toBe(true);
+  expect(redownloadedIa.some((name) => name.includes('Minnesota_Death'))).toBe(true);
+  expect(redownloadedIa.some((name) => name.includes('Vermont_Death'))).toBe(true);
+  // Fixture publisher files are read once to hash in verifySourceFiles, and a second time ONLY for rebuilt se_deaths.
+  const pubCounts = new Map<string, number>();
+  for (const name of archive.publisherReads.slice(publisherReadsBefore)) {
+    pubCounts.set(name, (pubCounts.get(name) ?? 0) + 1);
+  }
+  expect(pubCounts.get('Doda_csv.zip')).toBe(2);
+  for (const [name, count] of pubCounts) {
+    if (name !== 'Doda_csv.zip') expect(count, name).toBe(1);
+  }
+
+  // After rebuild, hi_marriages reports privacy_year_to: 1941, serves 1935, and still withholds 1942.
+  const refsAfter = await runToolContract(listReferenceTool, {
+    topic: 'sources',
+    filter: 'hi_marriages',
+  });
+  expectParity(refsAfter);
+  expect(refsAfter.structuredContent).toMatchObject({
+    data: [
+      expect.objectContaining({
+        id: 'hi_marriages',
+        ready: true,
+        year_to: 1941,
+        privacy_year_to: 1941,
+        published_year_to: 2023,
+      }),
+    ],
+  });
+  const hi1935 = await runToolContract(searchRecordsTool, {
+    source: 'hi_marriages',
+    last_name: 'Bride',
+    year_from: 1930,
+    year_to: 1941,
+  });
+  expectParity(hi1935);
+  expect(hi1935.structuredContent).toMatchObject({
+    total: 1,
+    records: [
+      { persons: [{ name: 'MidCentury Bride', role: 'bride' }], event_date: { year: 1935 } },
+    ],
+  });
+
+  // mn_deaths matches maiden name and projects parents + widowed spouse; vt_deaths projects father_surname.
+  const mnMaiden = await runToolContract(searchRecordsTool, {
+    source: 'mn_deaths',
+    last_name: 'Maiden',
+  });
+  expectParity(mnMaiden);
+  expect(mnMaiden.structuredContent).toMatchObject({
+    total: 5,
+    records: expect.arrayContaining([
+      expect.objectContaining({
+        persons: [
+          { name: 'Fixture Person', role: 'decedent' },
+          { name: 'Arthur Maiden', role: 'father' },
+          { name: 'Late Spouse', role: 'spouse' },
+        ],
+        details: expect.objectContaining({
+          publisher: 'Minnesota Department of Health; Reclaim the Records',
+          maiden_name: 'Maiden',
+        }),
+      }),
+    ]),
+  });
+  const vtHit = await runToolContract(searchRecordsTool, {
+    source: 'vt_deaths',
+    last_name: 'Person',
+  });
+  expectParity(vtHit);
+  expect(vtHit.structuredContent).toMatchObject({
+    total: 1,
+    records: [
+      {
+        details: {
+          publisher: 'Vermont Department of Health; Reclaim the Records',
+          father_surname: 'St. George',
+        },
+      },
+    ],
+  });
+}, 20_000);
+
+it('attaches details.publisher on mirrored outcomes in genealogy_find_person (#87)', async () => {
+  fixtureArchive();
+  await buildMirror('refresh', signal());
+  const discovery = await runToolContract(findPersonTool, {
+    last_name: 'Smith',
+    sources: ['nsw_estates'],
+  });
+  expectParity(discovery);
+  expect(discovery.structuredContent).toMatchObject({
+    records: [
+      {
+        source: 'nsw_estates',
+        status: 'ok',
+        rows: [
+          {
+            details: {
+              publisher: 'Museums of History NSW',
+              release: { file: 'deceased-estates.csv' },
+            },
+          },
+        ],
+      },
+    ],
+  });
+  expect(resultText(discovery)).toContain('Museums of History NSW');
+}, 15_000);
+
+it('supports Wave 3 core primitives: manifest_id tokens, same-party FTS isolation, case_records lookup, and source hooks (#60, #66, #68, #70, #71)', async () => {
+  // 1. manifest_id tokens stay distinct from voyage_id and plain place tokens.
+  const manifestHex = manifestTokens('M-1042');
+  expect(manifestHex.every((token) => token.startsWith('m'))).toBe(true);
+  expect(manifestHex).not.toEqual(nameTokens('M-1042'));
+
+  // 2. Multi-party store (`record_parties` + `record_parties_fts`) enforces same-party isolation,
+  // zero duplicate rows, pagination/total accuracy, upsert cleanup, and `case_records` reads.
+  const dbPath = join(directory, 'multiparty.sqlite');
+  const store = sourceStore(dbPath, { multiParty: true, caseRecords: true });
+  try {
+    const mirror = defineMirror({
+      name: 'test_multiparty',
+      store,
+      async *sync() {
+        const rows = [
+          toRecordRow(
+            0,
+            1,
+            {
+              first: '',
+              last: '',
+              parties: [
+                { first: nameTokens('Izaak').join(' '), last: surnameIndex('Delport') },
+                { first: nameTokens('Maria').join(' '), last: surnameIndex('Botha') },
+              ],
+              place: [...nameTokens('Stellenbosch'), ...manifestTokens('M-1042')].join(' '),
+              record: {
+                record_type: 'tax census',
+                persons: [
+                  { name: 'Izaak Delport', role: 'head' },
+                  { name: 'Maria Botha', role: 'wife' },
+                ],
+                event_date: { raw: '1750', year: 1750 },
+                event_place: 'Stellenbosch',
+                details: { birth_date: { raw: '1720', year: 1720 } },
+              },
+            },
+            true,
+          ),
+          // Two matching parties in one row must count and return ONCE (zero duplicate rows).
+          toRecordRow(
+            0,
+            2,
+            {
+              first: '',
+              last: '',
+              parties: [
+                { first: nameTokens('Jan').join(' '), last: surnameIndex('Botha') },
+                { first: nameTokens('Jan').join(' '), last: surnameIndex('Botha') },
+              ],
+              place: nameTokens('Stellenbosch').join(' '),
+              record: {
+                record_type: 'tax census',
+                persons: [
+                  { name: 'Jan Botha', role: 'head' },
+                  { name: 'Jan Botha', role: 'son' },
+                ],
+                event_date: { raw: '1755', year: 1755 },
+                event_place: 'Stellenbosch',
+                details: {},
+              },
+            },
+            true,
+          ),
+          // Single-party row without explicit `parties` auto-indexes into `record_parties`.
+          toRecordRow(
+            0,
+            3,
+            {
+              first: nameTokens('Willem').join(' '),
+              last: surnameIndex('Nel'),
+              place: nameTokens('Paarl').join(' '),
+              record: {
+                record_type: 'tax census',
+                persons: [{ name: 'Willem Nel', role: 'head' }],
+                event_date: { raw: '1760', year: 1760 },
+                event_place: 'Paarl',
+                details: {},
+              },
+            },
+            true,
+          ),
+        ];
+        yield {
+          records: rows,
+          cursor: JSON.stringify({ file: 1, ordinal: 0, accepted: 0 }),
+          checkpoint: formatFileCheckpoint([{ input: 3, accepted: 3 }]),
+        };
+      },
+    });
+    await mirror.runSync({ mode: 'init', signal: signal() });
+    expect(
+      await writeCaseRecords(store, [
+        {
+          recordId: 'test_court:42',
+          body: {
+            citation: { volume: 'A I:1' },
+            persons: [{ name: 'Per Svensson', role: 'plaintiff' }],
+          },
+        },
+      ]),
+    ).toBe(1);
+    await verifyStore(store, 'test_multiparty', 3, true);
+  } finally {
+    await store.close();
+  }
+  {
+    using inspected = openImmutableDatabase(dbPath);
+    const plan = inspected
+      .prepare('EXPLAIN QUERY PLAN DELETE FROM record_parties WHERE record_rowid = ?')
+      .all(1) as Array<{ detail: string }>;
+    expect(
+      plan.some((step) =>
+        /USING (?:COVERING )?INDEX record_parties_record_rowid/u.test(step.detail),
+      ),
+    ).toBe(true);
+  }
+
+  const f = (value: string) => `first_name : "${nameTokens(value).join(' ')}"`;
+  const l = (value: string) => `last_name : "${surnameIndex(value)}"`;
+  const p = (tokens: string[]) => `place : "${tokens.join(' ')}"`;
+
+  // Same-party hits: Izaak + Delport matches, Maria + Botha matches.
+  expect(
+    (
+      await readMirrorRows(
+        { path: dbPath, partyMatch: `${f('Izaak')} AND ${l('Delport')}`, limit: 10, offset: 0 },
+        signal(),
+      )
+    ).total,
+  ).toBe(1);
+  expect(
+    (
+      await readMirrorRows(
+        { path: dbPath, partyMatch: `${f('Maria')} AND ${l('Botha')}`, limit: 10, offset: 0 },
+        signal(),
+      )
+    ).total,
+  ).toBe(1);
+  // Cross-party miss: Izaak (party 1) + Botha (party 2) MUST NOT match!
+  expect(
+    (
+      await readMirrorRows(
+        { path: dbPath, partyMatch: `${f('Izaak')} AND ${l('Botha')}`, limit: 10, offset: 0 },
+        signal(),
+      )
+    ).total,
+  ).toBe(0);
+  // Duplicate-party dedup: two Jan Bothas in row 2 returns total 1, 1 row.
+  const dedup = await readMirrorRows(
+    { path: dbPath, partyMatch: `${f('Jan')} AND ${l('Botha')}`, limit: 10, offset: 0 },
+    signal(),
+  );
+  expect(dedup.total).toBe(1);
+  expect(dedup.rows).toHaveLength(1);
+  // Combined partyMatch + place/manifest_id + year + birthYear + offset past end.
+  expect(
+    (
+      await readMirrorRows(
+        {
+          path: dbPath,
+          partyMatch: `${f('Izaak')} AND ${l('Delport')}`,
+          match: `${p(nameTokens('Stellenbosch'))} AND ${p(manifestHex)}`,
+          yearFrom: 1749,
+          yearTo: 1751,
+          birthYearFrom: 1719,
+          birthYearTo: 1721,
+          limit: 10,
+          offset: 0,
+        },
+        signal(),
+      )
+    ).total,
+  ).toBe(1);
+  expect(
+    (
+      await readMirrorRows(
+        {
+          path: dbPath,
+          partyMatch: `${f('Izaak')} AND ${l('Delport')}`,
+          match: p(nameTokens('Paarl')),
+          limit: 10,
+          offset: 0,
+        },
+        signal(),
+      )
+    ).total,
+  ).toBe(0);
+  const pastEnd = await readMirrorRows(
+    { path: dbPath, partyMatch: `${f('Willem')} AND ${l('Nel')}`, limit: 1, offset: 2 },
+    signal(),
+  );
+  expect(pastEnd).toEqual({ total: 1, rows: [] });
+
+  // 3. `getMirrorRecord` through published snapshot: hit, miss, disabled, not_ready, plus `extraNotices` hook.
+  fixtureArchive();
+  registerSourceHook('vt_deaths', {
+    caseRecords: true,
+    afterSync: async (s) => {
+      await writeCaseRecords(s, [
+        {
+          recordId: 'vt_deaths:99',
+          body: {
+            citation: { archive: 'Vermont State Archives' },
+            persons: [{ name: 'Fixture Person', role: 'decedent' }],
+          },
+        },
+      ]);
+      return;
+    },
+    extraNotices: (_input, records) => (records.length > 0 ? ['Hook notice attached.'] : []),
+  });
+  try {
+    await buildMirror('refresh', signal());
+    const found = await getMirrorRecord('vt_deaths', 'vt_deaths:99', signal());
+    expect(found).toEqual({
+      source: 'vt_deaths',
+      record_id: 'vt_deaths:99',
+      found: true,
+      citation: {
+        publisher: 'Vermont Department of Health; Reclaim the Records',
+        archive: 'Vermont State Archives',
+      },
+      persons: [{ name: 'Fixture Person', role: 'decedent' }],
+    });
+    const missed = await getMirrorRecord('vt_deaths', 'vt_deaths:missing', signal());
+    expect(missed).toMatchObject({
+      source: 'vt_deaths',
+      record_id: 'vt_deaths:missing',
+      found: false,
+      guidance: expect.stringContaining('source=vt_deaths'),
+    });
+    const searched = await runToolContract(searchRecordsTool, {
+      source: 'vt_deaths',
+      last_name: 'Person',
+    });
+    expectParity(searched);
+    expect(searched.structuredContent).toMatchObject({
+      notices: expect.arrayContaining(['Hook notice attached.']),
+    });
+    vi.stubEnv('GENEALOGY_MIRROR_ENABLED', 'false');
+    await expect(getMirrorRecord('vt_deaths', 'vt_deaths:99', signal())).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'mirror_disabled' },
+    });
+  } finally {
+    // Clear the test hook from the shared registry.
+    registerSourceHook('vt_deaths', {});
+  }
 }, 20_000);

@@ -69,6 +69,8 @@ interface IndexBase extends Pick<RecordSource, 'pageLimit' | 'region' | 'sparseB
   firstYear?: number;
   /** SoQL that leaves out rows another source covers or the dataset repeats. */
   fixedFilter?: string;
+  /** Discovery group for a kind that is not a vital or probate record. */
+  group?: RecordSource['group'];
   id: string;
   kind: string;
   nycVital?: true;

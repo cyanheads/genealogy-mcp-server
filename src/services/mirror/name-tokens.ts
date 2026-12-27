@@ -31,7 +31,7 @@ export function surnameIndex(surname: string): string {
  * Terms other than whole words share an index column with them. Plain tokens are hexadecimal, so a leading
  * letter past `f` keeps each kind apart.
  */
-const marks = { ship: 's', voyage: 'v', sound: 'p', consonants: 'q' } as const;
+const marks = { ship: 's', voyage: 'v', manifest: 'm', sound: 'p', consonants: 'q' } as const;
 
 const marked = (kind: keyof typeof marks, value: string) =>
   nameTokens(value).map((token) => `${marks[kind]}${token}`);
@@ -41,6 +41,9 @@ export const shipTokens = (ship: string): string[] => marked('ship', ship);
 
 /** Index tokens for a voyage number, kept in the place column. */
 export const voyageTokens = (voyage: string): string[] => marked('voyage', voyage);
+
+/** Index tokens for a ship manifest identifier, kept in the place column. */
+export const manifestTokens = (manifest: string): string[] => marked('manifest', manifest);
 
 /** One token per word of a name, equal for spellings that sound alike. */
 export const soundTokens = (name: string): string[] =>

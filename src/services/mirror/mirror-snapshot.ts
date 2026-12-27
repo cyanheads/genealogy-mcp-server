@@ -6,14 +6,174 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { open, readdir, rename, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { MirrorStore, SyncGenerator } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
 import { getServerConfig, mirrorPath } from '../../config/server-config.js';
-import { mirrorSources } from './mirror-sources.js';
+import {
+  type GenealogyRecord,
+  historicalCutoffYear,
+  type RecordQuery,
+  type SourceDescriptor,
+} from '../genealogy/records.js';
+import type { MirrorQuery } from './mirror-query-worker.js';
+import { type MirrorFile, mirrorSources } from './mirror-sources.js';
+import { type ProjectedRow, protectedSource } from './project-row.js';
 import { lockSnapshot } from './snapshot-lock.js';
+
+export type FileRowsProducer = (
+  file: MirrorFile,
+  chunks: AsyncIterable<Uint8Array>,
+  context: {
+    auxiliaryFiles: readonly MirrorFile[];
+    cutoff: number | undefined;
+    fileIndex: number;
+    kind: string;
+    signal: AbortSignal;
+    store: MirrorStore;
+  },
+) => AsyncIterable<ProjectedRow | undefined>;
+
+/** Optional per-source build, storage, and query hooks for custom or multi-table mirror sources. */
+export interface SourceStoreHook {
+  /** Optional post-sync step (such as BIRLS overlap collapse) whose stats persist on the snapshot. */
+  afterSync?: (
+    store: MirrorStore,
+    signal: AbortSignal,
+  ) => Promise<Record<string, number> | undefined>;
+  /** Auxiliary reference files verified alongside primary files and passed into sync. */
+  auxiliaryFiles?: (cutoff: number | undefined) => readonly MirrorFile[];
+  /** Custom query translator for stores using a dedicated compact schema (`storeKind` / `workerPath`). */
+  buildQuery?: (input: RecordQuery, dbPath: string) => MirrorQuery;
+  /** Enable the `case_records` table for `genealogy_get_record` lookups. */
+  caseRecords?: boolean | undefined;
+  /** Custom SQLite store builder (defaults to `sourceStore(path, { caseRecords, multiParty })`). */
+  createStore?: (path: string) => MirrorStore;
+  /** Full custom `SyncGenerator` factory (e.g. two-pass streaming or compact columnar ingestion). */
+  createSync?: (context: {
+    auxiliaryFiles: readonly MirrorFile[];
+    cutoff: number | undefined;
+    descriptor: SourceDescriptor;
+    files: readonly MirrorFile[];
+    store: MirrorStore;
+  }) => SyncGenerator;
+  /** Optional source-specific search notices derived from the query and returned rows. */
+  extraNotices?: (input: RecordQuery, records: readonly GenealogyRecord[]) => string[];
+  /** Enable `record_parties` + `record_parties_fts` for same-party FTS isolation. */
+  multiParty?: boolean | undefined;
+  /** Optional one-time preparation run before streaming files (e.g. loading verified auxiliary lookup tables). */
+  prepareFiles?: (context: {
+    auxiliaryFiles: readonly MirrorFile[];
+    cutoff: number | undefined;
+    descriptor: SourceDescriptor;
+    files: readonly MirrorFile[];
+    signal: AbortSignal;
+    store: MirrorStore;
+  }) => Promise<void>;
+  /** Custom per-file row producer (replaces default CSV reading while keeping resume/retry/hashing). */
+  readFileRows?: FileRowsProducer;
+  /** Custom store verification replacing default `verifyStore` (e.g. compact columnar stores). */
+  verifyStore?: (
+    store: MirrorStore,
+    source: string,
+    total: number,
+    checkpointWal: boolean,
+  ) => Promise<void>;
+  /** Trusted compiled/source path to a custom query worker script for a compact store. */
+  workerPath?: string | undefined;
+}
+
+const sourceHooks = new Map<string, SourceStoreHook>();
+
+/** Register custom store, sync, verification, or query hooks for a mirror source. */
+export function registerSourceHook(sourceId: string, hook: SourceStoreHook): void {
+  sourceHooks.set(sourceId, hook);
+}
+
+/** Retrieve registered custom hooks for a mirror source, if any. */
+export function getSourceHook(sourceId: string): SourceStoreHook | undefined {
+  return sourceHooks.get(sourceId);
+}
+
+/** Sources that index several places for one entry, so each part of `Parish, County` matches on its own. */
+const severalPlaces = new Set([
+  'african_names',
+  'mn_deaths',
+  'nsw_convicts',
+  'nsw_estates',
+  'se_deaths',
+  'se_seafarers',
+  'se_soldiers',
+]);
+
+/** Register a mirror source whose place index holds several distinct places per entry. */
+export function registerSeveralPlaces(sourceId: string): void {
+  severalPlaces.add(sourceId);
+}
+
+/** Whether a mirror source indexes several distinct places per entry. */
+export function hasSeveralPlaces(sourceId: string): boolean {
+  return severalPlaces.has(sourceId);
+}
 
 export const schemaVersion = 1;
 export const policyVersion = 1;
 export const nameIndexVersion = 2;
+
+const sourceVersions = new Map<string, number>([
+  ['mn_deaths', 2],
+  ['vt_deaths', 2],
+  ['se_deaths', 2],
+]);
+
+/** Build-projection version for one mirror source (defaults to `1`, matching 0.4.2 manifests). */
+export function sourceVersion(id: string): number {
+  return sourceVersions.get(id) ?? 1;
+}
+
+/** Register a per-source projection version to trigger selective rebuilds for that source only. */
+export function registerSourceVersion(id: string, version: number): void {
+  sourceVersions.set(id, version);
+}
+
+/**
+ * Exclusive build-time event-year privacy cutoff (`year < cutoff`) for a protected mirror source
+ * under `withholdLiving: true`, derived from `historicalCutoffYear(kind) + 1` (`1942` for marriages
+ * and divorces, `1926` for births and other protected sources in 2026). Returns `undefined` when
+ * `withholdLiving` is false or the source is not row-gated by event year.
+ */
+export function sourceMirrorCutoff(
+  sourceId: string,
+  withholdLiving: boolean,
+  now = new Date(),
+): number | undefined {
+  if (!withholdLiving || !protectedSource(sourceId)) return undefined;
+  const descriptor = mirrorSources.find(({ id }) => id === sourceId);
+  if (!descriptor) return undefined;
+  return historicalCutoffYear(descriptor.kind, now) + 1;
+}
+
+/** Inclusive decedent birth-year cutoff (`current_utc_year - 85`, `1941` in 2026) for `mn_deaths` parents. */
+export function parentCutoffYear(now = new Date()): number {
+  return now.getUTCFullYear() - 85;
+}
+
+/** Per-source inclusive parent birth-year cutoff for sources that gate living parents at build time. */
+export function sourceParentCutoff(
+  sourceId: string,
+  withholdLiving: boolean,
+  now = new Date(),
+): number | undefined {
+  return withholdLiving && sourceId === 'mn_deaths' ? parentCutoffYear(now) : undefined;
+}
+
+/** Inclusive latest visible event year built into `manifest` for a protected mirror source. */
+export function builtSourceYearTo(manifest: Snapshot, sourceId: string): number | undefined {
+  if (!manifest.withholdLiving || !protectedSource(sourceId)) return undefined;
+  const entry = Object.hasOwn(manifest.sources, sourceId) ? manifest.sources[sourceId] : undefined;
+  if (!entry) return undefined;
+  const exclusive = entry.cutoff ?? manifest.cutoff;
+  return exclusive === undefined ? undefined : exclusive - 1;
+}
 
 const generationSchema = z.string().regex(/^generation-[0-9a-f-]{36}$/);
 const fileSchema = z.object({
@@ -32,7 +192,13 @@ const sourceSnapshotSchema = z.object({
   total: z.number().int().positive(),
   asOf: z.iso.date(),
   nameIndexVersion: z.number().int().positive().optional(),
+  sourceVersion: z.number().int().positive().optional(),
+  /** Exclusive build-time event-year privacy cutoff (`historicalCutoffYear(kind) + 1`). */
+  cutoff: z.number().int().optional(),
+  /** Inclusive build-time parent birth-year cutoff (`current_utc_year - 85`) for `mn_deaths`. */
+  parentCutoff: z.number().int().optional(),
   files: z.array(fileSchema).min(1),
+  auxiliaryFiles: z.array(fileSchema).optional(),
   fileCounts: z
     .array(
       z.object({
@@ -86,7 +252,7 @@ export function readSnapshot(
   }
 }
 
-/** A generation's manifest, limited to the sources whose stores are on disk. */
+/** A generation's manifest, limited to the policy-compatible sources whose stores are on disk. */
 function readGeneration(
   root: string,
   generation: string,
@@ -94,13 +260,24 @@ function readGeneration(
 ): Snapshot | undefined {
   const manifest = snapshotSchema.safeParse(readJson(join(root, generation, 'manifest.json')));
   if (!manifest.success || manifest.data.withholdLiving !== withholdLiving) return undefined;
+  const now = new Date();
+  const defaultMaxCutoff = historicalCutoffYear('birth', now) + 1;
   const { cutoff } = manifest.data;
-  if (withholdLiving && (cutoff === undefined || cutoff > new Date().getUTCFullYear() - 100))
-    return undefined;
+  if (withholdLiving && (cutoff === undefined || cutoff > defaultMaxCutoff)) return undefined;
+  const maxParentCutoff = parentCutoffYear(now);
   const sources = Object.fromEntries(
-    Object.entries(manifest.data.sources).filter(([id, { storage }]) =>
-      statSync(join(root, storage, `${id}.sqlite`), { throwIfNoEntry: false })?.isFile(),
-    ),
+    Object.entries(manifest.data.sources).filter(([id, entry]) => {
+      if (!statSync(join(root, entry.storage, `${id}.sqlite`), { throwIfNoEntry: false })?.isFile())
+        return false;
+      if (!withholdLiving) return true;
+      const allowedCutoff = sourceMirrorCutoff(id, true, now);
+      if (allowedCutoff !== undefined) {
+        const builtCutoff = entry.cutoff ?? cutoff;
+        if (builtCutoff === undefined || builtCutoff > allowedCutoff) return false;
+      }
+      if (entry.parentCutoff !== undefined && entry.parentCutoff > maxParentCutoff) return false;
+      return true;
+    }),
   );
   return Object.keys(sources).length > 0 ? { ...manifest.data, sources } : undefined;
 }

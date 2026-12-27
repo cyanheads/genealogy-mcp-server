@@ -60,7 +60,7 @@ const surnamePattern = (surname: string) =>
   `\\m(${[...new Set(surnameSpacings(surname).map(anyGap))].join('|')})\\M`;
 
 /** Text without apostrophes and the accents these indexes use. The patterns ignore case. */
-const plain = (column: string) => `translate(${column},'ÄÅÉÖØÜ\`''','AAEOOU')`;
+const plain = (column: string) => `translate(${column},'ÄÅÉÖØÜ\`''’','AAEOOU')`;
 const matches = (column: string, pattern: string) => `${plain(column)} ~* '${pattern}'`;
 
 /** What introduces another name of the person in the notes: `or SMYTH`, `alias John SMITH`, `see SMYTHE`. */
@@ -79,7 +79,7 @@ function nameQuery({ first_name: first, last_name: last }: RecordQuery) {
 
 const fourDigits = (year: number) => String(Math.min(9999, Math.max(0, year))).padStart(4, '0');
 
-/** Years are compared as four-digit text. A blank year sorts before any, so a range leaves it out. */
+/** Years are compared as four-digit text. Blank or missing years sort out or evaluate NULL. */
 function yearClause(
   { year_from: from, year_to: to }: RecordQuery,
   cutoff: number | undefined,
@@ -88,7 +88,10 @@ function yearClause(
   if (from === undefined && to === undefined && cutoff === undefined) return [];
   const first = fourDigits(from ?? 0);
   const last = fourDigits(Math.min(to ?? 9999, cutoff ?? 9999));
-  return [spans ? `y<='${last}' AND z>='${first}'` : `y BETWEEN '${first}' AND '${last}'`];
+  if (!spans) return [`y BETWEEN '${first}' AND '${last}'`];
+  return [
+    `y<='${last}' AND z>='${first}'${cutoff === undefined ? '' : ` AND z<='${fourDigits(cutoff)}'`}`,
+  ];
 }
 
 /** Someone aged `a` in year `y` was born in year `y - a` or the one before. */
@@ -100,8 +103,9 @@ function birthClause({ birth_year_from: from, birth_year_to: to }: RecordQuery) 
 }
 
 const text = (column: string) => `"${column}"::text`;
-/** The first four-digit number of a date column. */
-const yearOf = (column: string) => `regexp_replace(${text(column)},'^.*?(\\d{4}).*$','\\1')`;
+/** The first four-digit number of a text or date column, or NULL when none is present. */
+const yearOf = (column: string) =>
+  `CASE WHEN ${text(column)} ~ '\\d{4}' THEN regexp_replace(${text(column)},'^.*?(\\d{4}).*$','\\1') END`;
 
 /** The rows of every table under short common names. Only filtered columns are selected, to keep the address short. */
 function unionOf(group: TableGroup, input: RecordQuery, spans: boolean) {
@@ -110,15 +114,25 @@ function unionOf(group: TableGroup, input: RecordQuery, spans: boolean) {
   const optional = (column: string | undefined) => (column ? text(column) : 'NULL');
   return group.tables
     .map(({ id, columns }, position) => {
-      const { age, given, notes, ship, span, surname, year } = columns;
+      const { age, given, notes, ship, span, surname, year, yearFrom } = columns;
+      const startYear = span
+        ? `coalesce(${yearOf(span[0])},${yearOf(span[1])})`
+        : yearFrom
+          ? yearOf(yearFrom)
+          : optional(year);
+      const endYear = span
+        ? `coalesce(${yearOf(span[1])},${yearOf(span[0])})`
+        : yearFrom
+          ? yearOf(yearFrom)
+          : optional(year);
       const selected = [
         `${position} t`,
         '_id',
         `${text(surname)} l`,
         `${text(given)} g`,
         `${optional(notes)} m`,
-        `${span ? yearOf(span[0]) : optional(year)} y`,
-        ...(spans ? [`${span ? yearOf(span[1]) : optional(year)} z`] : []),
+        `${startYear} y`,
+        ...(spans ? [`${endYear} z`] : []),
         ...(byShip ? [`${optional(ship)} s`] : []),
         ...(byBirth ? [`${optional(age)} a`] : []),
         'row_to_json(x) r',
@@ -157,9 +171,9 @@ function cell(row: Row, column: string) {
 const optionalCell = (row: Row, column: string | undefined) =>
   column === undefined ? '' : cell(row, column);
 
-/** `1886/08/03`, `1939-05-28T00:00:00` or `28/05/1939`, day first. */
+/** `1886/08/03`, `1939-05-28T00:00:00`, `1901-09-17 00:00:00` or `28/05/1939`, day first. */
 function readDate(raw: string): GenealogyDate {
-  const stated = raw.replace(/T00:00:00$/u, '');
+  const stated = raw.replace(/[T ]00:00:00$/u, '');
   const dayFirst = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u.exec(stated);
   const [, day = '', month = '', year = ''] = dayFirst ?? [];
   const iso = dayFirst
@@ -171,25 +185,36 @@ function readDate(raw: string): GenealogyDate {
 /** The event date with the year the index files it under, which is the year a search filters on. */
 function eventDate(row: Row, columns: Columns): GenealogyDate | undefined {
   const indexed = optionalCell(row, columns.year);
-  const year = /^\d{4}$/u.test(indexed) ? Number(indexed) : undefined;
+  const extracted = /(\d{4})/u.exec(optionalCell(row, columns.yearFrom))?.[1];
+  const yearText = /^\d{4}$/u.test(indexed) ? indexed : extracted;
+  const year = yearText ? Number(yearText) : undefined;
   const raw = optionalCell(row, columns.date);
-  if (!raw) return year === undefined ? undefined : { raw: indexed, year };
+  if (!raw)
+    return year === undefined || yearText === undefined ? undefined : { raw: yearText, year };
   const date = readDate(raw);
   if (year === undefined || date.year === year) return date;
   return { raw: date.raw, year, status: `indexed under ${year}` };
 }
 
 /** The dates of a file. Whole years come as 1 January to 31 December, or as 1 January twice. */
-function fileDate(row: Row, [startColumn, endColumn]: NonNullable<Columns['span']>): GenealogyDate {
-  const start = readDate(cell(row, startColumn));
-  const end = readDate(cell(row, endColumn));
+function fileDate(
+  row: Row,
+  [startColumn, endColumn]: NonNullable<Columns['span']>,
+): GenealogyDate | undefined {
+  const startRaw = cell(row, startColumn);
+  const endRaw = cell(row, endColumn);
+  if (!startRaw && !endRaw) return undefined;
+  if (!startRaw) return readDate(endRaw);
+  if (!endRaw) return readDate(startRaw);
+  const start = readDate(startRaw);
+  const end = readDate(endRaw);
   const wholeYears =
     start.month === 1 && start.day === 1 && (end.day === 1 ? end.month === 1 : end.month === 12);
   const [from, to] = wholeYears ? [String(start.year), String(end.year)] : [start.raw, end.raw];
   if (from === to) return wholeYears ? { raw: from, year: start.year } : start;
   return {
     raw: `${from} to ${to}`,
-    ...(start.year === end.year && { year: start.year }),
+    ...(start.year !== undefined && start.year === end.year && { year: start.year }),
     status: 'span of the file or volume',
   };
 }
@@ -201,13 +226,15 @@ const hiddenLabels = new Set([
   'digital_image_id',
   'full_text',
   'id',
+  'index_description',
   'item_id',
   'new_pr_id',
   'prev_item_id',
+  'qsa_item_id',
   'year',
 ]);
 
-/** `QSA Ref` as `archive_reference`, `Dept No` as `dept_number`, `Mfilm No` as `microfilm`. */
+/** `QSA Ref` as `archive_reference`, `Dept No` as `dept_number`, `Mfilm No` or `M/film no` as `microfilm`. */
 function labelOf(column: string) {
   const label = column
     .toLowerCase()
@@ -216,7 +243,9 @@ function labelOf(column: string) {
   if (label === 'qsa_ref') return 'archive_reference';
   if (label === 'series_id') return 'series';
   if (label === 'index_name') return 'index';
-  return label.replace(/^m(?:icro)?film(?:_no)?/u, 'microfilm').replace(/(?<![a-z])no$/u, 'number');
+  return label
+    .replace(/^m(?:icro|_)?film(?:_no)?/u, 'microfilm')
+    .replace(/(?<![a-z])no$/u, 'number');
 }
 
 function details(group: TableGroup, { columns }: Table, row: Row, event?: GenealogyDate) {
@@ -250,7 +279,9 @@ function toRecord(group: TableGroup, table: Table, row: Row): GenealogyRecord {
   const { columns, place } = table;
   const { descriptor } = group.source;
   const event = columns.span ? fileDate(row, columns.span) : eventDate(row, columns);
-  const item = /(\d+)$/u.exec(cell(row, columns.link))?.[1];
+  const item =
+    /(\d+)$/u.exec(cell(row, columns.link))?.[1] ??
+    (row['Item ID'] !== undefined ? /(\d+)$/u.exec(cell(row, 'Item ID'))?.[1] : undefined);
   const name = [cell(row, columns.given), cell(row, columns.surname)].filter(Boolean).join(' ');
   return {
     record_type: table.recordType ?? descriptor.kind,

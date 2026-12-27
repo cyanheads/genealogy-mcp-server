@@ -3,9 +3,11 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getRecordTool } from '../../src/mcp-server/tools/definitions/get-record.tool.js';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
+import { patronymStem, prefixTerm, terms } from '../../src/services/riksarkivet/name-terms.js';
 import { expectInvalid, expectParity, mockFetch, search } from './fixtures.js';
 
 const cutoff = new Date().getUTCFullYear() - 101;
+const marriageCutoff = new Date().getUTCFullYear() - 85;
 
 beforeEach(() => {
   vi.stubEnv('MCP_TRANSPORT_TYPE', 'stdio');
@@ -33,6 +35,8 @@ type Item = ReturnType<typeof item>;
 function serve(pick: (filters: Metadata) => Item[]) {
   const requests: { path: string; filters: Metadata }[] = [];
   mockFetch((url) => {
+    if (url.origin !== 'https://data.riksarkivet.se')
+      return new Response('unexpected origin', { status: 404 });
     const filters = Object.fromEntries(url.searchParams);
     requests.push({ path: `${url.host}${url.pathname}`, filters });
     const found = pick(filters);
@@ -120,8 +124,23 @@ it('finds a child by given name and patronymic', async () => {
 
 it.each([
   ['Nilson', 'nils*'],
-  ['Nielsen', 'niels*'],
+  ['Nielsen', 'nils*'],
+  ['Nielsson', 'nils*'],
+  ['Nelson', 'nils*'],
+  ['Nelsdotter', 'nils*'],
   ['NILSDOTTER', 'nils*'],
+  ['Erickson', 'erik*'],
+  ['Ericson', 'erik*'],
+  ['Ericsson', 'erik*'],
+  ['Carlsson', 'karl*'],
+  ['Carlsdotter', 'karl*'],
+  ['Christoffersson', 'kristoffer*'],
+  ['Christopherson', 'kristoffer*'],
+  ['Jacobsson', 'jakob*'],
+  ['Hendriksson', 'henrik*'],
+  ['Hendricksson', 'henrik*'],
+  ['Henricksson', 'henrik*'],
+  ['Fredricksson', 'fredrik*'],
   ['Svensson', 'sven*'],
   ['Johansson', 'johan*'],
   ['Olsson', 'olof*'],
@@ -205,6 +224,310 @@ it.each([
   const requests = serve(() => []);
   await search({ source: 'se_births', last_name });
   expect(requests[0]?.filters.fathers_name).toBe(fathers_name);
+});
+
+it('preserves existing patronymic stems, diacritics, standalone names, and non-folding controls', () => {
+  const patronymicCases: ReadonlyArray<readonly [string, string | undefined]> = [
+    // Existing fullStems
+    ['ersson', 'erik'],
+    ['ersdotter', 'erik'],
+    ['ohlsson', 'olof'],
+    ['olson', 'olof'],
+    ['olsen', 'olof'],
+    ['olsdotter', 'olof'],
+    ['pehrsson', 'per'],
+    ['pehrsdotter', 'per'],
+    // Existing namesInS (preserved verbatim when not in fullStems)
+    ['andersson', 'anders'],
+    ['larsson', 'lars'],
+    ['claesson', 'claes'],
+    ['claeson', 'claes'],
+    ['claesdotter', 'claes'],
+    ['classon', 'clas'],
+    ['klasson', 'klas'],
+    ['rasmusson', 'rasmus'],
+    ['thomasson', 'thomas'],
+    ['tobiasson', 'tobias'],
+    ['trulsson', 'truls'],
+    ['matsson', 'mats'],
+    ['mattsson', 'matts'],
+    ['hansson', 'hans'],
+    ['månsson', 'måns'],
+    ['jönsdotter', 'jöns'],
+    ['nilsson', 'nils'],
+    ['nilsdotter', 'nils'],
+    // Non-folding controls and distinct names
+    ['swensson', 'swen'],
+    ['gustafsson', 'gustaf'],
+    ['gustavsson', 'gustav'],
+    ['jonsson', 'jon'],
+    ['danielsson', 'daniel'],
+    ['derrickson', 'derrick'],
+    ['ulriksson', 'ulrik'],
+    ['benson', 'ben'],
+    ['pelson', 'pel'],
+    // Non-patronymic or too-short words
+    ['carl', undefined],
+    ['erick', undefined],
+    ['eric', undefined],
+    ['niels', undefined],
+    ['nels', undefined],
+    ['jacob', undefined],
+    ['christoffer', undefined],
+    ['christopher', undefined],
+    ['hendrik', undefined],
+    ['fredrick', undefined],
+    ['carlberg', undefined],
+    ['jason', undefined],
+    ['mason', undefined],
+    ['rosen', undefined],
+    ['son', undefined],
+    ['sson', undefined],
+    ['dotter', undefined],
+  ];
+  for (const [surname, expected] of patronymicCases) {
+    expect(patronymStem(surname), surname).toBe(expected);
+  }
+
+  // Diacritics, NFD normalization, and prefixTerm ae/oe rules
+  const termToPrefix: ReadonlyArray<readonly [string, string]> = [
+    ['Akesson', 'åke*'],
+    ['A\u030Akesson', 'åke*'],
+    ['Jönsson', 'joens*'],
+    ['Jo\u0308nsson', 'joens*'],
+    ['Jonsdotter', 'joens*'],
+    ['Borjesson', 'boerje*'],
+    ['Börjesson', 'boerje*'],
+    ['Goransson', 'goeran*'],
+    ['Sorensson', 'soeren*'],
+    ['Martensson', 'mårten*'],
+    ['Palsson', 'pål*'],
+    ['Mansdotter', 'måns*'],
+    ['Håkansson', 'håkan*'],
+  ];
+  for (const [input, expected] of termToPrefix) {
+    const [word] = terms(input).words;
+    expect(word).toBeDefined();
+    const stem = patronymStem(word ?? '');
+    expect(stem ? prefixTerm(stem) : undefined, input).toBe(expected);
+  }
+});
+
+it('keeps standalone given names and non-patronymic surnames unprefixed across birth and marriage searches', async () => {
+  const requests = serve(() => []);
+  const standaloneBirth = await search({
+    source: 'se_births',
+    first_name: 'Erick',
+    last_name: 'Carl',
+  });
+  expect(requests[0]?.filters).toMatchObject({ first_name: 'erick', fathers_name: 'carl' });
+  expect(standaloneBirth.notices).toContain(childNotice('the father’s name'));
+
+  const compoundBirth = await search({
+    source: 'se_births',
+    first_name: 'Carl',
+    last_name: 'Erickson Lind',
+  });
+  expect(requests[1]?.filters).toMatchObject({
+    first_name: 'carl',
+    fathers_name: 'erickson lind',
+  });
+  expect(compoundBirth.notices).toContain(childNotice('the father’s name'));
+
+  const controlBirth = await search({
+    source: 'se_births',
+    last_name: 'Claesson',
+  });
+  expect(requests[2]?.filters.fathers_name).toBe('claes*');
+  expect(controlBirth.notices).toContain(
+    childNotice('fathers with a given name or surname that starts with Claes'),
+  );
+
+  const marriagePage = await search({
+    source: 'se_marriages',
+    first_name: 'Carl',
+    last_name: 'Jacobsson',
+  });
+  expect(marriagePage.total).toBe(0);
+  expect(requests[3]?.filters.grooms_name).toBe('carl jacobsson');
+});
+
+it('reports empty results and offset past end cleanly on se_births', async () => {
+  serve(() => [item('HcyoOnly1', { date: '1855-03-10', childsName: 'Anna', parish: 'Ragunda' })]);
+  const pastEnd = await search({ source: 'se_births', last_name: 'Nilsson', offset: 20 });
+  expect(pastEnd).toMatchObject({ total: 1, records: [], has_more: false });
+  expect(pastEnd.notices).toContain('Offset is past the last visible match. Restart at offset 0.');
+
+  serve(() => []);
+  const empty = await search({ source: 'se_births', last_name: 'Lindqvist' });
+  expect(empty).toMatchObject({ total: 0, records: [], has_more: false });
+  expect(empty.notices).toContain(
+    'No matching entries in this index. Try a wider year range or fewer name or place filters.',
+  );
+});
+
+it('normalizes variant patronymic stems after restoring namesInS across all endings', () => {
+  const variantCases: ReadonlyArray<readonly [string, string]> = [
+    // niels / nels: namesInS restores trailing s before fullStems maps to nils
+    ['nielsen', 'nils'],
+    ['nielsson', 'nils'],
+    ['nielson', 'nils'],
+    ['nielsdotter', 'nils'],
+    ['nielsdatter', 'nils'],
+    ['nelson', 'nils'],
+    ['nelsson', 'nils'],
+    ['nelsen', 'nils'],
+    ['nelsdotter', 'nils'],
+    ['nelsdatter', 'nils'],
+    // erick / eric -> erik
+    ['erickson', 'erik'],
+    ['ericksson', 'erik'],
+    ['ericksen', 'erik'],
+    ['ericksdotter', 'erik'],
+    ['ericksdatter', 'erik'],
+    ['ericson', 'erik'],
+    ['ericsson', 'erik'],
+    ['ericsen', 'erik'],
+    ['ericsdotter', 'erik'],
+    ['eriksson', 'erik'],
+    ['erikson', 'erik'],
+    // carl -> karl
+    ['carlsson', 'karl'],
+    ['carlson', 'karl'],
+    ['carlsen', 'karl'],
+    ['carlsdotter', 'karl'],
+    ['carlsdatter', 'karl'],
+    // christoffer / christopher -> kristoffer
+    ['christoffersson', 'kristoffer'],
+    ['christofferson', 'kristoffer'],
+    ['christoffersen', 'kristoffer'],
+    ['christoffersdotter', 'kristoffer'],
+    ['christopherson', 'kristoffer'],
+    ['christophersson', 'kristoffer'],
+    ['christophersen', 'kristoffer'],
+    ['christophersdotter', 'kristoffer'],
+    // jacob -> jakob
+    ['jacobsson', 'jakob'],
+    ['jacobson', 'jakob'],
+    ['jacobsen', 'jakob'],
+    ['jacobsdotter', 'jakob'],
+    ['jacobsdatter', 'jakob'],
+    // hendrik / hendrick / henrick -> henrik
+    ['hendriksson', 'henrik'],
+    ['hendrikson', 'henrik'],
+    ['hendriksen', 'henrik'],
+    ['hendriksdotter', 'henrik'],
+    ['hendricksson', 'henrik'],
+    ['hendrickson', 'henrik'],
+    ['hendricksdotter', 'henrik'],
+    ['henricksson', 'henrik'],
+    ['henrickson', 'henrik'],
+    ['henricksen', 'henrik'],
+    ['henricksdotter', 'henrik'],
+    // fredrick -> fredrik
+    ['fredricksson', 'fredrik'],
+    ['fredrickson', 'fredrik'],
+    ['fredricksen', 'fredrik'],
+    ['fredricksdotter', 'fredrik'],
+  ];
+  for (const [surname, expected] of variantCases) {
+    expect(patronymStem(surname), surname).toBe(expected);
+  }
+  // Long non-matching s-runs stay linear and return undefined.
+  expect(patronymStem(`${'s'.repeat(10_000)}x`)).toBeUndefined();
+});
+
+it('matches captured birth records for variant patronymics across both output surfaces', async () => {
+  const erikHits = [
+    item('HcyoChOvigzDZ4oD3Ot', {
+      date: '1850-01-01',
+      childsName: 'Anna Sophia',
+      fathersName: 'Ersson, Salmon',
+      mothersName: 'Ersdotter, Lisa Christina',
+      parish: 'Ragunda',
+    }),
+    item('HcyoChOvigzCJ0pE3GnE0', {
+      date: '1850-02-01',
+      childsName: 'Anna',
+      fathersName: 'Ericsson, Lars',
+      mothersName: 'Hansdotter, Marna',
+      parish: 'Västra Kärrstorp',
+    }),
+  ];
+  const nilsHits = [
+    item('HcyoChOvigzCJCsDJav', {
+      date: '1850-01-02',
+      childsName: 'Anna Stina',
+      fathersName: 'Nilsson, Nils',
+      mothersName: 'Näslund, Stina',
+      parish: 'Vibyggerå',
+    }),
+  ];
+  // Sparse record from all_karl_star.json with mothersName omitted upstream.
+  const karlHits = [
+    item('HcyoChOvigzCJGqD38qD1', {
+      date: '1648-04-09',
+      childsName: 'Pernille',
+      fathersName: 'Carl',
+      parish: 'Osby',
+    }),
+  ];
+
+  const requests = serve((filters) => {
+    if (filters.fathers_name === 'erik*') return erikHits;
+    if (filters.fathers_name === 'nils*') return nilsHits;
+    if (filters.fathers_name === 'karl*') return karlHits;
+    return [];
+  });
+
+  const erickson = await search({
+    source: 'se_births',
+    first_name: 'Anna',
+    last_name: '  ERICKSON  ',
+    year_from: 1850,
+    year_to: 1870,
+  });
+  expect(erickson.total).toBe(2);
+  expect(erickson.records.map((r) => r.record_id)).toEqual([
+    'riksarkivet:HcyoChOvigzDZ4oD3Ot',
+    'riksarkivet:HcyoChOvigzCJ0pE3GnE0',
+  ]);
+  expect(erickson.notices).toEqual([
+    childNotice('fathers with a given name or surname that starts with Erik'),
+  ]);
+
+  const nelsdotter = await search({
+    source: 'se_births',
+    first_name: 'Anna',
+    last_name: '  NELSDOTTER  ',
+    year_from: 1850,
+    year_to: 1870,
+  });
+  expect(nelsdotter.total).toBe(1);
+  expect(nelsdotter.records[0]?.persons).toEqual([
+    { name: 'Anna Stina', role: 'child' },
+    { name: 'Nilsson, Nils', role: 'father' },
+    { name: 'Näslund, Stina', role: 'mother' },
+  ]);
+  expect(nelsdotter.notices).toEqual([
+    childNotice('fathers with a given name or surname that starts with Nils'),
+  ]);
+
+  const carlsson = await search({
+    source: 'se_births',
+    last_name: 'Carlsson',
+  });
+  expect(carlsson.total).toBe(1);
+  expect(carlsson.records[0]?.persons).toEqual([
+    { name: 'Pernille', role: 'child' },
+    { name: 'Carl', role: 'father' },
+  ]);
+  expect(carlsson.notices).toEqual([
+    childNotice('fathers with a given name or surname that starts with Karl'),
+  ]);
+
+  expect(requests).toHaveLength(3);
+  expect(requests.map((r) => r.filters.fathers_name)).toEqual(['erik*', 'nils*', 'karl*']);
 });
 
 it('sends operators and wildcards as plain words', async () => {
@@ -296,16 +619,17 @@ it.each([
 });
 
 it.each([
-  ['se_births', undefined],
-  ['se_births', 1950],
-  ['se_marriages', undefined],
-])('withholds recent %s on a protected server', async (source, year_to) => {
+  ['se_births', undefined, cutoff],
+  ['se_births', 1950, cutoff],
+  ['se_marriages', undefined, marriageCutoff],
+  ['se_marriages', 1950, marriageCutoff],
+])('withholds recent %s on a protected server', async (source, year_to, expectedCutoff) => {
   vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'true');
   const requests = serve(() => []);
   const page = await search({ source, last_name: 'Lindqvist', year_to });
-  expect(requests.every(({ filters }) => filters.year_max === String(cutoff))).toBe(true);
+  expect(requests.every(({ filters }) => filters.year_max === String(expectedCutoff))).toBe(true);
   expect(page.notices).toContain(
-    `Historical privacy filtering includes known event years through ${cutoff}.`,
+    `Historical privacy filtering includes known event years through ${expectedCutoff}.`,
   );
 });
 

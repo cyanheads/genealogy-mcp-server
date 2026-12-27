@@ -2,7 +2,7 @@
  * @fileoverview Registers the live Socrata indexes as record sources.
  * @module services/socrata/socrata-provider
  */
-import { type RecordProvider, vitalWindow } from '../genealogy/records.js';
+import { type RecordProvider, vitalGroup, vitalWindow } from '../genealogy/records.js';
 import { indexes, sourceDescriptor } from './indexes.js';
 import { searchIndex, socrataAsOf } from './search-index.js';
 
@@ -10,6 +10,7 @@ export const socrataProvider: RecordProvider = {
   provider: 'socrata',
   sources: indexes.map((index) => ({
     descriptor: sourceDescriptor(index),
+    group: index.group ?? vitalGroup(index.kind),
     window: index.window ?? vitalWindow(index.kind),
     pageLimit: index.pageLimit,
     historical: index.protectedEvent,

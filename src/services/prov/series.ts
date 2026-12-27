@@ -30,7 +30,7 @@ export interface Series {
 }
 
 type SeriesDefinition = Omit<Series, 'source'> &
-  Pick<RecordSource, 'historical' | 'pageLimit' | 'sparseBirthYears' | 'window'> & {
+  Pick<RecordSource, 'group' | 'historical' | 'pageLimit' | 'sparseBirthYears' | 'window'> & {
     description: string;
     id: string;
     kind: string;
@@ -79,6 +79,7 @@ function defineSeries(entry: SeriesDefinition): Series {
     ...(unlabeled && { unlabeled }),
     source: {
       descriptor,
+      group: entry.group,
       window: entry.window,
       historical: entry.historical,
       pageLimit: entry.pageLimit,
@@ -92,6 +93,7 @@ export const allSeries: readonly Series[] = [
   defineSeries({
     id: 'vic_probate',
     kind: 'probate',
+    group: 'probate',
     window: 'estate',
     pageLimit: 1000,
     numbers: [28, 7591, 17379, 7592, 7933],
@@ -109,6 +111,7 @@ export const allSeries: readonly Series[] = [
   defineSeries({
     id: 'vic_inquests',
     kind: 'inquest',
+    group: 'death',
     window: 'death',
     pageLimit: 1000,
     numbers: [24, 10010],
@@ -125,6 +128,7 @@ export const allSeries: readonly Series[] = [
   defineSeries({
     id: 'vic_arrivals',
     kind: 'passenger arrival',
+    group: 'migration',
     window: 'lifetime',
     pageLimit: 1100,
     numbers: [947],
@@ -141,6 +145,7 @@ export const allSeries: readonly Series[] = [
   defineSeries({
     id: 'vic_assisted_immigrants',
     kind: 'passenger arrival',
+    group: 'migration',
     window: 'lifetime',
     pageLimit: 1300,
     numbers: [14],
@@ -157,6 +162,7 @@ export const allSeries: readonly Series[] = [
   defineSeries({
     id: 'vic_departures',
     kind: 'passenger departure',
+    group: 'migration',
     window: 'lifetime',
     pageLimit: 1200,
     numbers: [948],
@@ -173,6 +179,7 @@ export const allSeries: readonly Series[] = [
   defineSeries({
     id: 'vic_prisoners',
     kind: 'prison register',
+    group: 'court',
     window: 'lifetime',
     historical: true,
     pageLimit: 1200,
@@ -191,6 +198,7 @@ export const allSeries: readonly Series[] = [
   defineSeries({
     id: 'vic_wards',
     kind: 'ward register',
+    group: 'other',
     window: 'lifetime',
     historical: true,
     pageLimit: 1100,
@@ -208,6 +216,7 @@ export const allSeries: readonly Series[] = [
   defineSeries({
     id: 'vic_teachers',
     kind: 'teacher record',
+    group: 'other',
     window: 'lifetime',
     historical: true,
     pageLimit: 1400,

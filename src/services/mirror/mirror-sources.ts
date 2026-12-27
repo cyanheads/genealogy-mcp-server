@@ -3,6 +3,35 @@
  * @module services/mirror/mirror-sources
  */
 import type { SourceDescriptor } from '../genealogy/records.js';
+import { capeColonyLayoutSignatures } from './cape-colony/fields.js';
+import { capeColonyFiles, capeColonySources } from './cape-colony/sources.js';
+import { bindLayoutSignatures } from './csv-rows.js';
+import { enslavedFiles, enslavedSource } from './enslaved/source.js';
+import { deWw1Files, deWw1Layouts, deWw1Source } from './germany/ww1-casualties.js';
+import { naraFiles, naraSources } from './nara/arrivals.js';
+import { naraLayoutSignatures } from './nara/code-tables.js';
+import { isPublisherItem } from './publisher-files.js';
+import { roWarDeadFiles, roWarDeadLayoutSignature, roWarDeadSource } from './romania/manifest.js';
+import { basqueFiles, basqueLayoutSignature, basqueSource } from './spain/basque-civil-war.js';
+import { medelstadFiles, medelstadLayoutSignature, medelstadSource } from './sweden/medelstad.js';
+import {
+  ostersundHospitalFiles,
+  ostersundHospitalLayoutSignature,
+  ostersundHospitalSource,
+} from './sweden/ostersund-hospital.js';
+import {
+  ostersundPrisonFiles,
+  ostersundPrisonLayoutSignature,
+  ostersundPrisonSource,
+} from './sweden/ostersund-prison.js';
+import {
+  vastraHaradFiles,
+  vastraHaradLayoutSignature,
+  vastraHaradSource,
+} from './sweden/vastra-harad.js';
+import { usSsdiFiles, usSsdiSource } from './us-ssdi/source.js';
+
+export { isPublisherItem };
 
 /** SHA-256 of the JSON array of the parsed headings, after CSV quote and BOM handling. */
 export const layoutSignatures = {
@@ -34,9 +63,21 @@ export const layoutSignatures = {
   se_seafarer_enrolment: '4b0a79fdfc6c1ea21a09f1d96ec9ce62b574c29b416310b1d0e450d7aa1d74d9',
   se_seafarer_voyage: '88c8d4a69840253a9d25f776027521caa9c62aec405d21dd005498db4cea8ac7',
   se_soldier: '80b519297708802883866ed4ac1c54d4151c1af54874752cae6b4c78c79dc561',
+  ...deWw1Layouts,
+  ...naraLayoutSignatures,
+  es_basque_civil_war: basqueLayoutSignature,
+  se_medelstad_court: medelstadLayoutSignature,
+  se_vastra_harad_court: vastraHaradLayoutSignature,
+  se_ostersund_prison: ostersundPrisonLayoutSignature,
+  se_ostersund_hospital: ostersundHospitalLayoutSignature,
+  ro_war_dead: roWarDeadLayoutSignature,
+  ...capeColonyLayoutSignatures,
 } as const;
 
+bindLayoutSignatures(layoutSignatures);
+
 export type Layout = keyof typeof layoutSignatures;
+export type MirrorLayout = Layout | 'enslaved_org' | 'us_ssdi';
 
 export interface MirrorFile {
   bytes: number;
@@ -47,7 +88,7 @@ export interface MirrorFile {
   date: string;
   /** Internet Archive item, or the `https://` folder on the publisher's own site that holds the file. */
   item: string;
-  layout: Layout;
+  layout: MirrorLayout;
   md5: string;
   /** Members of a zip archive to read, in order. Each starts with the layout's reviewed header. */
   members?: readonly string[];
@@ -57,9 +98,6 @@ export interface MirrorFile {
   source: string;
   startYear?: number;
 }
-
-/** Whether an item is a folder on a publisher's site instead of an Internet Archive item. */
-export const isPublisherItem = (item: string) => item.startsWith('https://');
 
 /** The page a reader can open for a file. */
 export const filePage = ({ item, page }: { item: string; page?: string | undefined }) =>
@@ -566,6 +604,17 @@ export const mirrorFiles: MirrorFile[] = [
       '600bbe1bf90d7690bad6efa1dcd6269b',
     ],
   ]),
+  ...deWw1Files,
+  ...naraFiles,
+  ...basqueFiles,
+  ...medelstadFiles,
+  ...vastraHaradFiles,
+  ...ostersundPrisonFiles,
+  ...ostersundHospitalFiles,
+  ...roWarDeadFiles,
+  ...capeColonyFiles,
+  ...enslavedFiles,
+  ...usSsdiFiles,
 ];
 
 /** Additional releases of the same sets, gated by their first potentially eligible year. */
@@ -847,13 +896,16 @@ const supplementaryFiles = [
   ]),
 ];
 
-/** Choose the full releases for local opt-out or the files eligible for the current January cutoff. */
-export function selectMirrorFiles(cutoff?: number): MirrorFile[] {
+/** Choose the full releases for local opt-out or the files eligible for each source's cutoff. */
+export function selectMirrorFiles(
+  cutoffFor?: number | ((sourceId: string) => number | undefined),
+): MirrorFile[] {
   return [
     ...mirrorFiles,
-    ...supplementaryFiles.filter(
-      ({ startYear }) => cutoff === undefined || (startYear !== undefined && startYear < cutoff),
-    ),
+    ...supplementaryFiles.filter(({ source, startYear }) => {
+      const cutoff = typeof cutoffFor === 'function' ? cutoffFor(source) : cutoffFor;
+      return cutoff === undefined || (startYear !== undefined && startYear < cutoff);
+    }),
   ];
 }
 
@@ -928,7 +980,7 @@ export const mirrorSources: SourceDescriptor[] = [
     ],
     access: 'mirror',
     description:
-      'Minnesota death index. The 2020 release is year-to-date. Place means death city, county, state or country.',
+      'Minnesota death index with maiden name, aliases, occupation, residence, cemetery, parents (for decedents born at least 85 years ago under the default privacy policy) and widowed spouse. last_name matches both decedent surname and maiden name. The 2020 release is year-to-date. Place means death city, county, state or country.',
   },
   {
     id: 'hi_deaths',
@@ -964,7 +1016,8 @@ export const mirrorSources: SourceDescriptor[] = [
     url: 'https://archive.org/details/reclaim-the-records-vermont-death-index-2008-2020',
     filters: ['first_name', 'last_name', 'year_from', 'year_to', 'place'],
     access: 'mirror',
-    description: 'Vermont death index. Place means death town.',
+    description:
+      'Vermont death index, including father’s surname in details.father_surname. Place means death town.',
   },
   {
     id: 'oh_births',
@@ -1151,4 +1204,15 @@ export const mirrorSources: SourceDescriptor[] = [
     description:
       'Seven New South Wales convict indexes, one entry per document: tickets of leave, certificates of freedom, pardons, ticket of leave passports, exemptions from government labour, and bank accounts. Entries give the ship, year of arrival, document number, citation and remarks, which can name a spouse, the trial or a later document. A name also matches aliases. In pardons, CP is conditional, AP absolute and Col P colonial. A document without a date takes the year in its number. The 3,605 entries of 1810–1819 have neither, so a year filter leaves them out.',
   },
+  deWw1Source,
+  ...naraSources,
+  basqueSource,
+  medelstadSource,
+  vastraHaradSource,
+  ostersundPrisonSource,
+  ostersundHospitalSource,
+  roWarDeadSource,
+  ...capeColonySources,
+  enslavedSource,
+  usSsdiSource,
 ];

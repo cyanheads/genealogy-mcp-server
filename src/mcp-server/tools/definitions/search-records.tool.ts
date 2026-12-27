@@ -22,7 +22,7 @@ const birthYearSources = recordSources
 export const searchRecordsTool = tool('genealogy_search_records', {
   title: 'Search Documentary Records',
   description:
-    'Search one source for documentary records by person and event year. Use genealogy_list_reference with topic=sources (and filter set to the source ID) to check a source’s filters, places, and years. Use next_offset to continue, or pass a record_id from openarchieven, se_births or se_marriages to genealogy_get_record.',
+    'Search one source for documentary records by person and event year. Use genealogy_list_reference with topic=sources (and filter set to the source ID) to check a source’s filters, places, and years. Use next_offset to continue, or pass a record_id from openarchieven, se_births, se_marriages, se_medelstad_court or se_vastra_harad_court to genealogy_get_record.',
   annotations: readOnly,
   input: z.object({
     source: z
@@ -52,6 +52,9 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     ),
     voyage_id: optionalText.describe(
       'SlaveVoyages voyage number, on african_names. Lists everyone recorded from that voyage and needs no name.',
+    ),
+    manifest_id: optionalText.describe(
+      'Ship manifest identifier, on passenger arrival sources whose filters include it. Lists everyone recorded on that manifest and needs no name.',
     ),
     query: optionalText.describe('Open Archives name expression, in place of separate names.'),
     archive_code: optionalText.describe('Case-insensitive Open Archives holding archive code.'),
@@ -83,9 +86,9 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     {
       reason: 'name_required',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'No name, Open Archives query, voyage_id, or NYC certificate number is supplied.',
+      when: 'No name, Open Archives query, voyage_id, manifest_id, or NYC certificate number is supplied.',
       recovery:
-        'Provide first_name or last_name, an Open Archives query, a voyage_id on african_names, or an NYC certificate_number with borough and single year.',
+        'Provide first_name or last_name, an Open Archives query, a voyage_id or manifest_id where supported, or an NYC certificate_number with borough and single year.',
       retryable: false,
       thrownBy: 'service',
     },
@@ -186,6 +189,22 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       code: JsonRpcErrorCode.Timeout,
       when: 'The record source did not answer within the upstream retry deadline.',
       recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_timeout',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'The record search reached its 48-second overall deadline before completing.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'mirror_timeout',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'The local mirror query timed out before returning rows.',
+      recovery: 'Narrow the name or year range and retry.',
       retryable: true,
       thrownBy: 'service',
     },

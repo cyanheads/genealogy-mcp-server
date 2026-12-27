@@ -11,6 +11,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 import { buildMirror } from '../../src/services/mirror/mirror-build.js';
+import { readMirrorCaseRecord } from '../../src/services/mirror/mirror-reader.js';
 import { searchMirror } from '../../src/services/mirror/mirror-service.js';
 import { mirrorRoot } from '../../src/services/mirror/mirror-snapshot.js';
 import { expectParity, resultText } from '../records/fixtures.js';
@@ -33,6 +34,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.mocked(spawn).mockRestore();
   restoreSignatures();
   vi.unstubAllEnvs();
@@ -148,5 +150,114 @@ it('queues excess readers and keeps cancelled children pinned until they close',
     cleanup.abort();
     for (const child of children) finish(child);
     await results;
+  }
+}, 15_000);
+
+it('reports typed mirror_timeout with retryable and recovery hint when a worker query times out (#88)', async () => {
+  await buildMirror('refresh', new AbortController().signal);
+  vi.mocked(spawn).mockImplementation((_command, _args, options) => {
+    const child = Object.defineProperties(new ChildProcess(), {
+      stdin: { value: new PassThrough() },
+      stdout: { value: new PassThrough() },
+    });
+    options?.signal?.addEventListener(
+      'abort',
+      () => {
+        child.emit('error', options.signal?.reason);
+        child.emit('close', null, 'SIGKILL');
+      },
+      { once: true },
+    );
+    return child;
+  });
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+    ms === 48_000 ? realTimeout(20) : realTimeout(ms),
+  );
+  const timedOut = await runToolContract(searchRecordsTool, query);
+  expect(timedOut).toMatchObject({
+    isError: true,
+    structuredContent: {
+      error: {
+        code: JsonRpcErrorCode.Timeout,
+        data: {
+          reason: 'mirror_timeout',
+          retryable: true,
+          recovery: { hint: 'Narrow the name or year range and retry.' },
+        },
+      },
+    },
+  });
+  expect(resultText(timedOut)).toContain('mirror_timeout');
+  expect(resultText(timedOut)).toContain('Narrow the name or year range and retry.');
+
+  // Case record worker lookup also surfaces typed mirror_timeout on timeout and preserves caller abort.
+  await expect(
+    readMirrorCaseRecord('/nonexistent/case.sqlite', 'case:1', realTimeout(20)),
+  ).rejects.toMatchObject({
+    code: JsonRpcErrorCode.Timeout,
+    data: {
+      reason: 'mirror_timeout',
+      retryable: true,
+      recovery: { hint: 'Narrow the name or year range and retry.' },
+    },
+  });
+
+  const cancelled = new AbortController();
+  const reason = new DOMException('Caller cancelled case lookup', 'AbortError');
+  cancelled.abort(reason);
+  await expect(
+    readMirrorCaseRecord('/nonexistent/case.sqlite', 'case:1', cancelled.signal),
+  ).rejects.toBe(reason);
+}, 15_000);
+
+it('types deadline expiry while queued in reserveMirrorReader as upstream_timeout while preserving caller cancellation (#88)', async () => {
+  await buildMirror('refresh', new AbortController().signal);
+  const children: ChildProcess[] = [];
+  vi.mocked(spawn).mockImplementation((_command, _args, options) => {
+    const child = Object.defineProperties(new ChildProcess(), {
+      stdin: { value: new PassThrough() },
+      stdout: { value: new PassThrough() },
+    });
+    options?.signal?.addEventListener(
+      'abort',
+      () => {
+        child.emit('error', options.signal?.reason);
+        child.emit('close', null, 'SIGKILL');
+      },
+      { once: true },
+    );
+    children.push(child);
+    return child;
+  });
+
+  const hold = new AbortController();
+  const input = { ...query, limit: 1, offset: 0 };
+  const s1 = searchMirror(input, hold.signal);
+  const s2 = searchMirror(input, hold.signal);
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  try {
+    await setImmediate();
+    expect(children).toHaveLength(2);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === 48_000 ? realTimeout(25) : realTimeout(ms),
+    );
+    const queuedTimeout = await runToolContract(searchRecordsTool, input);
+    expect(queuedTimeout).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.Timeout,
+          data: {
+            reason: 'upstream_timeout',
+            retryable: true,
+            recovery: { hint: 'The source did not answer. Retry in a minute.' },
+          },
+        },
+      },
+    });
+  } finally {
+    hold.abort();
+    await Promise.allSettled([s1, s2]);
   }
 }, 15_000);

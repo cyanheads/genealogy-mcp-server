@@ -2,25 +2,32 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { birthDateRestricted, searchProfiles } from '../wikitree/search-profiles.js';
-import { wikiTreeDeadline } from '../wikitree/wiki-request.js';
-import type { RecordQuery, SourceDescriptor } from './records.js';
+import type { RecordGroup, RecordQuery, SourceDescriptor } from './records.js';
 import {
   historicalYearTo,
+  profileSource,
+  type ResolvedRecordPlace,
+  recordLimit,
   recordSource,
   recordSources,
   recordYearExclusion,
   resolveRecordPlace,
   searchRecords,
 } from './search-records.js';
+import { unavailableHint, withCallDeadline } from './upstream.js';
 
 export interface PersonQuery {
   birth_year?: number | undefined;
   country?: string | undefined;
   death_year?: number | undefined;
   first_name?: string | undefined;
+  kinds?: readonly RecordGroup[] | undefined;
   last_name?: string | undefined;
   limit: number;
   place?: string | undefined;
+  sources?: readonly string[] | undefined;
+  year_from?: number | undefined;
+  year_to?: number | undefined;
 }
 /** Matches per source when the caller sets no limit. */
 export const perSourceDefault = 5;
@@ -28,8 +35,10 @@ export const perSourceDefault = 5;
 export const birthYearSources = recordSources
   .filter((s) => s.filters.includes('birth_year_from') && !recordSource(s.id).sparseBirthYears)
   .map((s) => s.id);
-/** Matches per source in one discovery call. Each source's own search tool pages past it. */
+/** Matches per source in one unfiltered discovery call. Filtered calls scale up to 100 rows total. */
 export const perSourceMaximum = 10;
+const filteredRowBudget = 100;
+const wikiTreePageMaximum = 100;
 const yearTolerance = 2;
 const earliestMarriageAge = 12;
 const wikiTreeDeclines = new Map([
@@ -103,6 +112,10 @@ async function available<T>(
     throw e;
   }
 }
+
+const matchesCountry = (s: SourceDescriptor, country: string) =>
+  s.country.some((code) => code.toUpperCase() === country.toUpperCase());
+
 function recordLookup(q: PersonQuery, s: SourceDescriptor, limit: number): RecordQuery {
   const { window, sparseBirthYears } = recordSource(s.id);
   const query: RecordQuery = {
@@ -118,6 +131,11 @@ function recordLookup(q: PersonQuery, s: SourceDescriptor, limit: number): Recor
     query.birth_year_to = Math.min(9999, q.birth_year + yearTolerance);
   }
   if (s.filters.includes('country')) query.country = q.country;
+  if (q.year_from !== undefined || q.year_to !== undefined) {
+    if (q.year_from !== undefined) query.year_from = q.year_from;
+    if (q.year_to !== undefined) query.year_to = q.year_to;
+    return query;
+  }
   if (window === 'lifetime') {
     if (q.birth_year !== undefined) query.year_from = Math.max(1, q.birth_year - yearTolerance);
     if (q.death_year !== undefined) query.year_to = Math.min(9999, q.death_year + yearTolerance);
@@ -152,6 +170,16 @@ function recordLookup(q: PersonQuery, s: SourceDescriptor, limit: number): Recor
   }
   return query;
 }
+
+type PlannedRecord =
+  | { kind: 'skipped'; outcome: { source: string; status: 'skipped'; reason: string } }
+  | {
+      kind: 'active';
+      source: SourceDescriptor;
+      input: RecordQuery;
+      resolvedPlace: ResolvedRecordPlace | undefined;
+    };
+
 export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
   if (!q.first_name && !q.last_name)
     throw invalidParams('Supply at least one first or last name.', { reason: 'name_required' });
@@ -159,93 +187,213 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
     throw invalidParams('birth_year must be no later than death_year.', {
       reason: 'reversed_years',
     });
-  const limit = Math.min(q.limit, perSourceMaximum);
+  if (q.year_from !== undefined && q.year_to !== undefined && q.year_from > q.year_to)
+    throw invalidParams('year_from must be no later than year_to.', {
+      reason: 'reversed_years',
+    });
+
+  const requestedKinds = q.kinds ? [...new Set(q.kinds)] : undefined;
+  const requestedSources = q.sources ? [...new Set(q.sources)] : undefined;
+  const kindSet = requestedKinds ? new Set(requestedKinds) : undefined;
+  const sourceSet = requestedSources ? new Set(requestedSources) : undefined;
+  const filtered = kindSet !== undefined || sourceSet !== undefined;
+  const hasExplicitEventYears = q.year_from !== undefined || q.year_to !== undefined;
+
+  if (requestedSources) {
+    const conflicts: string[] = [];
+    for (const id of requestedSources) {
+      if (id === profileSource.id) {
+        if (kindSet) conflicts.push(`${id} (excluded by kinds)`);
+        continue;
+      }
+      const registered = recordSource(id);
+      const reasons: string[] = [];
+      if (kindSet && !kindSet.has(registered.group)) reasons.push(`kind ${registered.group}`);
+      if (q.country && !matchesCountry(registered.descriptor, q.country))
+        reasons.push(`country ${registered.descriptor.country.join('/')}`);
+      if (reasons.length) conflicts.push(`${id} (${reasons.join(', ')})`);
+    }
+    if (conflicts.length)
+      throw invalidParams(
+        `Requested sources conflict with the other filters: ${conflicts.join('; ')}.`,
+        { reason: 'conflicting_filters' },
+      );
+  }
+
+  const query = {
+    ...q,
+    ...(requestedKinds && { kinds: requestedKinds }),
+    ...(requestedSources && { sources: requestedSources }),
+  };
+
+  const includeWikiTree =
+    kindSet === undefined && (sourceSet === undefined || sourceSet.has(profileSource.id));
+
+  const candidateRecords = filtered
+    ? recordSources.filter(
+        (s) =>
+          (!sourceSet || sourceSet.has(s.id)) &&
+          (!kindSet || kindSet.has(recordSource(s.id).group)) &&
+          (!q.country || matchesCountry(s, q.country)),
+      )
+    : recordSources;
+
+  if (filtered && !includeWikiTree && candidateRecords.length === 0) {
+    return {
+      query,
+      profiles: {
+        source: profileSource.id,
+        status: 'skipped' as const,
+        reason: 'excluded_by_filter',
+      },
+      records: [],
+      has_more: false,
+      notices: [
+        `No record source matches country ${q.country?.toUpperCase() ?? 'any'} with kinds ${(requestedKinds ?? []).join(', ')}. Consult genealogy_list_reference with topic=sources or relax country or kinds.`,
+      ],
+    };
+  }
+
+  // Evaluate pre-I/O skips before choosing the dynamic per-source limit cap.
+  const plans: PlannedRecord[] = candidateRecords.map((s) => {
+    const input = recordLookup(q, s, q.limit);
+    if (q.country && !matchesCountry(s, q.country))
+      return {
+        kind: 'skipped',
+        outcome: { source: s.id, status: 'skipped' as const, reason: 'country_outside_coverage' },
+      };
+    const exclusion = recordYearExclusion(s, {
+      year_from: hasExplicitEventYears ? input.year_from : (input.year_from ?? q.birth_year),
+      year_to: hasExplicitEventYears ? input.year_to : (input.year_to ?? q.death_year),
+    });
+    if (exclusion)
+      return {
+        kind: 'skipped',
+        outcome: { source: s.id, status: 'skipped' as const, reason: exclusion.reason },
+      };
+    let resolvedPlace: ResolvedRecordPlace | undefined;
+    if (input.place !== undefined) {
+      resolvedPlace = resolveRecordPlace(s, input.place);
+      if (resolvedPlace === undefined)
+        return {
+          kind: 'skipped',
+          outcome: { source: s.id, status: 'skipped' as const, reason: 'unsupported_place' },
+        };
+      input.place = resolvedPlace.place;
+    }
+    const { year_from: requestedStart, year_to: requestedEnd } = input;
+    // Marriage searches keep their own derived start unless explicit event years were supplied.
+    const clampsToCoverage = hasExplicitEventYears || recordSource(s.id).window !== 'marriage';
+    if (clampsToCoverage && requestedStart !== undefined && s.searchable_year_from !== undefined)
+      input.year_from = Math.max(requestedStart, s.searchable_year_from);
+    if (clampsToCoverage && requestedEnd !== undefined && s.searchable_year_to !== undefined)
+      input.year_to = Math.min(requestedEnd, s.searchable_year_to);
+    const cutoff = historicalYearTo(s);
+    if (cutoff !== undefined) input.year_to = Math.min(input.year_to ?? cutoff, cutoff);
+    if (
+      input.year_from !== undefined &&
+      input.year_to !== undefined &&
+      input.year_from > input.year_to
+    )
+      return {
+        kind: 'skipped',
+        outcome: { source: s.id, status: 'skipped' as const, reason: 'empty_event_window' },
+      };
+    return { kind: 'active', source: s, input, resolvedPlace };
+  });
+
+  const activeCount =
+    (includeWikiTree ? 1 : 0) + plans.filter((plan) => plan.kind === 'active').length;
+  const dynamicCap =
+    filtered && activeCount > 0
+      ? Math.max(perSourceMaximum, Math.floor(filteredRowBudget / activeCount))
+      : perSourceMaximum;
+
+  let clampedTo: number | undefined;
+  const applyCap = (sourceCap: number) => {
+    const cap = Math.min(sourceCap, dynamicCap);
+    if (q.limit > cap) clampedTo = clampedTo === undefined ? cap : Math.min(clampedTo, cap);
+    return Math.min(q.limit, cap);
+  };
+  const wikiTreeLimit = includeWikiTree ? applyCap(wikiTreePageMaximum) : 0;
+  for (const plan of plans) {
+    if (plan.kind === 'active') plan.input.limit = applyCap(recordLimit(plan.source));
+  }
+
   // A failure that ends the call also stops the sibling searches still in flight.
   const abandon = new AbortController();
   const signal = AbortSignal.any([callerSignal, abandon.signal]);
-  const searchWikiTree = async () => {
-    const deadline = wikiTreeDeadline(signal);
-    const filters = {
-      first_name: q.first_name,
-      last_name: q.last_name,
-      birth_date: q.birth_year?.toString(),
-      death_date: q.death_year?.toString(),
-      birth_location: q.place,
-      date_spread_years: yearTolerance,
-      limit,
-      offset: 0,
-    };
-    const outcome = (
-      r: Awaited<ReturnType<typeof searchProfiles>>,
-      applied: Record<string, unknown>,
-      notices: string[],
-    ) => ({
-      rows: r.profiles,
-      total: r.total,
-      has_more: r.has_more,
-      // WikiTree's position counts withheld profiles, so it can run ahead of rows.length.
-      next_offset: r.next_offset,
-      notices: [
-        ...notices,
-        ...(r.notices ?? []),
-        ...(q.country
-          ? ['Country scopes the record indexes. WikiTree profiles are searched worldwide.']
-          : []),
-      ],
-      applied_filters: applied,
-    });
-    try {
-      return outcome(await searchProfiles(filters, deadline, 'discovery'), filters, []);
-    } catch (e) {
-      // A refused birth year leaves WikiTree searchable when a death year or place still narrows it.
-      const refused = e instanceof McpError && e.data?.reason === birthDateRestricted;
-      if (!refused || (q.death_year === undefined && q.place === undefined)) throw e;
-      const { birth_date: _refused, ...withoutBirthYear } = filters;
-      return outcome(
-        await searchProfiles(withoutBirthYear, deadline, 'discovery'),
-        withoutBirthYear,
-        [
-          'WikiTree searches birth years from 1940 on only for logged-in members, so it was searched without birth_year.',
-        ],
-      );
-    }
-  };
-  const profile = available('wikitree', signal, searchWikiTree, wikiTreeDeclines);
-  const indexes = Promise.all(
-    recordSources.map((s) => {
-      const input = recordLookup(q, s, limit);
-      if (q.country && !s.country.some((code) => code.toUpperCase() === q.country?.toUpperCase()))
-        return { source: s.id, status: 'skipped' as const, reason: 'country_outside_coverage' };
-      const exclusion = recordYearExclusion(s, {
-        year_from: input.year_from ?? q.birth_year,
-        year_to: input.year_to ?? q.death_year,
+  const searchWikiTree = () =>
+    withCallDeadline(
+      signal,
+      45_000,
+      'The WikiTree search reached its 45-second deadline before completing.',
+      { reason: 'upstream_timeout', recovery: unavailableHint },
+      async (deadline) => {
+        const filters = {
+          first_name: q.first_name,
+          last_name: q.last_name,
+          birth_date: q.birth_year?.toString(),
+          death_date: q.death_year?.toString(),
+          birth_location: q.place,
+          date_spread_years: yearTolerance,
+          limit: wikiTreeLimit,
+          offset: 0,
+        };
+        const outcome = (
+          r: Awaited<ReturnType<typeof searchProfiles>>,
+          applied: Record<string, unknown>,
+          notices: string[],
+        ) => ({
+          rows: r.profiles,
+          total: r.total,
+          has_more: r.has_more,
+          // WikiTree's position counts withheld profiles, so it can run ahead of rows.length.
+          next_offset: r.next_offset,
+          notices: [
+            ...notices,
+            ...(r.notices ?? []),
+            ...(q.country
+              ? ['Country scopes the record indexes. WikiTree profiles are searched worldwide.']
+              : []),
+            ...(hasExplicitEventYears
+              ? [
+                  'Event years apply to record indexes only; WikiTree searches by birth_year and death_year.',
+                ]
+              : []),
+          ],
+          applied_filters: applied,
+        });
+        try {
+          return outcome(await searchProfiles(filters, deadline, 'discovery'), filters, []);
+        } catch (e) {
+          // A refused birth year leaves WikiTree searchable when a death year or place still narrows it.
+          const refused = e instanceof McpError && e.data?.reason === birthDateRestricted;
+          if (!refused || (q.death_year === undefined && q.place === undefined)) throw e;
+          const { birth_date: _refused, ...withoutBirthYear } = filters;
+          return outcome(
+            await searchProfiles(withoutBirthYear, deadline, 'discovery'),
+            withoutBirthYear,
+            [
+              'WikiTree searches birth years from 1940 on only for logged-in members, so it was searched without birth_year.',
+            ],
+          );
+        }
+      },
+    );
+  const profile = includeWikiTree
+    ? available(profileSource.id, signal, searchWikiTree, wikiTreeDeclines)
+    : Promise.resolve({
+        source: profileSource.id,
+        status: 'skipped' as const,
+        reason: 'excluded_by_filter',
       });
-      if (exclusion) return { source: s.id, status: 'skipped' as const, reason: exclusion.reason };
-      let placeNotice: string | undefined;
-      if (input.place !== undefined) {
-        const resolved = resolveRecordPlace(s, input.place);
-        if (resolved === undefined)
-          return { source: s.id, status: 'skipped' as const, reason: 'unsupported_place' };
-        if ('notice' in resolved) placeNotice = resolved.notice;
-        input.place = resolved.place;
-      }
-      const { year_from: requestedStart, year_to: requestedEnd } = input;
-      // Marriage searches keep their own start, set from the earliest marriage age and verified coverage.
-      const clampsToCoverage = recordSource(s.id).window !== 'marriage';
-      if (clampsToCoverage && requestedStart !== undefined && s.searchable_year_from !== undefined)
-        input.year_from = Math.max(requestedStart, s.searchable_year_from);
-      if (clampsToCoverage && requestedEnd !== undefined && s.searchable_year_to !== undefined)
-        input.year_to = Math.min(requestedEnd, s.searchable_year_to);
-      const cutoff = historicalYearTo(s);
-      if (cutoff !== undefined) input.year_to = Math.min(input.year_to ?? cutoff, cutoff);
-      if (
-        input.year_from !== undefined &&
-        input.year_to !== undefined &&
-        input.year_from > input.year_to
-      )
-        return { source: s.id, status: 'skipped' as const, reason: 'empty_event_window' };
+  const indexes = Promise.all(
+    plans.map((plan) => {
+      if (plan.kind === 'skipped') return plan.outcome;
+      const { source: s, input, resolvedPlace } = plan;
       const search = async () => {
-        const r = await searchRecords(input, signal);
+        const r = await searchRecords(input, signal, resolvedPlace ? { resolvedPlace } : undefined);
         return {
           rows: r.records,
           total: r.total,
@@ -254,7 +402,6 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
           as_of: r.as_of,
           applied_filters: input,
           notices: [
-            ...(placeNotice ? [placeNotice] : []),
             ...(r.notices ?? []),
             ...(q.place && !s.filters.includes('place') ? ['This index has no place filter.'] : []),
           ],
@@ -266,12 +413,12 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
   try {
     const [profiles, records] = await Promise.all([profile, indexes]);
     return {
-      query: { ...q },
+      query,
       profiles,
       records,
       has_more: [profiles, ...records].some((outcome) => 'has_more' in outcome && outcome.has_more),
-      ...(q.limit > limit && {
-        notices: [`The requested limit was capped at ${perSourceMaximum} matches per source.`],
+      ...(clampedTo !== undefined && {
+        notices: [`The requested limit was capped at ${clampedTo} matches per source.`],
       }),
     };
   } finally {

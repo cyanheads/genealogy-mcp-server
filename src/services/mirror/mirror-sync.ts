@@ -3,15 +3,27 @@
  * @module services/mirror/mirror-sync
  */
 import { createHash } from 'node:crypto';
-import type { SyncGenerator, SyncPage } from '@cyanheads/mcp-ts-core/mirror';
+import type {
+  MirrorRow,
+  MirrorStore,
+  SyncGenerator,
+  SyncPage,
+} from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
 import { csvRows } from './csv-rows.js';
 import { retryPause, SourceIdentityError } from './download.js';
 import { openArchiveFile, verifyArchiveItem } from './internet-archive.js';
-import { isPublisherItem, type MirrorFile } from './mirror-sources.js';
+import type { FileRowsProducer } from './mirror-snapshot.js';
+import type { MirrorFile } from './mirror-sources.js';
 import { nameTokens } from './name-tokens.js';
-import { allowedColumns, projectRow } from './project-row.js';
-import { openPublisherFile, verifyPublisherFile } from './publisher-files.js';
+import { allowedColumns, type ProjectedRow, projectRow } from './project-row.js';
+import {
+  isPinnedWaybackUrl,
+  isPublisherItem,
+  openPublisherFile,
+  verifyPublisherFile,
+} from './publisher-files.js';
+import { RO_WAYBACK_MIN_GAP_MS } from './romania/manifest.js';
 import { zipMember } from './zip-member.js';
 
 /**
@@ -27,19 +39,26 @@ export async function verifySourceFiles(
   const resolved = new Map<MirrorFile, MirrorFile>();
   for (const [item, group] of Map.groupBy(files, (file) => file.item)) {
     if (isPublisherItem(item)) {
-      // Several layouts can come from members of the same zip archive, which is checked once.
+      const options = isPinnedWaybackUrl(item)
+        ? { allowMissingContentLength: true, minGapMs: RO_WAYBACK_MIN_GAP_MS }
+        : undefined;
+      // Several layouts or sources can share one archive URL, which is checked once.
       for (const same of Map.groupBy(group, (file) => file.name).values()) {
         const [first] = same;
         if (!first) continue;
-        const { bytes, date, md5 } = await verifyPublisherFile(first, signal);
+        const { bytes, date, md5 } = await verifyPublisherFile(first, signal, options);
         for (const file of same) resolved.set(file, { ...file, bytes, date, md5 });
       }
       continue;
     }
-    const verified = await verifyArchiveItem(item, group, signal, acceptUpdatedBytes);
-    for (const [index, file] of group.entries()) {
+    const uniqueByName = [...Map.groupBy(group, (file) => file.name).values()];
+    const representative = uniqueByName.map((same) => same[0]).filter((f): f is MirrorFile => !!f);
+    const verified = await verifyArchiveItem(item, representative, signal, acceptUpdatedBytes);
+    for (const [index, same] of uniqueByName.entries()) {
       const current = verified[index];
-      if (current) resolved.set(file, current);
+      if (!current) continue;
+      for (const file of same)
+        resolved.set(file, { ...file, bytes: current.bytes, md5: current.md5 });
     }
   }
   return files.map((file) => {
@@ -59,12 +78,65 @@ const fileStatsSchema = z.object({
   input: z.number().int().nonnegative(),
   accepted: z.number().int().nonnegative(),
 });
-type FileStats = z.infer<typeof fileStatsSchema>;
+export type FileStats = z.infer<typeof fileStatsSchema>;
 
 /** Counts are durable only when the complete file's source digest has passed. */
 export function verifiedFileStats(checkpoint?: string): FileStats[] {
   if (checkpoint === undefined) return [];
-  return z.array(fileStatsSchema).parse(JSON.parse(checkpoint.slice(3)));
+  const slash = checkpoint.indexOf('/');
+  if (slash <= 0) throw new SourceIdentityError('Malformed mirror file checkpoint.');
+  return z.array(fileStatsSchema).parse(JSON.parse(checkpoint.slice(slash + 1)));
+}
+
+/** Encode per-file input/accepted counts into the monotonic checkpoint format expected by `buildMirror`. */
+export function formatFileCheckpoint(stats: readonly FileStats[]): string {
+  return `${String(stats.length).padStart(2, '0')}/${JSON.stringify(stats)}`;
+}
+
+/** Stable primary key preserving archive file and row order across replays. */
+export function formatRowId(fileIndex: number, ordinal: number): string {
+  return `${fileIndex}:${String(ordinal).padStart(12, '0')}`;
+}
+
+/** Convert one projected row into the column record written to the standard `records` table. */
+export function toRecordRow(
+  fileIndex: number,
+  ordinal: number,
+  projected: ProjectedRow,
+  multiParty = false,
+): MirrorRow {
+  const parties = projected.parties;
+  const first =
+    projected.first ||
+    (parties?.length
+      ? [...new Set(parties.flatMap((party) => party.first.split(' ')).filter(Boolean))].join(' ')
+      : '');
+  const last =
+    projected.last ||
+    (parties?.length
+      ? [...new Set(parties.flatMap((party) => party.last.split(' ')).filter(Boolean))].join(' ')
+      : '');
+  const partyList =
+    parties && parties.length > 0 ? parties : first || last ? [{ first, last }] : [];
+  return {
+    id: formatRowId(fileIndex, ordinal),
+    file_index: fileIndex,
+    ordinal,
+    first_name: first,
+    last_name: last,
+    place: projected.place ?? nameTokens(projected.record.event_place ?? '').join(' '),
+    year: projected.record.event_date?.year ?? null,
+    body: JSON.stringify(projected.record),
+    candidate: projected.candidate ?? null,
+    ...(multiParty
+      ? {
+          parties:
+            partyList.length > 0
+              ? JSON.stringify(partyList.map(({ first: f, last: l }) => [f, l]))
+              : null,
+        }
+      : {}),
+  };
 }
 
 const mismatch = (file: MirrorFile) =>
@@ -72,8 +144,22 @@ const mismatch = (file: MirrorFile) =>
     `Download size, digest or resume position did not match for ${file.name}.`,
   );
 
+/** Open a reviewed source file from either a publisher origin or Internet Archive storage. */
+export function openSourceFile(
+  file: MirrorFile,
+  signal: AbortSignal,
+  attempt = 0,
+): Promise<AsyncIterable<Uint8Array>> {
+  return isPublisherItem(file.item)
+    ? openPublisherFile(file, signal)
+    : openArchiveFile(file, signal, attempt);
+}
+
 /** Pass a download through, failing at its end unless the size and digest are the verified ones. */
-async function* checkedBytes(file: MirrorFile, chunks: AsyncIterable<Uint8Array>) {
+export async function* checkedBytes(
+  file: MirrorFile,
+  chunks: AsyncIterable<Uint8Array>,
+): AsyncGenerator<Uint8Array> {
   const hash = createHash('md5');
   let bytes = 0;
   for await (const chunk of chunks) {
@@ -86,17 +172,40 @@ async function* checkedBytes(file: MirrorFile, chunks: AsyncIterable<Uint8Array>
   if (bytes !== file.bytes || hash.digest('hex') !== file.md5) throw mismatch(file);
 }
 
+/**
+ * Buffer a verified file into a single pre-allocated `Buffer.allocUnsafe(file.bytes)` (halving peak
+ * RAM vs `Buffer.concat` on large zip archives) while enforcing exact size and MD5.
+ */
+export async function bufferCheckedFile(
+  file: MirrorFile,
+  chunks: AsyncIterable<Uint8Array>,
+): Promise<Buffer> {
+  const archive = Buffer.allocUnsafe(file.bytes);
+  let offset = 0;
+  for await (const chunk of checkedBytes(file, chunks)) {
+    archive.set(chunk, offset);
+    offset += chunk.length;
+  }
+  if (offset !== file.bytes) throw mismatch(file);
+  return archive;
+}
+
 /** The CSV documents in a file: the file itself, or each reviewed member of a zip archive in turn. */
 async function* documents(file: MirrorFile, chunks: AsyncIterable<Uint8Array>) {
-  const checked = checkedBytes(file, chunks);
   if (!file.members) {
-    yield checked;
+    yield checkedBytes(file, chunks);
     return;
   }
-  const parts: Uint8Array[] = [];
-  for await (const chunk of checked) parts.push(chunk);
-  const archive = Buffer.concat(parts);
+  const archive = await bufferCheckedFile(file, chunks);
   for (const member of file.members) yield zipMember(archive, member);
+}
+
+export interface MirrorSyncOptions {
+  auxiliaryFiles?: readonly MirrorFile[] | undefined;
+  multiParty?: boolean | undefined;
+  prepare?: ((signal: AbortSignal) => Promise<void>) | undefined;
+  readFileRows?: FileRowsProducer | undefined;
+  store?: MirrorStore | undefined;
 }
 
 async function* filePages(
@@ -107,37 +216,51 @@ async function* filePages(
   earlier: FileStats[],
   signal: AbortSignal,
   attempt: number,
-  cutoff?: number,
+  cutoff: number | undefined,
+  options?: MirrorSyncOptions,
 ): AsyncGenerator<SyncPage> {
-  const chunks = isPublisherItem(file.item)
-    ? await openPublisherFile(file, signal)
-    : await openArchiveFile(file, signal, attempt);
-  const allowed = allowedColumns(file.layout);
+  const chunks = await openSourceFile(file, signal, attempt);
+  const multiParty = options?.multiParty ?? false;
   let ordinal = 0;
   let accepted = resume.accepted;
   let batch: SyncPage['records'] = [];
-  for await (const document of documents(file, chunks)) {
-    for await (const read of csvRows(document, file, allowed, signal)) {
+
+  if (options?.readFileRows) {
+    if (!options.store) throw new Error(`readFileRows requires store for ${file.source}.`);
+    for await (const projected of options.readFileRows(file, chunks, {
+      auxiliaryFiles: options.auxiliaryFiles ?? [],
+      cutoff,
+      fileIndex,
+      kind,
+      signal,
+      store: options.store,
+    })) {
       ordinal++;
       if (ordinal <= resume.ordinal) continue;
-      const projected = projectRow(file.layout, kind, read(), cutoff);
       if (projected) {
         accepted++;
-        batch.push({
-          id: `${fileIndex}:${String(ordinal).padStart(12, '0')}`,
-          file_index: fileIndex,
-          ordinal,
-          first_name: projected.first,
-          last_name: projected.last,
-          place: projected.place ?? nameTokens(projected.record.event_place ?? '').join(' '),
-          year: projected.record.event_date?.year ?? null,
-          body: JSON.stringify(projected.record),
-          candidate: projected.candidate ?? null,
-        });
+        batch.push(toRecordRow(fileIndex, ordinal, projected, multiParty));
       }
       if (batch.length >= 1000 || ordinal % 10_000 === 0) {
         yield { records: batch, cursor: JSON.stringify({ file: fileIndex, ordinal, accepted }) };
         batch = [];
+      }
+    }
+  } else {
+    const allowed = allowedColumns(file.layout);
+    for await (const document of documents(file, chunks)) {
+      for await (const read of csvRows(document, file, allowed, signal)) {
+        ordinal++;
+        if (ordinal <= resume.ordinal) continue;
+        const projected = projectRow(file.layout, kind, read(), cutoff);
+        if (projected) {
+          accepted++;
+          batch.push(toRecordRow(fileIndex, ordinal, projected, multiParty));
+        }
+        if (batch.length >= 1000 || ordinal % 10_000 === 0) {
+          yield { records: batch, cursor: JSON.stringify({ file: fileIndex, ordinal, accepted }) };
+          batch = [];
+        }
       }
     }
   }
@@ -145,7 +268,7 @@ async function* filePages(
   yield {
     records: batch,
     cursor: JSON.stringify({ file: fileIndex + 1, ordinal: 0, accepted: 0 }),
-    checkpoint: `${String(fileIndex + 1).padStart(2, '0')}/${JSON.stringify([...earlier, { input: ordinal, accepted }])}`,
+    checkpoint: formatFileCheckpoint([...earlier, { input: ordinal, accepted }]),
   };
 }
 
@@ -154,6 +277,7 @@ export function mirrorSync(
   files: readonly MirrorFile[],
   kind: string,
   cutoff?: number,
+  options?: MirrorSyncOptions,
 ): SyncGenerator {
   return async function* ({ cursor, checkpoint, signal }) {
     let resume =
@@ -168,6 +292,9 @@ export function mirrorSync(
       (resume.file === files.length && resume.ordinal !== 0)
     ) {
       throw new SourceIdentityError('Mirror resume position exceeds the reviewed source files.');
+    }
+    if (resume.file < files.length && options?.prepare) {
+      await options.prepare(signal);
     }
     for (const [index, file] of files.entries()) {
       if (index < resume.file) continue;
@@ -184,6 +311,7 @@ export function mirrorSync(
             attemptSignal,
             attempt,
             cutoff,
+            options,
           )) {
             yield page;
             if (page.cursor) resume = cursorSchema.parse(JSON.parse(page.cursor));

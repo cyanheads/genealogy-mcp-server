@@ -1,28 +1,78 @@
-/** @fileoverview One-shot SQLite query subprocess for a pinned published snapshot. */
-
+/**
+ * @fileoverview One-shot SQLite query subprocess for a pinned published snapshot.
+ * @module services/mirror/mirror-query-worker
+ */
+import { realpathSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { text } from 'node:stream/consumers';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
 
-const requestSchema = z.object({
-  path: z.string(),
-  match: z.string(),
-  /** Rows that also match this come before the others. */
-  leading: z.string().optional(),
-  limit: z.number().int(),
-  offset: z.number().int(),
-  yearFrom: z.number().int().optional(),
-  yearTo: z.number().int().optional(),
-  birthYearFrom: z.number().int().optional(),
-  birthYearTo: z.number().int().optional(),
+const searchRequestSchema = z
+  .object({
+    mode: z.literal('search').optional(),
+    path: z.string(),
+    match: z.string().optional(),
+    /** FTS5 expression over `record_parties_fts` enforcing same-party matching on multi-party stores. */
+    partyMatch: z.string().optional(),
+    /** Rows that also match this come before the others. */
+    leading: z.string().optional(),
+    limit: z.number().int(),
+    offset: z.number().int(),
+    yearFrom: z.number().int().optional(),
+    yearTo: z.number().int().optional(),
+    birthYearFrom: z.number().int().optional(),
+    birthYearTo: z.number().int().optional(),
+    /** Optional store kind + parameters passed to a custom worker entry point (e.g. `us_ssdi`). */
+    storeKind: z.string().optional(),
+    custom: z.record(z.string(), z.unknown()).optional(),
+  })
+  .refine(
+    (value) =>
+      value.match !== undefined || value.partyMatch !== undefined || value.storeKind !== undefined,
+    { message: 'Mirror query requires match, partyMatch, or storeKind.' },
+  );
+
+const recordRequestSchema = z.object({
+  mode: z.literal('record'),
+  dbPath: z.string(),
+  recordId: z.string(),
 });
 
-export type MirrorQuery = z.infer<typeof requestSchema>;
+const workerRequestSchema = z.union([recordRequestSchema, searchRequestSchema]);
 
-function query({
+export type MirrorQuery = z.infer<typeof searchRequestSchema>;
+export type MirrorRecordQuery = z.infer<typeof recordRequestSchema>;
+export type MirrorWorkerRequest = z.infer<typeof workerRequestSchema>;
+
+export interface MirrorSearchRow {
+  body: string;
+  duplicate_file_index: number | null;
+  file_index: number;
+}
+
+export interface MirrorSearchResult {
+  rows: MirrorSearchRow[];
+  total: number;
+}
+
+export type MirrorRecordResult = { body: string; found: true } | { found: false };
+
+/**
+ * Open a published immutable SQLite store read-only. Publication checkpoints and closes the store
+ * before exposing it; the caller pins that immutable generation through this process's exit.
+ */
+export function openImmutableDatabase(path: string): DatabaseSync {
+  const location = pathToFileURL(path);
+  location.searchParams.set('immutable', '1');
+  return new DatabaseSync(location, { readOnly: true });
+}
+
+/** Execute a standard or multi-party FTS5 search against an immutable published SQLite store. */
+export function executeSearchQuery({
   path,
   match,
+  partyMatch,
   leading,
   limit,
   offset,
@@ -30,40 +80,77 @@ function query({
   yearTo,
   birthYearFrom,
   birthYearTo,
-}: MirrorQuery) {
-  const location = pathToFileURL(path);
-  // Publication checkpoints and closes the store before exposing it. The
-  // caller pins that immutable generation through this process's exit.
-  location.searchParams.set('immutable', '1');
-  using db = new DatabaseSync(location, { readOnly: true });
-  const args: SQLInputValue[] = [match];
-  let from = 'FROM records_fts WHERE records_fts MATCH ?';
-  if (
+}: MirrorQuery): MirrorSearchResult {
+  using db = openImmutableDatabase(path);
+  const hasRecordFilters =
     yearFrom !== undefined ||
     yearTo !== undefined ||
     birthYearFrom !== undefined ||
-    birthYearTo !== undefined
-  ) {
-    from =
-      'FROM records_fts CROSS JOIN records ON records.rowid = records_fts.rowid WHERE records_fts MATCH ?';
+    birthYearTo !== undefined;
+
+  const appendRecordFilters = (args: SQLInputValue[]): string => {
+    const clauses: string[] = [];
     if (yearFrom !== undefined) {
-      from += ' AND records.year >= ?';
+      clauses.push('records.year >= ?');
       args.push(yearFrom);
     }
     if (yearTo !== undefined) {
-      from += ' AND records.year <= ?';
+      clauses.push('records.year <= ?');
       args.push(yearTo);
     }
     if (birthYearFrom !== undefined) {
-      from += " AND json_extract(records.body, '$.details.birth_date.year') >= ?";
+      clauses.push("json_extract(records.body, '$.details.birth_date.year') >= ?");
       args.push(birthYearFrom);
     }
     if (birthYearTo !== undefined) {
-      from += " AND json_extract(records.body, '$.details.birth_date.year') <= ?";
+      clauses.push("json_extract(records.body, '$.details.birth_date.year') <= ?");
       args.push(birthYearTo);
     }
+    return clauses.join(' AND ');
+  };
+
+  if (partyMatch !== undefined) {
+    const args: SQLInputValue[] = [partyMatch];
+    let cte =
+      'WITH matched(id) AS (SELECT DISTINCT rp.record_rowid FROM record_parties_fts JOIN record_parties AS rp ON rp.id = record_parties_fts.rowid WHERE record_parties_fts MATCH ?';
+    if (match !== undefined) {
+      cte += ' INTERSECT SELECT rowid FROM records_fts WHERE records_fts MATCH ?';
+      args.push(match);
+    }
+    cte += ')';
+    const recordClause = hasRecordFilters ? appendRecordFilters(args) : '';
+    const from = hasRecordFilters
+      ? `FROM matched JOIN records ON records.rowid = matched.id WHERE ${recordClause}`
+      : 'FROM matched';
+    const totalRow = db.prepare(`${cte} SELECT COUNT(*) AS total ${from}`).get(...args);
+    const total = totalRow != null ? totalRow.total : undefined;
+    if (typeof total !== 'number') throw new Error('Mirror count did not return a number.');
+    const rows =
+      total > offset
+        ? (db
+            .prepare(
+              `${cte}
+               SELECT records.body, records.file_index, records.duplicate_file_index
+               FROM (SELECT matched.id ${from} ORDER BY matched.id LIMIT ? OFFSET ?) AS page
+               JOIN records ON records.rowid = page.id
+               ORDER BY records.rowid`,
+            )
+            .all(...args, limit, offset) as unknown as MirrorSearchRow[])
+        : [];
+    return { total, rows };
   }
-  const total = db.prepare(`SELECT COUNT(*) AS total ${from}`).get(...args)?.total;
+
+  if (match === undefined) throw new Error('Mirror query requires match or partyMatch.');
+  const args: SQLInputValue[] = [match];
+  let from = 'FROM records_fts WHERE records_fts MATCH ?';
+  if (hasRecordFilters) {
+    from =
+      'FROM records_fts CROSS JOIN records ON records.rowid = records_fts.rowid WHERE records_fts MATCH ?';
+    const recordClause = appendRecordFilters(args);
+    if (recordClause) from += ` AND ${recordClause}`;
+  }
+  const totalRow = db.prepare(`SELECT COUNT(*) AS total ${from}`).get(...args);
+  const total = totalRow != null ? totalRow.total : undefined;
   if (typeof total !== 'number') throw new Error('Mirror count did not return a number.');
   const later =
     leading === undefined
@@ -72,7 +159,7 @@ function query({
   const order = later && 'later, ';
   const rows =
     total > offset
-      ? db
+      ? (db
           .prepare(
             `SELECT body, file_index, duplicate_file_index
              FROM (SELECT records_fts.rowid AS id${later} ${from}
@@ -80,10 +167,49 @@ function query({
              CROSS JOIN records ON records.rowid = page.id
              ORDER BY ${order}records.rowid`,
           )
-          .all(...(leading === undefined ? [] : [leading]), ...args, limit, offset)
+          .all(
+            ...(leading === undefined ? [] : [leading]),
+            ...args,
+            limit,
+            offset,
+          ) as unknown as MirrorSearchRow[])
       : [];
   return { total, rows };
 }
 
-const request = requestSchema.parse(JSON.parse(await text(process.stdin)));
-process.stdout.write(JSON.stringify(query(request)));
+/** Look up one full archival case record by its primary key from `case_records`. */
+export function executeRecordQuery({ dbPath, recordId }: MirrorRecordQuery): MirrorRecordResult {
+  using db = openImmutableDatabase(dbPath);
+  const row = db.prepare('SELECT body FROM case_records WHERE record_id = ?').get(recordId) as
+    | { body?: unknown }
+    | null
+    | undefined;
+  return row != null && typeof row.body === 'string'
+    ? { found: true, body: row.body }
+    : { found: false };
+}
+
+/** Dispatch a validated worker request to either record lookup or FTS search. */
+export function executeWorkerRequest(request: MirrorWorkerRequest) {
+  return request.mode === 'record' ? executeRecordQuery(request) : executeSearchQuery(request);
+}
+
+/** Read one JSON request from stdin, run `execute`, and write the JSON response to stdout. */
+export async function runWorkerMain(execute: (raw: unknown) => unknown): Promise<void> {
+  const payload = JSON.parse(await text(process.stdin)) as unknown;
+  process.stdout.write(JSON.stringify(execute(payload)));
+}
+
+function isMainModule(metaUrl: string): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(entry);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(import.meta.url)) {
+  await runWorkerMain((raw) => executeWorkerRequest(workerRequestSchema.parse(raw)));
+}

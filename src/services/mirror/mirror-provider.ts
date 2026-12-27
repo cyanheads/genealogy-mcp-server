@@ -2,18 +2,44 @@
  * @fileoverview Registers the locally mirrored indexes as record sources.
  * @module services/mirror/mirror-provider
  */
-import { type RecordProvider, type RecordSource, vitalWindow } from '../genealogy/records.js';
+import {
+  type RecordProvider,
+  type RecordSource,
+  vitalGroup,
+  vitalWindow,
+} from '../genealogy/records.js';
+import { capeColonyTraits } from './cape-colony/sources.js';
+import { enslavedTraits } from './enslaved/source.js';
+import { deWw1Traits } from './germany/ww1-casualties.js';
 import { searchMirror } from './mirror-service.js';
 import { mirrorSources } from './mirror-sources.js';
+import { naraTraits } from './nara/arrivals.js';
 import { protectedSource } from './project-row.js';
+import { ensureMirrorSourcesRegistered } from './register-sources.js';
+import { roWarDeadTraits } from './romania/manifest.js';
+import { basqueTraits } from './spain/basque-civil-war.js';
+import { medelstadTraits } from './sweden/medelstad.js';
+import { ostersundHospitalTraits } from './sweden/ostersund-hospital.js';
+import { ostersundPrisonTraits } from './sweden/ostersund-prison.js';
+import { vastraHaradTraits } from './sweden/vastra-harad.js';
+import { usSsdiTraits } from './us-ssdi/source.js';
+
+ensureMirrorSourcesRegistered();
 
 type MirrorTraits = Pick<RecordSource, 'pageLimit'> & Partial<RecordSource>;
 
 const traits = new Map<string, MirrorTraits>([
   ['va_birls', { pageLimit: 1000 }],
-  ['ny_deaths_pre1957', { pageLimit: 1300, region: ['NY', 'NEW YORK'], regionIsPlace: true }],
-  ['nj_deaths', { pageLimit: 1300 }],
-  ['mn_deaths', { pageLimit: 900, region: ['MN', 'MINNESOTA'], regionIsPlace: true }],
+  [
+    'ny_deaths_pre1957',
+    {
+      pageLimit: 1300,
+      region: ['NY', 'NEW YORK', 'NEW YORK STATE'],
+      recordedPlaces: ['NEW YORK'],
+    },
+  ],
+  ['nj_deaths', { pageLimit: 1300, region: ['NJ', 'NEW JERSEY'] }],
+  ['mn_deaths', { pageLimit: 600, region: ['MN', 'MINNESOTA'] }],
   ['hi_deaths', { pageLimit: 1500 }],
   ['ne_deaths', { pageLimit: 1500, region: ['NE', 'NEBRASKA'] }],
   ['vt_deaths', { pageLimit: 1400, region: ['VT', 'VERMONT'] }],
@@ -24,11 +50,28 @@ const traits = new Map<string, MirrorTraits>([
   ['mo_deaths', { pageLimit: 2000 }],
   ['se_deaths', { pageLimit: 800 }],
   // Not `historical`: a recorded birth year keeps a recent voyage visible, which a year limit would hide.
-  ['se_seafarers', { pageLimit: 700, window: 'lifetime', historical: false }],
-  ['se_soldiers', { pageLimit: 800, window: 'lifetime', sparseBirthYears: true }],
-  ['african_names', { pageLimit: 1200, window: 'lifetime' }],
+  ['se_seafarers', { pageLimit: 700, group: 'other', window: 'lifetime', historical: false }],
+  [
+    'se_soldiers',
+    { pageLimit: 800, group: 'military', window: 'lifetime', sparseBirthYears: true },
+  ],
+  ['african_names', { pageLimit: 1200, group: 'other', window: 'lifetime' }],
   ['nsw_estates', { pageLimit: 1100, window: 'death', region: ['NEW SOUTH WALES', 'NSW'] }],
-  ['nsw_convicts', { pageLimit: 1100, window: 'lifetime', region: ['NEW SOUTH WALES', 'NSW'] }],
+  [
+    'nsw_convicts',
+    { pageLimit: 1100, group: 'court', window: 'lifetime', region: ['NEW SOUTH WALES', 'NSW'] },
+  ],
+  ['de_ww1_casualties', deWw1Traits],
+  ...naraTraits,
+  ['es_basque_civil_war', basqueTraits],
+  ['se_medelstad_court', medelstadTraits],
+  ['se_vastra_harad_court', vastraHaradTraits],
+  ['se_ostersund_prison', ostersundPrisonTraits],
+  ['se_ostersund_hospital', ostersundHospitalTraits],
+  ['ro_war_dead', roWarDeadTraits],
+  ...capeColonyTraits,
+  ['enslaved_org', enslavedTraits],
+  ['us_ssdi', usSsdiTraits],
 ]);
 
 export const mirrorProvider: RecordProvider = {
@@ -38,12 +81,15 @@ export const mirrorProvider: RecordProvider = {
     if (!own) throw new Error(`No source traits are defined for mirror source ${descriptor.id}.`);
     return {
       descriptor,
+      group: own.group ?? vitalGroup(descriptor.kind),
       window: own.window ?? vitalWindow(descriptor.kind),
       ...(protectedSource(descriptor.id) && { historical: true }),
       ...own,
     };
   }),
+  identifiers:
+    'Copy record_id (se_medelstad_court:<Loepnr> or se_vastra_harad_court:<Paragraf.Id>) from a se_medelstad_court or se_vastra_harad_court search row and pass it to genealogy_get_record to read the full multi-person court case.',
   nameSyntax:
-    'Case- and accent-insensitive whole-word name search within the same party, also matching multi-part surnames joined without punctuation or spaces once built at the current index version. Place filters apply only where indexed. On se_deaths and se_soldiers a surname matches every recorded spelling or alias, and on nsw_estates and nsw_convicts a name also matches the aliases and other spellings in the remarks. On african_names, where people have one name, a name also matches spellings that sound like it, listed after the exact ones, and when nothing sounds alike it matches on consonants alone and says so.',
+    "Case- and accent-insensitive whole-word name search within the same party (including German ß/ss, Basque/Spanish, and Romanian ă/â/î/ș/ț/ş/ţ folding), also matching multi-part surnames joined without punctuation or spaces once built at the current index version (on us_ssdi, O'Brien matches both O'BRIEN and OBRIEN, while joined OBrien matches stored OBRIEN only). Multi-party sources (za_cape_opgaaf, za_cape_emancipation, za_cape_voortrekker_marriages, za_cape_runaways) require first_name and last_name to match the same person. Place filters apply only where indexed (comma-separated parts match independently on multi-place sources; on us_ssdi, place matches the pre-June-25-2011 SSN issuing state or territory). On mn_deaths, last_name also matches the decedent’s maiden name. On de_ww1_casualties, names and places also match inline {korr.: ...} corrections; on es_basque_civil_war, compound surnames and bracketed variants are indexed; on se_deaths, se_soldiers, se_medelstad_court and se_ostersund_prison a surname matches recorded spellings or aliases; and on nsw_estates and nsw_convicts a name also matches aliases in the remarks. On us_german_arrivals, us_italian_arrivals and us_russian_arrivals, manifest_id lists everyone on one ship manifest without a name. On za_cape_emancipation, za_cape_runaways and enslaved_org, single-word names match both first_name and last_name. On african_names, where people have one name, a name also matches spellings that sound like it, listed after the exact ones, and when nothing sounds alike it matches on consonants alone and says so.",
   search: (input, signal) => searchMirror(input, signal),
 };

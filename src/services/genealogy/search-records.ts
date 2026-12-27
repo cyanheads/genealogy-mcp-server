@@ -1,10 +1,12 @@
 /** @fileoverview Dispatch one deep search after validating the chosen source's filter contract. */
 import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
+import { mirrorStatus } from '../mirror/mirror-service.js';
 import { resolveNycPlace } from '../socrata/indexes.js';
 import { searchProfilesInput } from '../wikitree/search-profiles.js';
 import { recordProviders } from './record-providers.js';
-import type { RecordQuery, SourceDescriptor } from './records.js';
+import { historicalCutoffYear, type RecordQuery, type SourceDescriptor } from './records.js';
+import { unavailableHint, withCallDeadline } from './upstream.js';
 
 const registry = new Map(
   recordProviders.flatMap((provider) =>
@@ -29,9 +31,13 @@ export async function recordAsOf(id: string, signal: AbortSignal): Promise<strin
 
 /** The latest year visible under the active historical privacy policy. */
 export function historicalYearTo(source: SourceDescriptor) {
-  return registry.get(source.id)?.historical && getServerConfig().withholdLiving
-    ? new Date().getUTCFullYear() - 101
-    : undefined;
+  if (!registry.get(source.id)?.historical || !getServerConfig().withholdLiving) return;
+  const policy = historicalCutoffYear(source.kind);
+  if (source.access === 'mirror') {
+    const built = mirrorStatus(source.id)?.cutoff;
+    if (built !== undefined) return Math.min(policy, built);
+  }
+  return policy;
 }
 
 /** Keep catalogue dates distinct from verified year bounds and the active privacy cutoff. */
@@ -74,9 +80,12 @@ const countryNames = new Map<string, readonly string[]>([
   ['AU', ['AUSTRALIA']],
   ['BE', ['BELGIUM', 'BELGIQUE', 'BELGIE']],
   ['CA', ['CANADA']],
+  ['DE', ['GERMANY', 'DEUTSCHLAND']],
   ['ES', ['SPAIN', 'ESPANA', 'ESPANYA']],
+  ['RO', ['ROMANIA']],
   ['SE', ['SWEDEN', 'SVERIGE']],
   ['US', ['US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA']],
+  ['ZA', ['SOUTH AFRICA']],
 ]);
 
 /** Marks are dropped before NFD as well as after, which keeps the fold linear in the caller's text. */
@@ -89,32 +98,50 @@ const foldPlaceName = (name: string) =>
     .trim()
     .toUpperCase();
 
+type OwnRegionResult =
+  { kind: 'whole' } | { kind: 'place'; place: string } | { kind: 'recorded_place'; place: string };
+
 /**
  * Drop trailing names of the source's own region and country, so `Hartford, CT, USA` becomes
- * `Hartford`. Returns undefined when nothing else is left and the place means the whole source.
+ * `Hartford`. Returns `whole` when every part stripped, or `recorded_place` when the last
+ * remaining part is a literally recorded place name given without a disambiguating region tail.
  */
-function withoutOwnRegion(id: string, place: string): string | undefined {
-  const { descriptor, region = [], regionIsPlace } = recordSource(id);
+function withoutOwnRegion(id: string, place: string): OwnRegionResult {
+  const { descriptor, region = [], recordedPlaces = [] } = recordSource(id);
   const [country] = descriptor.country;
-  const own = new Set([
-    ...region,
-    ...((descriptor.country.length === 1 && country && countryNames.get(country)) || []),
-  ]);
+  const regionSet = new Set(region);
+  const countrySet = new Set(
+    (descriptor.country.length === 1 && country && countryNames.get(country)) || [],
+  );
+  const own = new Set([...regionSet, ...countrySet]);
+  const recorded = new Set(recordedPlaces);
   const parts = place
     .split(',')
     .map((part) => part.trim())
     .filter(Boolean);
   let kept = parts.length;
-  while (kept > (regionIsPlace ? 1 : 0) && own.has(foldPlaceName(parts[kept - 1] ?? ''))) kept--;
-  if (kept === parts.length) return place.trim();
-  return kept ? parts.slice(0, kept).join(', ') : undefined;
+  let strippedRegion = false;
+  while (kept > 0 && own.has(foldPlaceName(parts[kept - 1] ?? ''))) {
+    const folded = foldPlaceName(parts[kept - 1] ?? '');
+    if (kept === 1 && recorded.has(folded)) {
+      const head = parts[0] ?? place.trim();
+      return strippedRegion
+        ? { kind: 'place', place: head }
+        : { kind: 'recorded_place', place: head };
+    }
+    if (regionSet.has(folded)) strippedRegion = true;
+    kept--;
+  }
+  if (kept === parts.length) return { kind: 'place', place: place.trim() };
+  return kept ? { kind: 'place', place: parts.slice(0, kept).join(', ') } : { kind: 'whole' };
 }
 
 const allNycBoroughsNotice =
   'New York City covers all five boroughs, so the search ran without a borough filter.';
 
-/** A place as the source should receive it. `notice` is set when the place covers the whole source. */
-export type ResolvedRecordPlace = { place: string } | { place: undefined; notice: string };
+/** A place as the source should receive it. `notice` is set when a place drops or disambiguates. */
+export type ResolvedRecordPlace =
+  { place: string; notice?: string } | { place: undefined; notice: string };
 
 /** Resolve an accepted place to its effective query value, or return undefined if unsupported. */
 export function resolveRecordPlace(
@@ -122,19 +149,27 @@ export function resolveRecordPlace(
   place: string,
 ): ResolvedRecordPlace | undefined {
   const own = withoutOwnRegion(source.id, place);
-  if (own === undefined)
+  if (own.kind === 'whole')
     return {
       place: undefined,
       notice: `${place.trim()} covers every ${source.id} record, so the search ran without a place filter.`,
     };
+  if (own.kind === 'recorded_place') {
+    const shortRegion = recordSource(source.id).region?.[0];
+    const wholeHint = shortRegion ? `omit place or pass ${shortRegion}` : 'omit place';
+    return {
+      place: own.place,
+      notice: `${own.place} matched recorded ${own.place} place entries in ${source.id}. To search the whole index, ${wholeHint}.`,
+    };
+  }
   if (source.place_values) {
-    const resolved = resolveNycPlace(own);
+    const resolved = resolveNycPlace(own.place);
     if (!resolved) return undefined;
     return resolved.kind === 'all_boroughs'
       ? { place: undefined, notice: allNycBoroughsNotice }
       : { place: resolved.county };
   }
-  return { place: own };
+  return { place: own.place };
 }
 export const profileSource: SourceDescriptor = {
   id: 'wikitree',
@@ -153,7 +188,11 @@ export const profileSource: SourceDescriptor = {
 export function recordLimit(s: SourceDescriptor) {
   return recordSource(s.id).pageLimit;
 }
-export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
+export async function searchRecords(
+  q: RecordQuery,
+  signal: AbortSignal,
+  options?: { resolvedPlace?: ResolvedRecordPlace },
+) {
   const registered = registry.get(q.source);
   if (!registered)
     throw invalidParams(
@@ -168,13 +207,20 @@ export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
         `Filter ${key} is unsupported for ${source.id}. Available filters: ${source.filters.join(', ')}.`,
         { reason: 'unsupported_filter', field: key },
       );
-  const resolvedPlace = q.place === undefined ? undefined : resolveRecordPlace(source, q.place);
-  if (!q.query && !q.first_name && !q.last_name && !q.voyage_id) {
+  const resolvedPlace =
+    options?.resolvedPlace !== undefined
+      ? options.resolvedPlace
+      : q.place === undefined
+        ? undefined
+        : resolveRecordPlace(source, q.place);
+  if (!q.query && !q.first_name && !q.last_name && !q.voyage_id && !q.manifest_id) {
     if (!q.certificate_number)
       throw invalidParams(
         source.filters.includes('voyage_id')
           ? 'Supply a name or a voyage_id.'
-          : 'Supply a name or an Open Archives query.',
+          : source.filters.includes('manifest_id')
+            ? 'Supply a name or a manifest_id.'
+            : 'Supply a name or an Open Archives query.',
         { reason: 'name_required' },
       );
     if (
@@ -219,10 +265,14 @@ export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
     );
   const cap = recordLimit(source);
   const input = { ...q, place: resolvedPlace?.place, limit: Math.min(q.limit, cap) };
-  const scoped = AbortSignal.any([signal, AbortSignal.timeout(48_000)]);
-  const page = await registered.provider.search(input, scoped, cutoff);
-  if (resolvedPlace && 'notice' in resolvedPlace)
-    page.notices = [resolvedPlace.notice, ...(page.notices ?? [])];
+  const page = await withCallDeadline(
+    signal,
+    48_000,
+    'The record search reached its 48-second deadline before completing.',
+    { reason: 'upstream_timeout', recovery: unavailableHint },
+    (scoped) => registered.provider.search(input, scoped, cutoff),
+  );
+  if (resolvedPlace?.notice) page.notices = [resolvedPlace.notice, ...(page.notices ?? [])];
   if (!page.total && (input.place || input.event_place) && source.place_filter)
     page.notices = [...(page.notices ?? []), `Place matched against ${source.place_filter}.`];
   if (!page.total && outsideYears(input, source.year_from, source.year_to))

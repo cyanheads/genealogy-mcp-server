@@ -101,19 +101,26 @@ const placedFields = new Set<string>([
   ),
 ]);
 
+/** Historical privacy cutoffs for Swedish register entries: marriage entries use the 85-year limit, all others the 100-year limit. */
+export interface RegisterCutoffs {
+  default: number | undefined;
+  marriage: number | undefined;
+}
+
 /**
- * Read one entry. `cutoff` is the latest visible event year under the historical privacy policy, which
- * also withholds an entry with no readable year.
+ * Read one entry. `cutoffs` gives the latest visible event year under the historical privacy policy
+ * (marriage entries use `marriage`, all other entries use `default`), which also withholds an entry
+ * with no readable year.
  */
 export async function readRegisterRecord(
   id: string,
-  cutoff: number | undefined,
+  cutoffs: RegisterCutoffs,
   signal: AbortSignal,
 ) {
   const missing = (guidance: string) => ({
     source,
     record_id: `${source}:${id}`,
-    found: false,
+    found: false as const,
     guidance,
   });
   let entry: Awaited<ReturnType<typeof readRegisterEntry>>;
@@ -127,6 +134,7 @@ export async function readRegisterRecord(
     throw e;
   }
   const date = entry.date === undefined ? undefined : readPartialDate(entry.date);
+  const cutoff = entry.type === 'MarriageRecord' ? cutoffs.marriage : cutoffs.default;
   if (cutoff !== undefined && !(date?.year && date.year <= cutoff))
     return missing(
       `Historical privacy filtering withholds this record. It shows known event years through ${cutoff}.`,
@@ -135,7 +143,7 @@ export async function readRegisterRecord(
   return {
     source,
     record_id: `${source}:${id}`,
-    found: true,
+    found: true as const,
     citation: {
       institution: 'Riksarkivet',
       archive: entry.archive,

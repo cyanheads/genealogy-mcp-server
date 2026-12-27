@@ -1,5 +1,8 @@
 /** @fileoverview Records read from rows of the Swedish National Archives' register files. */
+import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
+import { csvRows, repairWindows1252Utf8Runs } from '../../src/services/mirror/csv-rows.js';
+import { layoutSignatures } from '../../src/services/mirror/mirror-sources.js';
 import { read, words } from './row-fixture.js';
 
 const death = {
@@ -319,3 +322,143 @@ it('skips a position that names no soldier', () => {
     read('se_soldier', { ...soldier, Foernamn: 'NULL', Soldatens_familjenamn: 'NULL' }),
   ).toBeUndefined();
 });
+
+async function decodeSingleSwedishRow(
+  layout: 'se_death' | 'se_soldier' | 'se_seafarer_voyage',
+  columns: string[],
+  rawValues: Buffer[],
+) {
+  const original = layoutSignatures[layout];
+  Reflect.set(
+    layoutSignatures,
+    layout,
+    createHash('sha256').update(JSON.stringify(columns)).digest('hex'),
+  );
+  try {
+    const header = Buffer.from(`${columns.join(';')}\r\n`, 'latin1');
+    const row = Buffer.concat([
+      ...rawValues.flatMap((val, idx) => (idx === 0 ? [val] : [Buffer.from(';'), val])),
+      Buffer.from('\r\n'),
+    ]);
+    const chunks = (async function* () {
+      yield Buffer.concat([header, row]);
+    })();
+    const out: Record<string, string>[] = [];
+    for await (const readRow of csvRows(
+      chunks,
+      { layout, name: `${layout}.csv` },
+      new Set(columns),
+      new AbortController().signal,
+    )) {
+      out.push(readRow());
+    }
+    return out[0];
+  } finally {
+    Reflect.set(layoutSignatures, layout, original);
+  }
+}
+
+it('characterizes pure Windows-1252 decoding on se_soldier and se_seafarer_voyage without altering valid CP1252', async () => {
+  const soldierRow = await decodeSingleSwedishRow(
+    'se_soldier',
+    ['Foernamn', 'Soldatens_familjenamn'],
+    [Buffer.from('J\xf6ns', 'latin1'), Buffer.from('Andr\xe9n', 'latin1')],
+  );
+  expect(soldierRow).toEqual({ Foernamn: 'Jöns', Soldatens_familjenamn: 'Andrén' });
+  // Non-se_death layouts must NOT reinterpret embedded UTF-8 byte runs.
+  const untouched = await decodeSingleSwedishRow(
+    'se_seafarer_voyage',
+    ['Foernamn', 'Efternamn1'],
+    [Buffer.from('Olof', 'latin1'), Buffer.from([0x41, 0x6e, 0x64, 0x72, 0xc3, 0xa9, 0x6e])],
+  );
+  expect(untouched).toEqual({ Foernamn: 'Olof', Efternamn1: 'AndrÃ©n' });
+});
+
+it('repairs mixed Windows-1252/UTF-8 runs and double-encoded UTF-8 sequences in se_death (#85)', async () => {
+  // Real byte sequences captured from Doda_csv.zip (sweden-zip-encoding-audit.json)
+  const repaired = await decodeSingleSwedishRow(
+    'se_death',
+    ['Efternamn', 'Efternamn_mod', 'Hemort', 'Anm', 'Anm1'],
+    [
+      // AndrÃ©n (UTF-8 é inside CP1252)
+      Buffer.from('416e6472c3a96e', 'hex'),
+      // PERSSON SticksÃƒÂ©n (double-encoded UTF-8 é)
+      Buffer.from('50455253534f4e20537469636b73c383c2a96e', 'hex'),
+      // dog i ÖÃ¿amåla (mixed CP1252 Ö, UTF-8 ÿ, CP1252 å)
+      Buffer.from('646f67206920d6c3bf616de56c61', 'hex'),
+      // Släktnamn: TijrÃƒÂ©n (TirÃƒÂ©n) (CP1252 ä + double-encoded UTF-8 é)
+      Buffer.from('536ce46b746e616d6e3a2054696a72c383c2a96e2028546972c383c2a96e29', 'hex'),
+      // nad med et uthugget â€\xa0 (3-byte UTF-8 †)
+      Buffer.from('6e6164206d656420657420757468756767657420e280a0', 'hex'),
+    ],
+  );
+  expect(repaired).toEqual({
+    Efternamn: 'Andrén',
+    Efternamn_mod: 'PERSSON Sticksén',
+    Hemort: 'dog i Öÿamåla',
+    Anm: 'Släktnamn: Tijrén (Tirén)',
+    Anm1: 'nad med et uthugget †',
+  });
+
+  // Additional real byte sequences from Doda_csv.zip plus boundary checks.
+  const more = await decodeSingleSwedishRow(
+    'se_death',
+    ['Fornamn', 'Efternamn', 'Yrke', 'Alder', 'Anm'],
+    [
+      // MÃ¼ller -> Müller
+      Buffer.from('4dc3bc6c6c6572', 'hex'),
+      // Jönsdotter WÃ¦rnström -> Jönsdotter Wærnström (CP1252 ö + UTF-8 æ + CP1252 ö)
+      Buffer.from('4af66e73646f747465722057c3a6726e737472f66d', 'hex'),
+      // MichaÃƒÂ«lsson -> Michaëlsson; BoschÃƒÂ¦a -> Boschæa
+      Buffer.from('4d69636861c383c2ab6c73736f6e20426f736368c383c2a661', 'hex'),
+      // Â½ time -> ½ time; 1Ä± dag -> 1ı dag
+      Buffer.from('c2bd2074696d652031c4b120646167', 'hex'),
+      // Pure CP1252 Åäö and isolated Ö + UTF-8 † (must not merge Ö with †'s CP1252 byte 0x86)
+      Buffer.from('c5e4f620d6e280a0', 'hex'),
+    ],
+  );
+  expect(more).toEqual({
+    Fornamn: 'Müller',
+    Efternamn: 'Jönsdotter Wærnström',
+    Yrke: 'Michaëlsson Boschæa',
+    Alder: '½ time 1ı dag',
+    Anm: 'Åäö Ö†',
+  });
+
+  // Fixed-point caps at 3 passes (triple-encoded é repairs; deeper nesting stops deterministically).
+  const tripleE = Buffer.from('c383c692c382c2a9', 'hex');
+  expect(repairWindows1252Utf8Runs(tripleE)).toBe('é');
+});
+
+function threadCpu(run: () => unknown, runs = 1) {
+  const start = process.threadCpuUsage();
+  for (let call = 0; call < runs; call++) run();
+  const end = process.threadCpuUsage();
+  return end.user - start.user + (end.system - start.system);
+}
+
+it('repairs worst-case long strings in linear time with bounded passes (#85)', () => {
+  const shapes: Array<[string, (n: number) => Buffer]> = [
+    ['single_utf8_runs', (n) => Buffer.from('c3a9'.repeat(n / 2), 'hex')],
+    ['double_encoded_runs', (n) => Buffer.from('c383c2a9'.repeat(n / 4), 'hex')],
+    ['mixed_cp1252_and_utf8', (n) => Buffer.from('d6c3bfe5'.repeat(n / 4), 'hex')],
+    ['invalid_utf8_leads', (n) => Buffer.from('c320'.repeat(n / 2), 'hex')],
+  ];
+  for (const [label, make] of shapes) {
+    const small = make(4_000);
+    for (let n = 8_000; n <= 128_000; n *= 2) {
+      const large = make(n);
+      let base = Infinity;
+      let cpu = Infinity;
+      for (let pair = 0; pair < 3; pair++) {
+        base = Math.min(base, threadCpu(() => repairWindows1252Utf8Runs(small), 4) / 4);
+        cpu = Math.min(
+          cpu,
+          threadCpu(() => repairWindows1252Utf8Runs(large)),
+        );
+      }
+      expect(cpu, `${label} ${n} bytes`).toBeLessThan(30_000 + 4 * n);
+      expect(cpu / Math.max(base, 50), `${label} ${n} bytes`).toBeLessThan((6 * n) / 4_000);
+    }
+  }
+}, 0);

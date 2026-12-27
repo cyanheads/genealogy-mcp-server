@@ -7,6 +7,7 @@ import { yearsOfAge } from '../../src/services/socrata/county-indexes.js';
 import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.js';
 
 const cutoff = new Date().getUTCFullYear() - 101;
+const marriageCutoff = new Date().getUTCFullYear() - 85;
 
 beforeEach(() => {
   vi.stubEnv('MCP_TRANSPORT_TYPE', 'stdio');
@@ -96,20 +97,40 @@ it('returns a Nova Scotia birth with its parents, register and usable date parts
   expect(resultText(result)).toContain('Caroline Minola Eldridge');
 });
 
-it('withholds Nova Scotia births and marriages newer than 100 years, impossible years included', async () => {
+it('withholds Nova Scotia births at 100 years and marriages at 85 years, impossible years included', async () => {
   vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'true');
   const queries = serve([]);
   const births = await search({ source: 'ns_births', last_name: 'Smith' });
   expect(births.page.notices).toContain(
     `Historical privacy filtering includes known event years through ${cutoff}.`,
   );
-  await search({ source: 'ns_marriages', last_name: 'Smith' });
+  const marriages = await search({ source: 'ns_marriages', last_name: 'Smith' });
+  expect(marriages.page.notices).toContain(
+    `Historical privacy filtering includes known event years through ${marriageCutoff}.`,
+  );
   await search({ source: 'ns_deaths', last_name: 'Smith' });
   const [birth, , marriage, , death] = queries.map(({ where }) => where);
   expect(birth).toContain(`year between 1818 and ${cutoff}`);
   // A marriage entered under the year 47 states no usable year, so the lower bound drops it.
-  expect(marriage).toContain(`year between 1763 and ${cutoff}`);
+  expect(marriage).toContain(`year between 1763 and ${marriageCutoff}`);
   expect(death).not.toContain('year between');
+
+  // 1926 (cutoff + 1) is allowed for ns_marriages, while marriageCutoff + 1 is rejected.
+  await search({
+    source: 'ns_marriages',
+    last_name: 'Smith',
+    year_from: cutoff + 1,
+    year_to: marriageCutoff,
+  });
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'ns_marriages',
+      last_name: 'Smith',
+      year_from: marriageCutoff + 1,
+    }),
+    `through ${marriageCutoff}`,
+    'years_outside_privacy',
+  );
 });
 
 it.each(['true', 'false'])(

@@ -1,10 +1,13 @@
-/** @fileoverview Limit isolated published-mirror queries and reap each subprocess before unpinning. */
+/**
+ * @fileoverview Limit isolated published-mirror queries and reap each subprocess before unpinning.
+ * @module services/mirror/mirror-reader
+ */
 import { spawn } from 'node:child_process';
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { databaseError, timeout } from '@cyanheads/mcp-ts-core/errors';
 import { z } from 'zod';
-import type { MirrorQuery } from './mirror-query-worker.js';
+import type { MirrorQuery, MirrorRecordResult, MirrorSearchResult } from './mirror-query-worker.js';
 
 const maxReaders = 2;
 const extension = extname(fileURLToPath(import.meta.url));
@@ -19,6 +22,10 @@ const resultSchema = z.object({
     }),
   ),
 });
+const recordResultSchema = z.discriminatedUnion('found', [
+  z.object({ found: z.literal(true), body: z.string() }),
+  z.object({ found: z.literal(false) }),
+]);
 const waiting = new Set<() => void>();
 let activeReaders = 0;
 
@@ -54,10 +61,14 @@ export async function reserveMirrorReader(signal: AbortSignal): Promise<Disposab
   };
 }
 
-/** Run the SQL off the serving thread; even aborted children are reaped before returning. */
-export async function readMirrorRows(input: MirrorQuery, signal: AbortSignal) {
+/** Run one SQLite query subprocess off the serving thread; even aborted children are reaped before returning. */
+async function runMirrorWorker(
+  payload: unknown,
+  signal: AbortSignal,
+  scriptPath = workerPath,
+): Promise<unknown> {
   signal.throwIfAborted();
-  const child = spawn(process.execPath, [workerPath], {
+  const child = spawn(process.execPath, [scriptPath], {
     signal,
     killSignal: 'SIGKILL',
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -71,10 +82,22 @@ export async function readMirrorRows(input: MirrorQuery, signal: AbortSignal) {
     child.on('error', () => {});
     child.once('close', resolve);
   });
-  child.stdin.end(JSON.stringify(input));
+  child.stdin.end(JSON.stringify(payload));
   const code = await closed;
-  if (signal.aborted && signal.reason?.name === 'TimeoutError') {
-    throw timeout('The local mirror query timed out. Narrow the name or year range and retry.');
+  if (
+    signal.aborted &&
+    signal.reason instanceof DOMException &&
+    signal.reason.name === 'TimeoutError'
+  ) {
+    throw timeout(
+      'The local mirror query timed out. Narrow the name or year range and retry.',
+      {
+        reason: 'mirror_timeout',
+        retryable: true,
+        recovery: { hint: 'Narrow the name or year range and retry.' },
+      },
+      { cause: signal.reason },
+    );
   }
   signal.throwIfAborted();
   if (code !== 0) {
@@ -82,5 +105,25 @@ export async function readMirrorRows(input: MirrorQuery, signal: AbortSignal) {
       recovery: { hint: 'Try again later or ask the operator to verify the mirror.' },
     });
   }
-  return resultSchema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+}
+
+/** Run a paginated FTS or custom-store search off the serving thread. */
+export async function readMirrorRows(
+  input: MirrorQuery,
+  signal: AbortSignal,
+  customWorkerPath?: string,
+): Promise<MirrorSearchResult> {
+  return resultSchema.parse(await runMirrorWorker(input, signal, customWorkerPath));
+}
+
+/** Read one full case record by primary key from a published store's `case_records` table. */
+export async function readMirrorCaseRecord(
+  dbPath: string,
+  recordId: string,
+  signal: AbortSignal,
+): Promise<MirrorRecordResult> {
+  return recordResultSchema.parse(
+    await runMirrorWorker({ mode: 'record', dbPath, recordId }, signal),
+  );
 }

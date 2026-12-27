@@ -101,13 +101,248 @@ function personName(row: Row, party: Party | WholeName) {
 /** A parent or witness the source names only as unknown says nothing, so it is left out. */
 const unstatedName = /^(?:(?:unknown|not stated|not known|not recorded) ?)+$/iu;
 
+const vaVeteranParty: Party = {
+  role: 'veteran',
+  first: 'v_first_name',
+  middle: 'v_mid_name',
+  last: 'v_last_name',
+  suffix: 'v_suffix',
+};
+const vaVeteranSelect =
+  'cem_name,section_id,row_num,site_num,d_first_name,d_last_name,d_death_date';
+const vaVeteranPrefix = "relationship = 'Veteran (Self)' AND d_death_date is not null AND (";
+const vaVeteranLookupLimit = '5000';
+/** Keep every batched veteran-lookup URL comfortably under Socrata's query-length ceiling. */
+const vaVeteranMaxUrlLength = 6_000;
+/** Dedicated budget for optional VA veteran lookups so stalled retries degrade well before the 48s call deadline. */
+const vaVeteranLookupBudgetMs = 10_000;
+const vaVeteranOmittedNotice =
+  'Historical privacy filtering omits veteran names on family burial rows without an unambiguous deceased Veteran (Self) record at the same gravesite.';
+const vaVeteranDegradedNotice =
+  'Could not complete the VA deceased-veteran lookup; unverified veteran names on family burial rows were omitted.';
+
+interface VaLookupTarget {
+  cemName: string;
+  firstName: string;
+  lastName: string;
+  rowNum: string | undefined;
+  sectionId: string;
+  siteNum: string;
+}
+
+interface VaVeteranLookupResult {
+  degraded: boolean;
+  omitted: boolean;
+  verified: ReadonlyMap<string, string>;
+}
+
+const isVaFamilyRow = (index: Index, row: Row) =>
+  index.id === 'va_gravesites' && cell(row, 'relationship') !== 'Veteran (Self)';
+
+function hasVaVeteranFields(row: Row): boolean {
+  return Boolean(
+    cell(row, 'v_first_name') ||
+      cell(row, 'v_mid_name') ||
+      surnameCell(row, 'v_last_name') ||
+      cell(row, 'v_suffix'),
+  );
+}
+
+function vaLookupKey(target: VaLookupTarget): string {
+  return [
+    target.cemName.toUpperCase(),
+    target.sectionId.toUpperCase(),
+    target.siteNum.toUpperCase(),
+    target.rowNum?.toUpperCase() ?? '',
+    target.firstName.toUpperCase(),
+    target.lastName.toUpperCase(),
+  ].join('\0');
+}
+
+function vaRowLookupTarget(row: Row): VaLookupTarget | undefined {
+  const cemName = cell(row, 'cem_name');
+  const sectionId = cell(row, 'section_id');
+  const siteNum = cell(row, 'site_num');
+  const firstName = cell(row, 'v_first_name');
+  const lastName = surnameCell(row, 'v_last_name');
+  if (
+    !cemName ||
+    !sectionId ||
+    !siteNum ||
+    !firstName ||
+    !lastName ||
+    unstatedName.test(firstName) ||
+    unstatedName.test(lastName)
+  )
+    return undefined;
+  return {
+    cemName,
+    sectionId,
+    siteNum,
+    rowNum: cell(row, 'row_num'),
+    firstName,
+    lastName,
+  };
+}
+
+function vaTargetClause(target: VaLookupTarget): string {
+  /**
+   * Site keys use exact equality so data.va.gov hits its column indexes rather than full-table
+   * scanning 8.4M rows; row_num is pinned (or required null) to isolate columbarium niches.
+   */
+  const parts = [
+    `cem_name = ${literal(target.cemName)}`,
+    `section_id = ${literal(target.sectionId)}`,
+    `site_num = ${literal(target.siteNum)}`,
+    target.rowNum !== undefined ? `row_num = ${literal(target.rowNum)}` : 'row_num is null',
+    `upper(trim(d_first_name)) = ${literal(target.firstName.toUpperCase())}`,
+    `upper(trim(d_last_name)) = ${literal(target.lastName.toUpperCase())}`,
+  ];
+  return `(${parts.join(' AND ')})`;
+}
+
+function vaVeteranQueryParams(clauses: readonly string[]): Record<string, string> {
+  return {
+    $select: vaVeteranSelect,
+    $where: `${vaVeteranPrefix}${clauses.join(' OR ')})`,
+    $limit: vaVeteranLookupLimit,
+  };
+}
+
+function vaVeteranUrlLength(index: Index, clauses: readonly string[]): number {
+  const url = new URL(`https://${index.portal}/resource/${index.dataset}.json`);
+  url.search = new URLSearchParams(vaVeteranQueryParams(clauses)).toString();
+  return url.toString().length;
+}
+
+function chunkVaClauses(index: Index, targets: readonly VaLookupTarget[]): string[][] {
+  const batches: string[][] = [];
+  let current: string[] = [];
+  for (const target of targets) {
+    const clause = vaTargetClause(target);
+    if (
+      current.length > 0 &&
+      vaVeteranUrlLength(index, [...current, clause]) > vaVeteranMaxUrlLength
+    ) {
+      batches.push(current);
+      current = [clause];
+    } else {
+      current.push(clause);
+    }
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+/**
+ * Verify which VA family burial rows on this page refer to a veteran recorded as deceased in the
+ * same gravesite (including columbarium row_num). Batches run sequentially (at most one pacer slot)
+ * under a bounded budget and degrade safely on upstream errors while preserving caller aborts.
+ */
+async function lookupVaDeceasedVeterans(
+  index: Index,
+  rows: readonly Row[],
+  signal: AbortSignal,
+): Promise<VaVeteranLookupResult> {
+  const targets = new Map<string, VaLookupTarget>();
+  let hasSkippedFamilyRow = false;
+  for (const row of rows) {
+    if (!isVaFamilyRow(index, row) || !hasVaVeteranFields(row)) continue;
+    const target = vaRowLookupTarget(row);
+    if (!target) {
+      hasSkippedFamilyRow = true;
+      continue;
+    }
+    const key = vaLookupKey(target);
+    if (!targets.has(key)) targets.set(key, target);
+  }
+  if (targets.size === 0) {
+    return { verified: new Map(), omitted: hasSkippedFamilyRow, degraded: false };
+  }
+  const batches = chunkVaClauses(index, [...targets.values()]);
+  const datesByKey = new Map<string, Set<string>>();
+  const lookupBudget = new AbortController();
+  const budgetTimer = setTimeout(
+    () =>
+      lookupBudget.abort(new DOMException('VA deceased-veteran lookup timed out.', 'TimeoutError')),
+    vaVeteranLookupBudgetMs,
+  );
+  budgetTimer.unref?.();
+  const lookupSignal = AbortSignal.any([signal, lookupBudget.signal]);
+  let degraded = false;
+  try {
+    for (const batch of batches) {
+      signal.throwIfAborted();
+      if (lookupBudget.signal.aborted) {
+        degraded = true;
+        break;
+      }
+      const raw = await read(index, vaVeteranQueryParams(batch), lookupSignal);
+      const vetRows = rowSchema.parse(raw);
+      for (const vetRow of vetRows) {
+        if ('relationship' in vetRow && cell(vetRow, 'relationship') !== 'Veteran (Self)') continue;
+        const cemName = cell(vetRow, 'cem_name');
+        const sectionId = cell(vetRow, 'section_id');
+        const siteNum = cell(vetRow, 'site_num');
+        const firstName = cell(vetRow, 'd_first_name');
+        const lastName = surnameCell(vetRow, 'd_last_name');
+        const deathDate = cell(vetRow, 'd_death_date');
+        if (
+          !cemName ||
+          !sectionId ||
+          !siteNum ||
+          !firstName ||
+          !lastName ||
+          !deathDate ||
+          readColumnDate(deathDate, { yearOnly: false }).year === undefined
+        )
+          continue;
+        const key = vaLookupKey({
+          cemName,
+          sectionId,
+          siteNum,
+          rowNum: cell(vetRow, 'row_num'),
+          firstName,
+          lastName,
+        });
+        if (!targets.has(key)) continue;
+        let dates = datesByKey.get(key);
+        if (!dates) {
+          dates = new Set();
+          datesByKey.set(key, dates);
+        }
+        dates.add(deathDate);
+      }
+    }
+  } catch (error) {
+    if (signal.aborted) throw error;
+    degraded = true;
+  } finally {
+    clearTimeout(budgetTimer);
+  }
+  const verified = new Map<string, string>();
+  for (const [key, dates] of datesByKey) {
+    if (dates.size === 1) {
+      const [deathDate] = dates;
+      if (deathDate !== undefined) verified.set(key, deathDate);
+    }
+  }
+  const omitted = hasSkippedFamilyRow || [...targets.keys()].some((key) => !verified.has(key));
+  return { verified, omitted, degraded };
+}
+
 /** A parent or spouse can outlive the person by many years, so a recent death can name a living one. */
 const checksKin = (index: Index, protectedMode: boolean) =>
   protectedMode && index.kind === 'death' && index.relatives !== undefined;
 /** The fewest years by which a parent is older than a child, and the youngest age of a spouse. */
 const youngestKin = 12;
 
-function normalize(index: Index, row: Row, protectedMode: boolean): GenealogyRecord {
+function normalize(
+  index: Index,
+  row: Row,
+  protectedMode: boolean,
+  vaVerified?: ReadonlyMap<string, string>,
+): GenealogyRecord {
   const eventDate = rowDate(index, row)?.date;
   const born = birthYears(index, row);
   const died = eventDate?.year ?? Infinity;
@@ -115,6 +350,9 @@ function normalize(index: Index, row: Row, protectedMode: boolean): GenealogyRec
     !checksKin(index, protectedMode) || year - youngestKin <= latestVisibleBirth();
   const showsSpouse = bornBefore(died);
   const showsParents = bornBefore(born?.[1] ?? died);
+  const vaFamily = isVaFamilyRow(index, row);
+  const vaTarget = vaFamily && protectedMode ? vaRowLookupTarget(row) : undefined;
+  const veteranDeathDate = vaTarget ? vaVerified?.get(vaLookupKey(vaTarget)) : undefined;
   const details: GenealogyRecord['details'] = {
     publisher: index.publisher,
     dataset: index.dataset,
@@ -125,7 +363,7 @@ function normalize(index: Index, row: Row, protectedMode: boolean): GenealogyRec
   };
   for (const entry of index.detail) {
     const { column, key, rewrite } = detailField(entry);
-    if (protectedMode && column.startsWith('v_') && cell(row, 'relationship') !== 'Veteran (Self)')
+    if (protectedMode && column.startsWith('v_') && vaFamily && veteranDeathDate === undefined)
       continue;
     if (key === 'spouse' && !showsSpouse) continue;
     const value = row[column];
@@ -138,12 +376,20 @@ function normalize(index: Index, row: Row, protectedMode: boolean): GenealogyRec
         ? { url: value.url, description: value.description }
         : { url: value.url };
   }
+  if (veteranDeathDate !== undefined) details.veteran_death_date = veteranDeathDate;
   if (born) details.estimated_birth_year = yearRangeText(born);
+  const rawVeteranName =
+    vaFamily && (!protectedMode || veteranDeathDate !== undefined)
+      ? personName(row, vaVeteranParty)
+      : undefined;
+  const veteranName =
+    rawVeteranName && !unstatedName.test(rawVeteranName) ? rawVeteranName : undefined;
   const persons = [
     ...index.parties.flatMap((party) => {
       const name = personName(row, party);
       return name ? [{ name, role: party.role }] : [];
     }),
+    ...(veteranName ? [{ name: veteranName, role: vaVeteranParty.role }] : []),
     ...((showsParents && index.relatives) || []).flatMap((relative) => {
       const name = personName(row, relative);
       return name && !unstatedName.test(name) ? [{ name, role: relative.role }] : [];
@@ -415,9 +661,15 @@ export async function searchIndex(
       throw serializationError('Index count exceeds the supported integer range.');
     rows = results;
   }
+  const vaVeterans =
+    index.id === 'va_gravesites' && protectedMode && rows.length > 0
+      ? await lookupVaDeceasedVeterans(index, rows, signal)
+      : undefined;
+  if (vaVeterans?.degraded) notices.push(vaVeteranDegradedNotice);
+  else if (vaVeterans?.omitted) notices.push(vaVeteranOmittedNotice);
   return toRecordPage(input, {
     total,
-    records: rows.map((row) => normalize(index, row, protectedMode)),
+    records: rows.map((row) => normalize(index, row, protectedMode, vaVeterans?.verified)),
     asOf: await asOfPromise,
     notices,
   });

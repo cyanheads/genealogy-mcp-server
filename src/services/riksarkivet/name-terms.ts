@@ -86,9 +86,21 @@ const namesInS = new Set(
     ',',
   ),
 );
-/** Shortened or older stems, and the spelling the index files them under. */
+/** Shortened or variant stems, and the standardized spelling the index files them under. */
 const fullStems = new Map([
+  ['carl', 'karl'],
+  ['christoffer', 'kristoffer'],
+  ['christopher', 'kristoffer'],
   ['er', 'erik'],
+  ['eric', 'erik'],
+  ['erick', 'erik'],
+  ['fredrick', 'fredrik'],
+  ['hendrick', 'henrik'],
+  ['hendrik', 'henrik'],
+  ['henrick', 'henrik'],
+  ['jacob', 'jakob'],
+  ['nels', 'nils'],
+  ['niels', 'nils'],
   ['ohl', 'olof'],
   ['ol', 'olof'],
   ['pehr', 'per'],
@@ -96,9 +108,13 @@ const fullStems = new Map([
 
 /** The father's given name in a patronymic: `nils` for `nilsson`, `nilson`, `nielsen` or `nilsdotter`. */
 export function patronymStem(surname: string): string | undefined {
-  const base = /^(\p{L}{2,}?)s*(?:son|sen|dotter|datter)$/u.exec(surname)?.[1];
-  if (!base) return;
-  const stem = namesInS.has(`${base}s`) ? `${base}s` : (fullStems.get(base) ?? base);
+  if (!/^\p{L}+$/u.test(surname)) return;
+  const ending = /(?:son|sen|dotter|datter)$/u.exec(surname);
+  if (!ending) return;
+  const base = surname.slice(0, ending.index).replace(/s+$/u, '');
+  if (base.length < 2) return;
+  const raw = namesInS.has(`${base}s`) ? `${base}s` : base;
+  const stem = fullStems.get(raw) ?? raw;
   return stem.length >= 3 ? stem : undefined;
 }
 

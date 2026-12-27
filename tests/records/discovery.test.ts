@@ -1,4 +1,5 @@
 /** @fileoverview Federated filtering, partial availability and reference coverage. */
+import { JsonRpcErrorCode, timeout } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { findPersonTool } from '../../src/mcp-server/tools/definitions/find-person.tool.js';
@@ -818,7 +819,7 @@ it.each([
 
 it.each([
   [1880, 1889, 'empty_event_window'],
-  [1916, 1930, 'years_outside_privacy'],
+  [1932, 1945, 'years_outside_privacy'],
 ] as const)(
   'skips empty marriage and divorce windows for %d–%d and searches other sources',
   async (birth_year, death_year, reason) => {
@@ -848,14 +849,20 @@ it.each([
     expect(records.find(({ source }) => source === 'va_gravesites')).toMatchObject({
       status: 'ok',
     });
-    for (const source of ['nyc_marriages', 'ct_marriages', 'ct_divorces', 'hi_marriages'])
+    for (const source of ['ct_marriages', 'ct_divorces', 'hi_marriages'])
       expect(records).toContainEqual({ source, status: 'skipped', reason });
+    expect(records).toContainEqual({
+      source: 'nyc_marriages',
+      status: 'skipped',
+      // nyc_marriages ends in 1937, wholly inside the 85-year marriage privacy cutoff (1941).
+      reason: reason === 'years_outside_privacy' ? 'years_outside_coverage' : reason,
+    });
     expect(lookup.mock.calls.some(([query]) => query.source === 'hi_marriages')).toBe(false);
     expect(fetch.mock.calls.some(([url]) => url.origin === 'https://data.va.gov')).toBe(true);
   },
 );
 
-it('passes the Hawaii release start and privacy cutoff to the marriage mirror lookup', async () => {
+it('passes the Hawaii release start and 85-year marriage privacy cutoff to the marriage mirror lookup', async () => {
   vi.stubEnv('GENEALOGY_MIRROR_ENABLED', 'true');
   vi.spyOn(Date.prototype, 'getUTCFullYear').mockReturnValue(2026);
   const lookup = vi.spyOn(mirror, 'searchMirror').mockImplementation(async (query) => ({
@@ -873,12 +880,12 @@ it('passes the Hawaii release start and privacy cutoff to the marriage mirror lo
     first_name: 'Ada',
     country: 'US',
     birth_year: 1870,
-    death_year: 1935,
+    death_year: 1950,
     limit: 10,
   });
   expectParity(result);
   const { records } = findPersonTool.output.parse(result.structuredContent);
-  const applied = { source: 'hi_marriages', year_from: 1909, year_to: 1925, limit: 10, offset: 0 };
+  const applied = { source: 'hi_marriages', year_from: 1909, year_to: 1941, limit: 10, offset: 0 };
   expect(records.find(({ source }) => source === 'hi_marriages')).toMatchObject({
     status: 'ok',
     applied_filters: applied,
@@ -886,6 +893,28 @@ it('passes the Hawaii release start and privacy cutoff to the marriage mirror lo
     total: 0,
   });
   expect(lookup).toHaveBeenCalledWith(expect.objectContaining(applied), expect.any(AbortSignal));
+
+  // Marriages for a 1916–1930 life window (events 1926–1930) are now searchable under the 85-year cutoff.
+  const midCentury = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    sources: ['nyc_marriages', 'ct_marriages', 'oh_births'],
+    birth_year: 1916,
+    death_year: 1930,
+  });
+  expectParity(midCentury);
+  const midRecords = findPersonTool.output.parse(midCentury.structuredContent).records;
+  expect(midRecords.find((r) => r.source === 'nyc_marriages')).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_from: 1926, year_to: 1930 },
+  });
+  expect(midRecords.find((r) => r.source === 'ct_marriages')).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_from: 1926, year_to: 1930 },
+  });
+  expect(midRecords.find((r) => r.source === 'oh_births')).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_from: 1914, year_to: 1918 },
+  });
 });
 
 it.each([
@@ -975,5 +1004,358 @@ it('skips the sources that need a letter in each name or place and still searche
     status: 'skipped',
     reason: 'empty_term',
     notices: [expect.stringContaining('letter or digit')],
+  });
+});
+
+it('filters discovery by kinds and omits unselected sources and WikiTree with zero WikiTree I/O', async () => {
+  const origins: string[] = [];
+  mockFetch((url) => {
+    origins.push(url.origin);
+    if (url.hostname === 'data.riksarkivet.se')
+      return { totalHits: 0, hits: 0, offset: 0, items: [] };
+    return new Response(null, { status: 404 });
+  });
+  const result = await runToolContract(findPersonTool, {
+    last_name: 'Nilsson',
+    country: 'SE',
+    kinds: ['birth'],
+    limit: 40,
+  });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+  expect(data.profiles).toEqual({
+    source: 'wikitree',
+    status: 'skipped',
+    reason: 'excluded_by_filter',
+  });
+  expect(data.records.map((r) => r.source)).toEqual(['se_births']);
+  expect(data.records[0]).toMatchObject({
+    source: 'se_births',
+    status: 'ok',
+    applied_filters: { limit: 40 },
+  });
+  expect(data.notices).toBeUndefined();
+  expect(origins.every((o) => o === 'https://data.riksarkivet.se')).toBe(true);
+
+  // Lone string coerced to a single-element array by the framework on a read-only tool.
+  const loneString = await runToolContract(findPersonTool, {
+    last_name: 'Nilsson',
+    country: 'SE',
+    kinds: 'birth' as unknown as ['birth'],
+  });
+  expectParity(loneString);
+  expect(
+    findPersonTool.output.parse(loneString.structuredContent).records.map((r) => r.source),
+  ).toEqual(['se_births']);
+});
+
+it('filters discovery by explicit sources (deduplicated) and handles wikitree-only or mixed calls', async () => {
+  const seenOrigins: string[] = [];
+  mockFetch((url) => {
+    seenOrigins.push(url.origin);
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 50, total: 0, matches: [] }];
+    if (url.origin === 'https://api.openarchieven.nl')
+      return { response: { number_found: 0, docs: [] } };
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+
+  // Duplicate record source deduplicates cleanly and skips WikiTree without calling it.
+  const deduped = await runToolContract(findPersonTool, {
+    last_name: 'Smith',
+    sources: ['ct_deaths', 'ct_deaths'],
+    limit: 150,
+  });
+  expectParity(deduped);
+  const dedupedData = findPersonTool.output.parse(deduped.structuredContent);
+  expect(dedupedData.query.sources).toEqual(['ct_deaths']);
+  expect(dedupedData.profiles).toEqual({
+    source: 'wikitree',
+    status: 'skipped',
+    reason: 'excluded_by_filter',
+  });
+  expect(dedupedData.records.map((r) => r.source)).toEqual(['ct_deaths']);
+  expect(dedupedData.records[0]?.applied_filters).toMatchObject({ limit: 100 });
+  expect(dedupedData.notices).toEqual([
+    'The requested limit was capped at 100 matches per source.',
+  ]);
+  expect(seenOrigins).not.toContain('https://api.wikitree.com');
+
+  // wikitree + openarchieven with country=NL runs both and caps at 50 each.
+  seenOrigins.length = 0;
+  const mixed = await runToolContract(findPersonTool, {
+    last_name: 'Jansen',
+    country: 'NL',
+    sources: ['wikitree', 'openarchieven'],
+    limit: 75,
+  });
+  expectParity(mixed);
+  const mixedData = findPersonTool.output.parse(mixed.structuredContent);
+  expect(mixedData.profiles).toMatchObject({
+    source: 'wikitree',
+    status: 'ok',
+    applied_filters: { limit: 50 },
+    notices: expect.arrayContaining([
+      'Country scopes the record indexes. WikiTree profiles are searched worldwide.',
+    ]),
+  });
+  expect(mixedData.records.map((r) => r.source)).toEqual(['openarchieven']);
+  expect(mixedData.records[0]?.applied_filters).toMatchObject({ limit: 50 });
+  expect(mixedData.notices).toEqual(['The requested limit was capped at 50 matches per source.']);
+
+  // wikitree alone skips all record indexes and allows up to 100 rows.
+  const wtOnly = await runToolContract(findPersonTool, {
+    last_name: 'Clemens',
+    sources: ['wikitree'],
+    limit: 80,
+  });
+  expectParity(wtOnly);
+  const wtData = findPersonTool.output.parse(wtOnly.structuredContent);
+  expect(wtData.records).toEqual([]);
+  expect(wtData.profiles).toMatchObject({
+    source: 'wikitree',
+    status: 'ok',
+    applied_filters: { limit: 80 },
+  });
+  expect(wtData.notices).toBeUndefined();
+});
+
+it('scales the dynamic per-source limit cap for filtered calls and clamps at 10 for 10+ sources', async () => {
+  mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+
+  // 3 active sources -> floor(100 / 3) = 33
+  const three = await runToolContract(findPersonTool, {
+    last_name: 'Smith',
+    sources: ['ct_deaths', 'nyc_deaths', 'ny_deaths'],
+    limit: 50,
+  });
+  expectParity(three);
+  const threeData = findPersonTool.output.parse(three.structuredContent);
+  expect(threeData.notices).toEqual(['The requested limit was capped at 33 matches per source.']);
+  for (const outcome of threeData.records)
+    expect(outcome.applied_filters).toMatchObject({ limit: 33 });
+
+  // 10+ active sources (kinds: ['death']) -> floor to 10
+  const many = await runToolContract(findPersonTool, {
+    last_name: 'Smith',
+    kinds: ['death'],
+    limit: 25,
+  });
+  expectParity(many);
+  const manyData = findPersonTool.output.parse(many.structuredContent);
+  expect(manyData.records.length).toBeGreaterThanOrEqual(10);
+  expect(manyData.notices).toEqual(['The requested limit was capped at 10 matches per source.']);
+  for (const outcome of manyData.records.filter((r) => r.status === 'ok'))
+    expect(outcome.applied_filters).toMatchObject({ limit: 10 });
+});
+
+it('rejects conflicting sources/kinds/country, reversed event years, and empty filter arrays before I/O', async () => {
+  const fetch = mockFetch(() => []);
+  expectInvalid(
+    await runToolContract(findPersonTool, {
+      last_name: 'Smith',
+      sources: ['wikitree'],
+      kinds: ['birth'],
+    }),
+    'wikitree',
+    'conflicting_filters',
+  );
+  expectInvalid(
+    await runToolContract(findPersonTool, {
+      last_name: 'Smith',
+      sources: ['ct_deaths'],
+      kinds: ['birth'],
+    }),
+    'ct_deaths',
+    'conflicting_filters',
+  );
+  expectInvalid(
+    await runToolContract(findPersonTool, {
+      last_name: 'Smith',
+      sources: ['ct_deaths'],
+      country: 'SE',
+    }),
+    'ct_deaths',
+    'conflicting_filters',
+  );
+  expectInvalid(
+    await runToolContract(findPersonTool, {
+      last_name: 'Smith',
+      sources: ['wikitree', 'ct_deaths'],
+      country: 'NL',
+    }),
+    'ct_deaths',
+    'conflicting_filters',
+  );
+  expectInvalid(
+    await runToolContract(findPersonTool, {
+      last_name: 'Smith',
+      year_from: 1920,
+      year_to: 1910,
+    }),
+    'no later',
+    'reversed_years',
+  );
+  expectInvalid(
+    await runToolContract(findPersonTool, { last_name: 'Smith', kinds: [] }),
+    'kinds',
+    'invalid_arguments',
+  );
+  expectInvalid(
+    await runToolContract(findPersonTool, { last_name: 'Smith', sources: [] }),
+    'sources',
+    'invalid_arguments',
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('returns empty records with a recovery notice and zero I/O when country + kinds match no source', async () => {
+  const fetch = mockFetch(() => []);
+  const result = await runToolContract(findPersonTool, {
+    last_name: 'Smith',
+    country: 'NL',
+    kinds: ['military'],
+  });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+  expect(data.profiles).toEqual({
+    source: 'wikitree',
+    status: 'skipped',
+    reason: 'excluded_by_filter',
+  });
+  expect(data.records).toEqual([]);
+  expect(data.has_more).toBe(false);
+  expect(data.notices?.[0]).toContain('No record source matches');
+  expect(data.notices?.[0]).toContain('topic=sources');
+  expect(resultText(result)).toContain('No record source matches');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('applies explicit year_from/year_to while preserving searchable_year, privacy cutoffs, birth_year filtering, and WikiTree notice', async () => {
+  vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'true');
+  vi.spyOn(Date.prototype, 'getUTCFullYear').mockReturnValue(2026);
+  mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 5, total: 0, matches: [] }];
+    if (url.hostname === 'data.riksarkivet.se')
+      return { totalHits: 0, hits: 0, offset: 0, items: [] };
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+
+  const result = await runToolContract(findPersonTool, {
+    last_name: 'Smith',
+    sources: ['wikitree', 'va_gravesites', 'nyc_marriages', 'ct_marriages', 'se_births'],
+    birth_year: 1855,
+    year_from: 1850,
+    year_to: 1960,
+  });
+  expectParity(result);
+  const data = findPersonTool.output.parse(result.structuredContent);
+
+  // WikiTree ignores event years and emits a notice.
+  expect(data.profiles).toMatchObject({
+    source: 'wikitree',
+    status: 'ok',
+    applied_filters: { birth_date: '1855' },
+    notices: expect.arrayContaining([
+      'Event years apply to record indexes only; WikiTree searches by birth_year and death_year.',
+    ]),
+  });
+
+  // va_gravesites gets explicit event years AND preserves birth_year ± 2.
+  expect(data.records.find((r) => r.source === 'va_gravesites')).toMatchObject({
+    status: 'ok',
+    applied_filters: {
+      year_from: 1850,
+      year_to: 1960,
+      birth_year_from: 1853,
+      birth_year_to: 1857,
+    },
+  });
+
+  // nyc_marriages clamps explicit event years to searchable_year_from (1866) and searchable_year_to (1937).
+  expect(data.records.find((r) => r.source === 'nyc_marriages')).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_from: 1866, year_to: 1937 },
+  });
+
+  // ct_marriages clamps to 85-year marriage cutoff (1941); se_births clamps to 100-year birth cutoff (1925).
+  expect(data.records.find((r) => r.source === 'ct_marriages')).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_from: 1850, year_to: 1941 },
+  });
+  expect(data.records.find((r) => r.source === 'se_births')).toMatchObject({
+    status: 'ok',
+    applied_filters: { year_from: 1850, year_to: 1925 },
+  });
+
+  // Explicit year_from past marriage privacy cutoff skips with years_outside_privacy.
+  const futureMarriage = await runToolContract(findPersonTool, {
+    last_name: 'Smith',
+    sources: ['ct_marriages'],
+    year_from: 1942,
+    year_to: 1950,
+  });
+  expectParity(futureMarriage);
+  expect(findPersonTool.output.parse(futureMarriage.structuredContent).records).toEqual([
+    { source: 'ct_marriages', status: 'skipped', reason: 'years_outside_privacy' },
+  ]);
+});
+
+it('degrades WikiTree 45-second deadline and mirror_timeout cleanly while propagating caller cancellation', async () => {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+    ms === 45_000
+      ? AbortSignal.abort(new DOMException('The operation timed out.', 'TimeoutError'))
+      : realTimeout(ms),
+  );
+  vi.stubEnv('GENEALOGY_MIRROR_ENABLED', 'true');
+  vi.spyOn(mirror, 'searchMirror').mockRejectedValueOnce(
+    timeout('The local mirror query timed out. Narrow the name or year range and retry.', {
+      reason: 'mirror_timeout',
+      retryable: true,
+      recovery: { hint: 'Narrow the name or year range and retry.' },
+    }),
+  );
+  mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com') return new Promise(() => {});
+    return url.searchParams.has('$offset') ? [] : [{ matches: '0' }];
+  });
+
+  const degraded = await runToolContract(findPersonTool, {
+    last_name: 'Smith',
+    sources: ['wikitree', 'ct_deaths', 'nj_deaths'],
+  });
+  expectParity(degraded);
+  const degradedData = findPersonTool.output.parse(degraded.structuredContent);
+  expect(degradedData.profiles).toEqual({
+    source: 'wikitree',
+    status: 'unavailable',
+    reason: 'upstream_timeout',
+  });
+  expect(degradedData.records.find((r) => r.source === 'ct_deaths')).toMatchObject({
+    status: 'ok',
+  });
+  expect(degradedData.records.find((r) => r.source === 'nj_deaths')).toEqual({
+    source: 'nj_deaths',
+    status: 'unavailable',
+    reason: 'mirror_timeout',
+  });
+
+  vi.restoreAllMocks();
+  const controller = new AbortController();
+  controller.abort(new DOMException('Caller aborted discovery.', 'AbortError'));
+  const cancelled = await runToolContract(
+    findPersonTool,
+    { last_name: 'Smith', sources: ['ct_deaths'] },
+    { context: { signal: controller.signal } },
+  );
+  expect(cancelled).toMatchObject({
+    isError: true,
+    structuredContent: { error: { code: JsonRpcErrorCode.RequestCancelled } },
   });
 });

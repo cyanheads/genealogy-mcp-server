@@ -62,6 +62,7 @@ export const cataloniaIndexes: Index[] = [
     observedRows: 69834,
     pageLimit: 700,
     kind: 'court case',
+    group: 'court',
     window: 'lifetime',
     catalogueYears: [1936, 1978],
     description:

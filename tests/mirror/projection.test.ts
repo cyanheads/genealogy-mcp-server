@@ -1,12 +1,13 @@
 /** @fileoverview Public evidence projections for every reviewed archival CSV layout. */
 import { expect, it } from 'vitest';
+import { sourceMirrorCutoff } from '../../src/services/mirror/mirror-snapshot.js';
 import {
   type Layout,
   layoutSignatures,
   selectMirrorFiles,
 } from '../../src/services/mirror/mirror-sources.js';
 import { nameTokens } from '../../src/services/mirror/name-tokens.js';
-import { projectRow } from '../../src/services/mirror/project-row.js';
+import { allowedColumns, projectRow } from '../../src/services/mirror/project-row.js';
 
 type Case = {
   kind?: string;
@@ -29,7 +30,7 @@ const mn: Case = {
     decd_death_county: 'Ramsey',
     decd_death_state: 'MN',
     decd_birth_city: 'Duluth',
-    decd_father_last_name: 'WITHHELD-ADMIN',
+    informant_last_name: 'WITHHELD-ADMIN',
   },
   person: 'Éva North Jr.',
   year: 2020,
@@ -43,8 +44,18 @@ const mn: Case = {
   },
 };
 
-/** The other layouts have their own readers, tested in sweden.test.ts and named-indexes.test.ts. */
-type ColumnLayout = Exclude<Layout, 'african_names' | `nsw_${string}` | `se_${string}`>;
+/** The other layouts have their own readers and test suites (sweden, named-indexes, germany-ww1, nara, basque, romania, cape-colony). */
+type ColumnLayout = Exclude<
+  Layout,
+  | 'african_names'
+  | 'es_basque_civil_war'
+  | 'ro_war_dead'
+  | `de_${string}`
+  | `nara_${string}`
+  | `nsw_${string}`
+  | `se_${string}`
+  | `za_cape_${string}`
+>;
 
 const examples: Record<ColumnLayout, Case> = {
   birls_main: {
@@ -166,11 +177,12 @@ const examples: Record<ColumnLayout, Case> = {
       DOD_Month: 'Feb.',
       DOD_Day: '9',
       'Town of Death': 'Barre',
-      'Father Last Name': 'WITHHELD-ADMIN',
+      FatherLastName: 'St. George',
     },
     person: 'Éva North',
     year: 2018,
     place: 'Barre',
+    details: { father_surname: 'St. George' },
   },
   oh: {
     kind: 'birth',
@@ -272,7 +284,10 @@ const examples: Record<ColumnLayout, Case> = {
 
 it.each(
   Object.keys(layoutSignatures).filter(
-    (layout): layout is ColumnLayout => !/^(?:african_names$|nsw_|se_)/u.test(layout),
+    (layout): layout is ColumnLayout =>
+      !/^(?:african_names$|es_basque_civil_war$|ro_war_dead$|de_|nara_|nsw_|se_|za_cape_)/u.test(
+        layout,
+      ),
   ),
 )('projects only reviewed fields in %s', (layout) => {
   const { fields, person, year, details = {}, place, kind = 'death', role } = examples[layout];
@@ -307,12 +322,17 @@ it.each(['', 'around 1920', '1920-02-30', '1926', '2022-02-14'])(
   },
 );
 
-it('applies the strict cutoff to each Hawaii party and keeps the preceding leap day', () => {
+it('applies the strict 85-year cutoff to each Hawaii party and keeps the preceding leap day (#50)', () => {
   for (const layout of ['hi_bride', 'hi_groom'] as const) {
+    expect(
+      projectRow(layout, 'marriage', { ...examples[layout].fields, YEAR: '1942' }, 1942),
+    ).toBeUndefined();
+    expect(
+      projectRow(layout, 'marriage', { ...examples[layout].fields, YEAR: '1941' }, 1942),
+    ).toBeDefined();
     expect(
       projectRow(layout, 'marriage', { ...examples[layout].fields, YEAR: '1926' }, 1926),
     ).toBeUndefined();
-    expect(projectRow(layout, 'marriage', examples[layout].fields, 1926)).toBeDefined();
   }
   expect(
     projectRow(
@@ -324,19 +344,21 @@ it('applies the strict cutoff to each Hawaii party and keeps the preceding leap 
   ).toEqual({ raw: '1924-02-29', year: 1924, month: 2, day: 29 });
 });
 
-it('selects overlapping protected files for row-level policy and keeps only reviewed releases', () => {
+it('selects overlapping protected files per source cutoff and keeps only reviewed releases', () => {
   const all = selectMirrorFiles();
-  const protectedFiles = selectMirrorFiles(1926);
+  const protected2026 = selectMirrorFiles((source) =>
+    sourceMirrorCutoff(source, true, new Date('2026-06-15T00:00:00.000Z')),
+  );
   const key = (file: (typeof all)[number]) => file.name;
   expect(all.filter((file) => file.source === 'mo_births').map(key)).toContainEqual(
     expect.stringContaining('Provisional'),
   );
-  expect(protectedFiles.filter((file) => file.source === 'mo_births').map(key)).toEqual([
+  expect(protected2026.filter((file) => file.source === 'mo_births').map(key)).toEqual([
     expect.stringContaining('1910-1919'),
     expect.stringContaining('1920-1929'),
   ]);
   expect(
-    protectedFiles
+    protected2026
       .filter((file) => file.source === 'ny_deaths_pre1957')
       .map(key)
       .at(-1),
@@ -345,7 +367,7 @@ it('selects overlapping protected files for row-level policy and keeps only revi
     all.filter((file) => file.source === 'mn_deaths' && file.name.includes('2015')).map(key),
   ).toEqual([expect.stringContaining('without_Embalmment_Data')]);
   expect(
-    protectedFiles
+    protected2026
       .filter((file) => file.source === 'oh_births')
       .map(key)
       .at(-1),
@@ -356,14 +378,26 @@ it('selects overlapping protected files for row-level policy and keeps only revi
       .map(key)
       .at(-1),
   ).toContain('2016-2020');
-  expect(protectedFiles.filter((file) => file.source === 'hi_marriages').map(key)).toEqual([
+  expect(protected2026.filter((file) => file.source === 'hi_marriages').map(key)).toEqual([
     expect.stringContaining('bride_1909-2012'),
     expect.stringContaining('groom_1909-2012'),
   ]);
   expect(all.filter((file) => file.source === 'hi_marriages')).toHaveLength(4);
-  expect(protectedFiles.filter((file) => file.source === 'mo_deaths')).toEqual(
+  expect(protected2026.filter((file) => file.source === 'mo_deaths')).toEqual(
     all.filter((file) => file.source === 'mo_deaths'),
   );
+  // In 2097, hi_marriages (cutoff 2013) includes its 2012-2023 supplementary files while
+  // oh_births (cutoff 1997) stops at 1996-2000 rather than using the marriage cutoff.
+  const protected2097 = selectMirrorFiles((source) =>
+    sourceMirrorCutoff(source, true, new Date('2097-06-15T00:00:00.000Z')),
+  );
+  expect(protected2097.filter((file) => file.source === 'hi_marriages')).toHaveLength(4);
+  expect(
+    protected2097
+      .filter((file) => file.source === 'oh_births')
+      .map(key)
+      .at(-1),
+  ).toContain('1996-2000');
 });
 
 const words = (value: string) =>
@@ -392,6 +426,209 @@ it('appends a joined hex surname token for multi-part surnames and keeps single-
     'CHILD LAST NAME': 'North',
   });
   expect(single?.last).toBe(Buffer.from('north').toString('hex'));
+});
+
+it('projects Minnesota decedent fields, maiden name FTS, living-relative gates, and Vermont FatherLastName (#53)', () => {
+  const row = {
+    st_file_nbr: '2012-MN-000001',
+    decd_first_name: 'CLARA',
+    decd_middle_name: 'ANN',
+    decd_last_name: 'FIXTURE',
+    decd_maiden_name: 'NORTHRIDGE',
+    alias_first_name: 'CLAIRE',
+    alias_last_name: 'FIXTURE',
+    decd_gender: 'F',
+    birth_date: '09/02/1929',
+    death_date: '11/28/2012',
+    decd_marital_status: 'WIDOWED (AND NOT REMARRIED)',
+    decd_marital_status_code: 'W',
+    decedent_occupation: 'HOMEMAKER',
+    decedent_industry: 'OWN HOME',
+    decd_armed_flag: 'N',
+    disposition_cemetery_place: 'OTHER',
+    disp_cemetery_place_other: 'OAK HILL CEMETERY',
+    disposition_cemetery_city: 'IONA',
+    residence_city: 'OTHER',
+    residence_city_other: 'DANBURY',
+    residence_county: 'BURNETT',
+    residence_state: 'WISCONSIN',
+    father_first_name: 'THOMAS',
+    father_middle_name: 'HENRY',
+    father_last_name: 'NORTHRIDGE',
+    mother_first_name: 'ELENA',
+    mother_maiden_name: 'MILLER',
+    spouse_first_name: 'ARTHUR',
+    spouse_last_name: 'FIXTURE',
+    cause_of_death_line_a: 'OMIT-CAUSE',
+    informant_last_name: 'OMIT-INFORMANT',
+    residence_street: 'OMIT-STREET',
+  };
+  const protectedRow = projectRow('mn_legacy', 'death', row, 1942);
+  expect(protectedRow?.record.persons).toEqual([
+    { name: 'CLARA ANN FIXTURE', role: 'decedent' },
+    { name: 'THOMAS HENRY NORTHRIDGE', role: 'father' },
+    { name: 'ELENA MILLER', role: 'mother' },
+    { name: 'ARTHUR FIXTURE', role: 'spouse' },
+  ]);
+  expect(protectedRow?.record.details).toMatchObject({
+    state_file_number: '2012-MN-000001',
+    maiden_name: 'NORTHRIDGE',
+    alias: 'CLAIRE FIXTURE',
+    marital_status: 'WIDOWED (AND NOT REMARRIED)',
+    occupation: 'HOMEMAKER',
+    industry: 'OWN HOME',
+    armed_forces: 'N',
+    cemetery: 'OAK HILL CEMETERY',
+    cemetery_city: 'IONA',
+    residence_city: 'DANBURY',
+    residence_county: 'BURNETT',
+    residence_state: 'WISCONSIN',
+  });
+  expect(protectedRow?.last).toContain(Buffer.from('northridge').toString('hex'));
+  expect(protectedRow?.last).toContain(Buffer.from('fixture').toString('hex'));
+  expect(JSON.stringify(protectedRow)).not.toContain('OMIT-');
+
+  const vtProjected = projectRow('vt', 'death', {
+    FirstName: 'Ellis',
+    MiddleName: 'Ray',
+    LastName: 'Fixture',
+    DOD_Month: '7',
+    DOD_Day: '1',
+    DOD_Year: '2008',
+    Sex: 'M',
+    'Town of Death': 'St. Johnsbury (Town of)',
+    FatherLastName: 'St. Clair',
+  });
+  expect(vtProjected?.record.details).toEqual({
+    sex: 'M',
+    father_surname: 'St. Clair',
+  });
+});
+
+it('enforces Minnesota living-relative gates, placeholder stripping, OTHER fallbacks, multi-part maiden names, and excluded columns across all three layouts (#53)', () => {
+  const excluded = [
+    'cause_of_death_line_a',
+    'acme_unly_cause_dth',
+    'injury_description',
+    'subject_white',
+    'informant_first_name',
+    'informant_last_name',
+    'residence_street',
+    'residence_zipcode_5',
+    'certifier_last_name',
+    'funeral_home_name',
+    'decd_embalmed',
+    'was_or_will_decedent_be_embalmed',
+  ];
+  for (const layout of ['mn_legacy', 'mn_2019', 'mn_modern'] as const) {
+    const allowed = allowedColumns(layout);
+    for (const column of excluded) expect(allowed.has(column), `${layout}.${column}`).toBe(false);
+  }
+
+  const base = {
+    decd_first_name: 'MARLYS',
+    decd_last_name: "O'BRIEN",
+    decd_maiden_name: 'LA FAVE',
+    death_date: '08/07/2020',
+    father_first_name: 'RAYMOND',
+    father_last_name: 'LA FAVE',
+    mother_first_name: 'ANN',
+    mother_maiden_name: 'NOT KNOWN',
+    spouse_first_name: 'VIRGIL',
+    spouse_last_name: "O'BRIEN",
+  };
+
+  // Protected (cutoff 1942 -> birth <= 1941): 1941 keeps parents; 1942 and blank omit parents while keeping decedent.
+  const born1941 = projectRow('mn_2019', 'death', { ...base, birth_date: '12/31/1941' }, 1942);
+  expect(born1941?.record.persons).toEqual([
+    { name: "MARLYS O'BRIEN", role: 'decedent' },
+    { name: 'RAYMOND LA FAVE', role: 'father' },
+    { name: 'ANN', role: 'mother' },
+  ]);
+  const born1942 = projectRow('mn_2019', 'death', { ...base, birth_date: '01/01/1942' }, 1942);
+  expect(born1942?.record.persons).toEqual([{ name: "MARLYS O'BRIEN", role: 'decedent' }]);
+  const undatedBirth = projectRow('mn_modern', 'death', { ...base, birth_date: '' }, 1942);
+  expect(undatedBirth?.record.persons).toEqual([{ name: "MARLYS O'BRIEN", role: 'decedent' }]);
+  const invalidBirth = projectRow('mn_modern', 'death', { ...base, birth_date: 'unknown' }, 1942);
+  expect(invalidBirth?.record.persons).toEqual([{ name: "MARLYS O'BRIEN", role: 'decedent' }]);
+
+  // Multi-part surname AND maiden name both index split + joined forms.
+  expect(born1941?.last).toContain(Buffer.from('obrien').toString('hex'));
+  expect(born1941?.last).toContain(Buffer.from('lafave').toString('hex'));
+  expect(born1941?.last).toContain(Buffer.from('fave').toString('hex'));
+
+  // Spouse gate under withholdLiving: widowed by code 'W' or text /^widowed/i only; never MARRIED or SEPARATED.
+  for (const [status, code, expectSpouse] of [
+    ['WIDOWED (AND NOT REMARRIED)', 'W', true],
+    ['WIDOWED', '', true],
+    ['', 'W', true],
+    ['MARRIED', 'M', false],
+    ['MARRIED BUT SEPARATED', 'A', false],
+    ['DIVORCED (AND NOT REMARRIED)', 'D', false],
+    ['NEVER MARRIED', 'S', false],
+  ] as const) {
+    const projected = projectRow(
+      'mn_legacy',
+      'death',
+      {
+        ...base,
+        birth_date: '01/01/1950',
+        decd_marital_status: status,
+        decd_marital_status_code: code,
+      },
+      1942,
+    );
+    expect(
+      projected?.record.persons.some((p) => p.role === 'spouse'),
+      `${status} (${code})`,
+    ).toBe(expectSpouse);
+  }
+
+  // Unprotected mode (cutoff = undefined): projects BOTH parents (even 1984 birth) and spouse (even MARRIED).
+  const unprotected = projectRow(
+    'mn_modern',
+    'death',
+    {
+      ...base,
+      birth_date: '02/27/1984',
+      decd_marital_status: 'MARRIED',
+      decd_marital_status_code: 'M',
+    },
+    undefined,
+  );
+  expect(unprotected?.record.persons).toEqual([
+    { name: "MARLYS O'BRIEN", role: 'decedent' },
+    { name: 'RAYMOND LA FAVE', role: 'father' },
+    { name: 'ANN', role: 'mother' },
+    { name: "VIRGIL O'BRIEN", role: 'spouse' },
+  ]);
+
+  // All-placeholder parents/spouse omitted; blank OTHER cemetery omitted; blank residence_city falls back.
+  const placeholders = projectRow(
+    'mn_legacy',
+    'death',
+    {
+      decd_first_name: 'TEST',
+      decd_last_name: 'CASE',
+      birth_date: '01/01/1920',
+      death_date: '01/01/2012',
+      decd_marital_status_code: 'W',
+      father_first_name: 'UNKNOWN',
+      father_last_name: 'UNKNOWN',
+      mother_first_name: 'NOT OBTAINABLE',
+      mother_maiden_name: 'REFUSED',
+      spouse_first_name: 'UNKNOWN',
+      spouse_last_name: '',
+      disposition_cemetery_place: 'OTHER',
+      disp_cemetery_place_other: '',
+      residence_city: '',
+      residence_city_other: 'FREIBURG',
+    },
+    1942,
+  );
+  expect(placeholders?.record.persons).toEqual([{ name: 'TEST CASE', role: 'decedent' }]);
+  expect(placeholders?.record.details).not.toHaveProperty('cemetery');
+  expect(placeholders?.record.details.residence_city).toBe('FREIBURG');
 });
 
 /** Microseconds of this thread's own CPU time across `runs` calls. */

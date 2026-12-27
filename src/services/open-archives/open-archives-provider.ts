@@ -7,6 +7,6 @@ import { archiveSource, searchArchiveRecords } from './search-records.js';
 
 export const openArchivesProvider: RecordProvider = {
   provider: 'openarchieven',
-  sources: [{ descriptor: archiveSource, window: 'lifetime', pageLimit: 100 }],
+  sources: [{ descriptor: archiveSource, group: 'other', window: 'lifetime', pageLimit: 100 }],
   search: searchArchiveRecords,
 };

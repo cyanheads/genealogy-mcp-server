@@ -7,6 +7,7 @@ import { splitSpouse } from '../../src/services/odwb/tables.js';
 import { expectInvalid, mockFetch, search } from './fixtures.js';
 
 const cutoff = new Date().getUTCFullYear() - 101;
+const marriageCutoff = new Date().getUTCFullYear() - 85;
 
 beforeEach(() => {
   vi.stubEnv('MCP_TRANSPORT_TYPE', 'stdio');
@@ -317,6 +318,34 @@ it('returns a marriage listed under each spouse once, with the reference either 
     event_date: { raw: '1844', year: 1844 },
     details: { reference: '6284401' },
   });
+});
+
+it('withholds Seneffe marriages newer than 85 years while allowing 1926–1941 entries', async () => {
+  vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'true');
+  serve([
+    marriage('DELATTRE', 'Angeline', 'Pierre QUINTART', { an: String(cutoff + 1) }),
+    marriage('DELATTRE', 'Marie', 'Jean DUBOIS', { an: String(marriageCutoff) }),
+    marriage('DELATTRE', 'Claire', 'Paul MARTIN', { an: String(marriageCutoff + 1) }),
+    marriage('DELATTRE', 'Paula', null, { an: 'Couple' }),
+  ]);
+  const page = await search({ source: 'be_seneffe_marriages', last_name: 'Delattre' });
+  expect(page.total).toBe(2);
+  expect(page.records.map(({ event_date }) => event_date?.year)).toEqual([
+    cutoff + 1,
+    marriageCutoff,
+  ]);
+  expect(page.notices).toEqual([
+    `Historical privacy filtering includes known event years through ${marriageCutoff}.`,
+  ]);
+  expectInvalid(
+    await runToolContract(searchRecordsTool, {
+      source: 'be_seneffe_marriages',
+      last_name: 'Delattre',
+      year_from: marriageCutoff + 1,
+    }),
+    `through ${marriageCutoff}`,
+    'years_outside_privacy',
+  );
 });
 
 it('matches both names of a marriage on one spouse and never a given name as a surname', async () => {

@@ -66,6 +66,7 @@ export type RecordQuery = {
   first_name?: string | undefined;
   last_name?: string | undefined;
   limit: number;
+  manifest_id?: string | undefined;
   offset: number;
   place?: string | undefined;
   query?: string | undefined;
@@ -128,12 +129,58 @@ export function vitalWindow(kind: string): EventWindow {
   return window;
 }
 
+/**
+ * Broad record categories used to filter `genealogy_find_person` and group `topic=sources`.
+ * Distinct from `EventWindow` (which controls life-year clamping) and fine-grained `descriptor.kind`.
+ */
+export const recordGroups = [
+  'birth',
+  'marriage',
+  'death',
+  'probate',
+  'migration',
+  'court',
+  'military',
+  'other',
+] as const;
+export type RecordGroup = (typeof recordGroups)[number];
+
+const groupByKind = new Map<string, RecordGroup>([
+  ['birth', 'birth'],
+  ['marriage', 'marriage'],
+  ['divorce', 'marriage'],
+  ['death', 'death'],
+  ['burial', 'death'],
+  ['inquest', 'death'],
+  ['probate', 'probate'],
+  ['will', 'probate'],
+]);
+
+/** The discovery group of a vital or probate record kind. Throws for a kind whose source must state its own. */
+export function vitalGroup(kind: string): RecordGroup {
+  const group = groupByKind.get(kind);
+  if (!group) throw new Error(`Record kind ${kind} needs an explicit record group.`);
+  return group;
+}
+
+/**
+ * Inclusive latest event year visible under the default historical privacy policy.
+ * Marriages and divorces use an 85-year window (`year - 85`, 1941 in 2026);
+ * births and all other protected records use 100 years (`year - 101`, 1925 in 2026).
+ */
+export function historicalCutoffYear(kind: string, now = new Date()): number {
+  return now.getUTCFullYear() - (kind === 'marriage' || kind === 'divorce' ? 85 : 101);
+}
+
 /** One searchable source with the rules the shared search and discovery apply to it. */
 export interface RecordSource {
   descriptor: SourceDescriptor;
+  /** Broad discovery category used by `genealogy_find_person` `kinds` and `topic=sources`. */
+  group: RecordGroup;
   /**
-   * Set when event years newer than 100 years are withheld under the historical privacy policy, as
-   * for births and marriages. The provider receives the cutoff and also drops rows with no known year.
+   * Set when recent event years are withheld under the historical privacy policy (100 years for
+   * births and other protected sources; 85 years for marriages and divorces). The provider receives
+   * the cutoff and also drops rows with no known year.
    */
   historical?: boolean | undefined;
   /**
@@ -143,13 +190,18 @@ export interface RecordSource {
    */
   pageLimit: number;
   /**
+   * Uppercase, unaccented names of places in `region` that the source also literally indexes as
+   * place values (for example `['NEW YORK']` for New York City in a New York State death index).
+   * Given alone, these still filter as a place and emit a notice explaining how to search the whole
+   * region, whereas other region/country names (such as `NY` or `USA`) run unfiltered.
+   */
+  recordedPlaces?: readonly string[] | undefined;
+  /**
    * Uppercase, unaccented names of the state, province, or city the source covers. A caller can append
    * them to a place (`Hartford, CT`). Given alone they mean the whole source, so no place filter runs.
    * The source's country is recognized without listing it.
    */
   region?: readonly string[] | undefined;
-  /** Set when the source indexes the region's own name as a place, so the name alone still filters. */
-  regionIsPlace?: boolean | undefined;
   /**
    * Set when too few rows carry a birth year for genealogy_find_person to filter on one. A caller can
    * still filter with birth_year_from and birth_year_to.

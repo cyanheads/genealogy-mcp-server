@@ -4,7 +4,8 @@
  */
 import type { RecordPage } from '../genealogy/records.js';
 import { africanNames } from './african-names.js';
-import type { Layout } from './mirror-sources.js';
+import { minnesota } from './minnesota.js';
+import type { MirrorLayout } from './mirror-sources.js';
 import { nameTokens, surnameIndex } from './name-tokens.js';
 import { convicts } from './new-south-wales/convicts.js';
 import { estates } from './new-south-wales/estates.js';
@@ -26,38 +27,48 @@ interface Projection {
   role?: 'bride' | 'groom';
 }
 
-const minnesota = {
-  name: ['decd_first_name', 'decd_last_name', 'decd_middle_name', 'decd_suffix'],
-  date: 'death_date',
-  birthDate: 'birth_date',
-  place: ['decd_death_city', 'decd_death_county', 'decd_death_state', 'decd_death_country'],
-  details: {
-    sex: 'decd_gender',
-    birth_city: 'decd_birth_city',
-    birth_state: 'decd_birth_state',
-    birth_country: 'decd_birth_country',
-    death_city: 'decd_death_city',
-    death_county: 'decd_death_county',
-    death_state: 'decd_death_state',
-    death_country: 'decd_death_country',
-  },
-} as const satisfies Projection;
-
 /** Layouts whose rows need more than a column-by-column projection. */
-const rowReaders = {
-  african_names: africanNames,
-  nsw_convict: convicts,
-  nsw_estate: estates,
-  se_death: deaths,
-  se_seafarer_enrolment: enrolments,
-  se_seafarer_voyage: voyages,
-  se_soldier: soldiers,
-} satisfies Partial<Record<Layout, RowReader>>;
+const rowReaders = new Map<string, RowReader>(
+  Object.entries<RowReader>({
+    african_names: africanNames,
+    mn_legacy: minnesota,
+    mn_2019: minnesota,
+    mn_modern: minnesota,
+    nsw_convict: convicts,
+    nsw_estate: estates,
+    se_death: deaths,
+    se_seafarer_enrolment: enrolments,
+    se_seafarer_voyage: voyages,
+    se_soldier: soldiers,
+  }),
+);
 
-const hasReader = (layout: Layout): layout is keyof typeof rowReaders =>
-  Object.hasOwn(rowReaders, layout);
+/** Register a custom row reader for a mirror layout. */
+export function registerRowReader(layout: string, reader: RowReader): void {
+  rowReaders.set(layout, reader);
+}
 
-const projections: Record<Exclude<Layout, keyof typeof rowReaders>, Projection> = {
+type ColumnProjectionLayout =
+  | 'birls_main'
+  | 'birls_update'
+  | 'ny'
+  | 'nj_short'
+  | 'nj_parts'
+  | 'hi_death'
+  | 'ne'
+  | 'vt'
+  | 'oh'
+  | 'mo_birth'
+  | 'mo_birth_recent'
+  | 'sd'
+  | 'hi_bride'
+  | 'hi_groom'
+  | 'mo_initial'
+  | 'mo_full'
+  | 'mo_2020'
+  | 'mo_recent';
+
+const projections: Record<ColumnProjectionLayout, Projection> = {
   birls_main: {
     name: ['FIRST_NM', 'LAST_NM', 'MIDDLE_NM', 'SUFFIX'],
     date: 'DOD',
@@ -99,9 +110,6 @@ const projections: Record<Exclude<Layout, keyof typeof rowReaders>, Projection> 
       birth_country: 'BIRTH_COUNTRY',
     },
   },
-  mn_legacy: minnesota,
-  mn_2019: minnesota,
-  mn_modern: minnesota,
   hi_death: {
     name: ['FIRST_NAME', 'LAST_NAME', 'MIDDLE_NAME', 'SUFFIX'],
     date: 'YEAR',
@@ -117,7 +125,7 @@ const projections: Record<Exclude<Layout, keyof typeof rowReaders>, Projection> 
     name: ['FirstName', 'LastName', 'MiddleName'],
     date: ['DOD_Year', 'DOD_Month', 'DOD_Day'],
     place: ['Town of Death'],
-    details: { sex: 'Sex' },
+    details: { sex: 'Sex', father_surname: 'FatherLastName' },
   },
   oh: {
     name: ['CHILD FIRST NAME', 'CHILD LAST NAME', 'CHILD MIDDLE NAME', 'CHILD SUFFIX'],
@@ -206,9 +214,13 @@ function readDate(
 }
 
 /** Fields that may leave a parsed CSV row. Omitted columns never enter the projected object. */
-export function allowedColumns(layout: Layout): ReadonlySet<string> {
-  if (hasReader(layout)) return rowReaders[layout].columns;
-  const spec = projections[layout];
+export function allowedColumns(layout: MirrorLayout | string): ReadonlySet<string> {
+  const reader = rowReaders.get(layout);
+  if (reader) return reader.columns;
+  const spec = Object.hasOwn(projections, layout)
+    ? projections[layout as ColumnProjectionLayout]
+    : undefined;
+  if (!spec) throw new Error(`No column projection registered for layout ${layout}.`);
   const keys = [
     ...spec.name,
     ...[spec.date, spec.birthDate].flat(),
@@ -236,14 +248,26 @@ export function allowedColumns(layout: Layout): ReadonlySet<string> {
 
 const protectedSources = new Set(['hi_marriages', 'mo_births', 'oh_births', 'se_seafarers']);
 
+/** Register a mirror source whose event rows are gated at build time by the historical privacy cutoff. */
+export function registerProtectedSource(source: string): void {
+  protectedSources.add(source);
+}
+
 /** Whether rows about people who may be living are left out of the store under the privacy policy. */
 export const protectedSource = (source: string): boolean => protectedSources.has(source);
+
+export interface ProjectedParty {
+  first: string;
+  last: string;
+}
 
 export interface ProjectedRow {
   candidate?: string;
   /** Index tokens for given names, surnames and places. `place` defaults to the event place. */
   first: string;
   last: string;
+  /** Optional per-party name tokens for same-party FTS matching on multi-party sources. */
+  parties?: readonly ProjectedParty[];
   place?: string;
   record: RecordResult;
 }
@@ -256,13 +280,17 @@ function completeDate(value: EventDate | undefined): string | undefined {
 
 /** Project historical evidence before the caller constructs any persisted row or index. */
 export function projectRow(
-  layout: Layout,
+  layout: MirrorLayout | string,
   kind: string,
   values: Fields,
   eventYearCutoff?: number,
 ): ProjectedRow | undefined {
-  if (hasReader(layout)) return rowReaders[layout].project(values, eventYearCutoff);
-  const spec = projections[layout];
+  const reader = rowReaders.get(layout);
+  if (reader) return reader.project(values, eventYearCutoff);
+  const spec = Object.hasOwn(projections, layout)
+    ? projections[layout as ColumnProjectionLayout]
+    : undefined;
+  if (!spec) throw new Error(`No row projection registered for layout ${layout}.`);
   const value = (key?: string) => (key ? (values[key]?.trim() ?? '') : '');
   const date = readDate(value, spec.date, layout === 'ny');
   if (eventYearCutoff !== undefined && (date?.year === undefined || date.year >= eventYearCutoff))

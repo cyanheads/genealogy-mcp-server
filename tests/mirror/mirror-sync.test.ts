@@ -11,6 +11,10 @@ import {
   verifiedFileStats,
   verifySourceFiles,
 } from '../../src/services/mirror/mirror-sync.js';
+import {
+  RO_WAYBACK_MIN_GAP_MS,
+  roWarDeadFiles,
+} from '../../src/services/mirror/romania/manifest.js';
 import { csv, installFixtureSignatures } from './archive-fixture.js';
 
 let restoreSignatures: () => unknown;
@@ -240,4 +244,45 @@ it('checks the row count an African Names file states on its last line (#69)', a
   await expect(load('"The number of total records: 3"\r\n')).rejects.toThrow(mismatch);
   await expect(load('')).rejects.toThrow(mismatch);
   await expect(load('"Anything else"\r\n')).rejects.toThrow('Unexpected CSV column count');
+});
+
+it('verifies pinned Wayback files sequentially with RO_WAYBACK_MIN_GAP_MS pacing and allows missing Content-Length (#67)', async () => {
+  vi.useFakeTimers();
+  try {
+    const sample = roWarDeadFiles.slice(0, 3);
+    const events: Array<{ at: number; method: string; url: string }> = [];
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: URL | string, init?: RequestInit) => {
+        const url = input instanceof URL ? input.href : input;
+        inFlight++;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        events.push({ at: Date.now(), method: init?.method ?? 'GET', url });
+        inFlight--;
+        return new Response(null, {
+          status: 200,
+          headers: {
+            'x-archive-orig-transfer-encoding': 'chunked',
+            'x-archive-orig-last-modified': 'Fri, 01 Jun 2018 03:33:01 GMT',
+          },
+        });
+      }),
+    );
+
+    const promise = verifySourceFiles(sample, signal());
+    await vi.advanceTimersByTimeAsync(RO_WAYBACK_MIN_GAP_MS * 4);
+    const verified = await promise;
+
+    expect(maxConcurrent).toBe(1);
+    expect(events).toHaveLength(3);
+    expect(events.every((e) => e.method === 'HEAD')).toBe(true);
+    expect(events[1]!.at - events[0]!.at).toBeGreaterThanOrEqual(RO_WAYBACK_MIN_GAP_MS);
+    expect(events[2]!.at - events[1]!.at).toBeGreaterThanOrEqual(RO_WAYBACK_MIN_GAP_MS);
+    expect(verified.map((f) => f.md5)).toEqual(sample.map((f) => f.md5));
+    expect(verified.map((f) => f.bytes)).toEqual(sample.map((f) => f.bytes));
+  } finally {
+    vi.useRealTimers();
+  }
 });

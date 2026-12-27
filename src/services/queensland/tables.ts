@@ -25,6 +25,8 @@ export interface Columns {
   span?: readonly [start: string, end: string];
   surname: string;
   year?: string;
+  /** Text column carrying a four-digit year when the table has no separate year or date column. */
+  yearFrom?: string;
 }
 
 export interface Table {
@@ -216,7 +218,8 @@ const immigrationTables: readonly Table[] = [
 ];
 
 type GroupDefinition = Omit<TableGroup, 'source'> &
-  Pick<RecordSource, 'historical' | 'pageLimit' | 'sparseBirthYears' | 'window'> & {
+  Pick<RecordSource, 'group' | 'historical' | 'pageLimit' | 'sparseBirthYears' | 'window'> & {
+    countDate?: string;
     description: string;
     id: string;
     kind: string;
@@ -236,7 +239,7 @@ function defineGroup(entry: GroupDefinition): TableGroup {
     year_to: entry.years[1],
     publisher,
     source_rows: entry.rows,
-    count_date: '2026-12-26',
+    count_date: entry.countDate ?? '2026-12-26',
     url: entry.url,
     access: 'live',
     filters: [
@@ -254,6 +257,7 @@ function defineGroup(entry: GroupDefinition): TableGroup {
     tables,
     source: {
       descriptor,
+      group: entry.group,
       window: entry.window,
       historical: entry.historical,
       pageLimit: entry.pageLimit,
@@ -267,6 +271,7 @@ export const tableGroups: readonly TableGroup[] = [
   defineGroup({
     id: 'qld_immigration',
     kind: 'passenger arrival',
+    group: 'migration',
     window: 'lifetime',
     historical: true,
     sparseBirthYears: true,
@@ -282,6 +287,7 @@ export const tableGroups: readonly TableGroup[] = [
   defineGroup({
     id: 'qld_deaths',
     kind: 'death',
+    group: 'death',
     window: 'death',
     pageLimit: 1300,
     rows: 56515,
@@ -321,6 +327,7 @@ export const tableGroups: readonly TableGroup[] = [
   defineGroup({
     id: 'qld_wills',
     kind: 'will',
+    group: 'probate',
     window: 'estate',
     pageLimit: 1500,
     rows: 47337,
@@ -350,6 +357,7 @@ export const tableGroups: readonly TableGroup[] = [
   defineGroup({
     id: 'qld_inquests',
     kind: 'inquest',
+    group: 'death',
     window: 'death',
     pageLimit: 1600,
     rows: 18667,
@@ -374,6 +382,7 @@ export const tableGroups: readonly TableGroup[] = [
   defineGroup({
     id: 'qld_naturalizations',
     kind: 'naturalization',
+    group: 'migration',
     window: 'lifetime',
     pageLimit: 1400,
     rows: 28268,
@@ -383,5 +392,350 @@ export const tableGroups: readonly TableGroup[] = [
       'People naturalized in Queensland, 1851–1908, with a few entries to 1913, from the Supreme Court and the Colonial Secretary. Entries give the year and archive reference, and some the district or country of origin.',
     role: 'person naturalized',
     tables: [{ id: '7b5ddae5-78ef-4d8e-b800-56e6f30d26d5', columns: common }],
+  }),
+  defineGroup({
+    id: 'qld_convicts',
+    kind: 'convict record',
+    group: 'court',
+    window: 'lifetime',
+    sparseBirthYears: true,
+    pageLimit: 1100,
+    rows: 4808,
+    countDate: '2026-12-27',
+    years: [1793, 1839],
+    url: datasetUrl('convict-register-chronological-1824-to-1839'),
+    description:
+      'Crown convicts at the Moreton Bay penal settlement, 1824–1839, with original conviction dates back to 1793. Entries come from a chronological register with conviction date and ship, and an undated alphabetical list (nearly half the rows) with age and native place, so a year filter leaves undated entries out.',
+    role: 'convict',
+    tables: [
+      // Chronological Register of Convicts 1824 to 1839
+      {
+        id: 'f79328f8-faa0-4465-8e9d-b9a65f3ab386',
+        columns: {
+          ...common,
+          surname: 'LAST Name',
+          given: 'Given Names',
+          date: 'Date of Conviction',
+          ship: 'Ship',
+          age: 'Age',
+        },
+        place: 'Moreton Bay, Queensland',
+      },
+    ],
+  }),
+  defineGroup({
+    id: 'qld_prisoners',
+    kind: 'prison register',
+    group: 'court',
+    window: 'lifetime',
+    historical: true,
+    pageLimit: 1200,
+    rows: 53939,
+    countDate: '2026-12-27',
+    years: [1850, 1942],
+    url: datasetUrl('register-of-prisoners-gaol-brisbane-1850-1901'),
+    description:
+      'Prisoners in four Queensland State Archives indexes: Brisbane Gaol 1850–1901, photographic records of prisoners 1875–1936 (with entries to 1942), St Helena Penal Establishment 1863–1936 (dated by register span), and Toowoomba Gaol 1864–1906. Entries include aliases in notes and links to register pages. One prisoner can appear in several indexes.',
+    role: 'prisoner',
+    tables: [
+      // Brisbane Gaol Prisoners 1850 to 1901
+      {
+        id: '1a61e5ab-ddb7-4c04-9175-92732b493cb6',
+        columns: { ...common, date: 'Date' },
+        place: 'Brisbane Gaol, Queensland',
+      },
+      // Photographic Records of Prisoners 1875 to 1936
+      {
+        id: '41012857-f937-4a6b-9618-0d3fecff64b3',
+        columns: { ...common, date: 'Date' },
+      },
+      // St Helena prisoners 1863 to 1936
+      {
+        id: '00927ffb-3ff7-4732-b209-744750541d38',
+        columns: {
+          ...named,
+          given: 'Given name/s',
+          notes: 'Notes',
+          link: 'Source',
+          image: 'Digital Image ID Source',
+          span: ['Start Year', 'End Year'],
+        },
+        place: 'St Helena Penal Establishment, Queensland',
+      },
+      // Toowoomba Prisoners 1864 to 1906, combined (subsumes four per-series tables)
+      {
+        id: 'a97205f7-d4a1-4984-80ac-5acc52d0ec89',
+        columns: { ...common, link: 'Source', date: 'Date' },
+        place: 'Toowoomba Gaol, Queensland',
+      },
+    ],
+  }),
+  defineGroup({
+    id: 'qld_orphanages',
+    kind: 'orphanage register',
+    group: 'other',
+    window: 'lifetime',
+    historical: true,
+    sparseBirthYears: true,
+    pageLimit: 1100,
+    rows: 16348,
+    countDate: '2026-12-27',
+    years: [1857, 1919],
+    url: datasetUrl('orphanage-admissions-1865-1909'),
+    description:
+      'Children in Queensland orphanages and industrial schools: statewide orphanage admissions 1865–1919 (with entries back to 1857 for Diamantina, Nudgee, Meteor Park, Mackay and Rockhampton), Townsville Orphanage 1879–1918, and the Reformatory School for Boys 1871–1906 (admissions and discharges). About 40% of entries give an age; locality records where the child came from.',
+    role: 'child',
+    tables: [
+      // Orphanage Admissions 1865 to 1919
+      {
+        id: '9e487fff-60ed-47ab-bbb5-555b87330c3f',
+        columns: {
+          ...common,
+          surname: 'LAST Name',
+          given: 'Given Names',
+          date: 'Date',
+          age: 'Age',
+        },
+      },
+      // Townsville Orphanage 1879 to 1918
+      {
+        id: 'cf1806cd-1617-4dd8-a924-3b5c18198a16',
+        columns: { ...common, date: 'Date', age: 'Age' },
+        place: 'Townsville Orphanage, Queensland',
+      },
+      // Reformatory School for Boys 1871 to 1906 (subsumes the separate discharges table)
+      {
+        id: 'c133e5aa-1758-4326-b3cf-9e01afccd311',
+        columns: { ...common, given: 'Given name/s', date: 'Date', age: 'Age' },
+        recordType: 'reformatory register',
+      },
+    ],
+  }),
+  defineGroup({
+    id: 'qld_hospitals_relief',
+    kind: 'hospital and relief',
+    group: 'other',
+    window: 'lifetime',
+    historical: true,
+    sparseBirthYears: true,
+    pageLimit: 1200,
+    rows: 56318,
+    countDate: '2026-12-27',
+    years: [1859, 1948],
+    url: datasetUrl('dunwich-benevolent-asylum-index-1859-1927'),
+    description:
+      'Queensland hospital, asylum and poor-relief indexes: Dunwich Benevolent Asylum 1859–1927 (QSA registers, dated by start and end year) and 1885–1907 (Queensland Government Gazette notices, which overlap the QSA registers in 1885–1907 and add event types), Mackay Hospital 1891–1908, Brisbane Hospital 1872–1887, Outdoor Relief 1892–1920, and Indigence Cases 1899–1948. About two thirds of entries give an age; locality records birthplace or home place.',
+    role: 'person',
+    tables: [
+      // Dunwich Benevolent Asylum 1859 to 1927, QSA registers
+      {
+        id: '8af229f9-8695-492b-9425-8e9576f644f5',
+        columns: {
+          ...named,
+          surname: 'LAST Name',
+          given: 'Given Names',
+          notes: 'Notes',
+          image: 'Digital Image ID Source',
+          age: 'Age',
+          span: ['Start Year', 'End Year'],
+        },
+        place: 'Dunwich Benevolent Asylum, Queensland',
+        recordType: 'asylum register',
+      },
+      // Dunwich Benevolent Asylum 1885 to 1907, Government Gazette notices
+      {
+        id: 'd0a577d7-d0b6-4ad7-9645-83998b5d89b0',
+        columns: {
+          surname: 'LAST Name',
+          given: 'Given Names',
+          notes: 'Notes',
+          age: 'Age',
+          yearFrom: 'Reference',
+          link: 'Source',
+        },
+        place: 'Dunwich Benevolent Asylum, Queensland',
+        recordType: 'asylum register',
+      },
+      // Mackay Hospital admissions 1891 to 1908
+      {
+        id: '4191fe95-9e82-4889-82c8-f58ded312db7',
+        columns: { ...common, date: 'Date of admission', age: 'Age' },
+        place: 'Mackay Hospital, Queensland',
+        recordType: 'hospital admission',
+      },
+      // Brisbane Hospital admissions 1872 to 1887
+      {
+        id: '93a375da-8ab0-4a01-b97d-a58e120021b2',
+        columns: { ...common, surname: 'LAST Name', date: 'Date' },
+        place: 'Brisbane Hospital, Queensland',
+        recordType: 'hospital admission',
+      },
+      // Outdoor Relief 1892 to 1920
+      {
+        id: '5b13b407-589c-4ecb-9fe8-cb457c3e4332',
+        columns: {
+          ...common,
+          surname: 'LAST Name',
+          given: 'Given Names',
+          date: 'Date',
+          age: 'Age',
+        },
+        recordType: 'poor relief',
+      },
+      // Indigence Cases 1899 to 1948
+      {
+        id: 'cd341174-5105-4c74-9e83-09944dca58c7',
+        columns: { ...common, date: 'Date', age: 'Age' },
+        recordType: 'indigence case',
+      },
+    ],
+  }),
+  defineGroup({
+    id: 'qld_south_sea_islanders',
+    kind: 'labour and immigration',
+    group: 'migration',
+    window: 'lifetime',
+    historical: true,
+    pageLimit: 1100,
+    rows: 71440,
+    countDate: '2026-12-27',
+    years: [1867, 1948],
+    url: datasetUrl('australian-south-sea-islanders-1867-to-1908'),
+    description:
+      'Australian South Sea Islanders in Queensland, 1867–1948, compiled from recruitment, ship arrival, labour agreement, wage, medical, legal, repatriation and post-1906 residency registers. Most entries give the ship and many record a home island or locality in details. Many people are indexed under a single or compound name in last_name.',
+    role: 'person',
+    tables: [
+      // Australian South Sea Islanders 1867 to 1948 (subsumes three legacy 1867–1908 tables)
+      {
+        id: '98047f82-0b4e-4e9e-9d3d-c7b55457229a',
+        columns: { ...common, given: 'Given name/s', date: 'Date', ship: 'Ship' },
+      },
+    ],
+  }),
+  defineGroup({
+    id: 'qld_seamen',
+    kind: 'seafarer register',
+    group: 'other',
+    window: 'lifetime',
+    pageLimit: 1300,
+    rows: 19556,
+    countDate: '2026-12-27',
+    years: [1882, 1919],
+    url: datasetUrl('seamen-1882-to-1919'),
+    description:
+      'Seamen engaged and discharged at Queensland ports, 1882–1919, with ship, year and a link to the register page. Entries give the year only and often list only initials for given names. A small number of entries have no recorded year.',
+    role: 'seafarer',
+    tables: [
+      // Seamen 1882 to 1919 (year-only, no Date or Notes column)
+      {
+        id: '9d20d789-8d9a-4371-8dd0-e79a6961f7e4',
+        columns: {
+          ...named,
+          given: 'Given name/s',
+          year: 'Year',
+          ship: 'Ship',
+          image: 'Digital Image ID Source',
+        },
+      },
+    ],
+  }),
+  defineGroup({
+    id: 'qld_teachers',
+    kind: 'teacher record',
+    group: 'other',
+    window: 'lifetime',
+    pageLimit: 1200,
+    rows: 23546,
+    countDate: '2026-12-27',
+    years: [1860, 1905],
+    url: datasetUrl('teacher-index-1860-to-1904'),
+    description:
+      'Teachers in Queensland state schools, 1860–1905, from registers of the Board of General Education and Department of Public Instruction. Entries are dated by the start and end years of the register volume, with volume, page and a link to the digitized page.',
+    role: 'teacher',
+    tables: [
+      // Teachers 1860 to 1905
+      {
+        id: '89c60504-76f5-4a71-98e6-9179c87b1a91',
+        columns: {
+          ...named,
+          surname: 'LAST Name',
+          notes: 'Notes',
+          image: 'Digital Image ID Source',
+          span: ['Start Year', 'End Year'],
+        },
+      },
+    ],
+  }),
+  defineGroup({
+    id: 'qld_land',
+    kind: 'land record',
+    group: 'other',
+    window: 'lifetime',
+    historical: true,
+    pageLimit: 1100,
+    rows: 167609,
+    countDate: '2026-12-27',
+    years: [1860, 1981],
+    url: datasetUrl('land-orders-1861-1878'),
+    description:
+      'Queensland land records in three archive indexes: Land Orders 1861–1878, Redeemed Land Orders 1860–1906, and Land Selections 1885–1981 (with Land Agent district). Land orders include company, partnership and shipping-agent entries alongside individuals (often without given names), which whole-word surname search matches as well.',
+    role: 'holder',
+    tables: [
+      // Land Orders 1861 to 1878 (subsumes Land orders 1862 to 1878)
+      {
+        id: '419367af-b4c0-43d1-a194-7e64cd6fd7b5',
+        columns: { ...common, surname: 'Last name/Company name', date: 'Date' },
+        recordType: 'land order',
+      },
+      // Redeemed Land Orders 1860 to 1906
+      {
+        id: 'f6eb0873-8793-434d-a73c-97d1d4404a3a',
+        columns: { ...common, surname: 'Last name or Company name', date: 'Date' },
+        recordType: 'redeemed land order',
+      },
+      // Land Selections 1885 to 1981 (no Digital Image ID Source column)
+      {
+        id: '54cbd1ea-03a8-4b59-b478-526001663226',
+        columns: { ...noted, date: 'Date' },
+        place: { column: 'District' },
+        recordType: 'land selection',
+      },
+    ],
+  }),
+  defineGroup({
+    id: 'qld_boer_war',
+    kind: 'military service',
+    group: 'military',
+    window: 'lifetime',
+    pageLimit: 1200,
+    rows: 4358,
+    countDate: '2026-12-27',
+    years: [1899, 1902],
+    url: datasetUrl('boer-war-1899-to-1902'),
+    description:
+      'Queensland soldiers who served in the South African (Boer) War, 1899–1902, from service records (COL/434) and contingent paybooks (DEF/9–16, with rank, company and contingent). Most soldiers appear in both series. Entries are dated by the series span and many give initials only.',
+    role: 'soldier',
+    tables: [
+      // South African (Boer War) service records 1899 to 1902 (no Notes column)
+      {
+        id: 'cab59b88-01ac-48a5-b10a-d5ea54ff7420',
+        columns: {
+          ...named,
+          given: 'Given Names',
+          image: 'Digital Image ID Source',
+          span: ['Start Year', 'End Year'],
+        },
+      },
+      // South African (Boer) War Paybooks 1899 to 1902 (no Notes column)
+      {
+        id: '5955c95c-c2d0-47c5-b0e3-5ea08495b00e',
+        columns: {
+          ...named,
+          given: 'Given Names',
+          image: 'Digital Image ID Source',
+          span: ['Start Year', 'End Year'],
+        },
+      },
+    ],
   }),
 ];

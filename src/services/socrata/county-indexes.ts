@@ -75,6 +75,7 @@ export const countyIndexes: Index[] = [
     observedRows: 137463,
     pageLimit: 1100,
     kind: 'archival index',
+    group: 'other',
     window: 'lifetime',
     catalogueYears: [1631, 1953],
     description:
@@ -134,6 +135,7 @@ export const countyIndexes: Index[] = [
     observedRows: 8025,
     pageLimit: 1500,
     kind: 'naturalization',
+    group: 'migration',
     window: 'lifetime',
     catalogueYears: [1850, 1934],
     description:
