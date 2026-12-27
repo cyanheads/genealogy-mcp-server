@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-27
+
+Adds record and profile matching tools, 28 new historical record sources (90 total), discovery filters, kinship relationships, an 85-year marriage privacy cutoff, and selective mirror rebuilds.
+
 ## [0.4.2](changelog/0.4.x/0.4.2.md) — 2026-12-27
 
 Record search grows from 21 to 62 sources: Swedish parish registers, soldiers and seafarers; Australian wills, immigration, convict and death indexes; Nova Scotia, Belgium, Catalonia and more US counties; and people freed from slave ships.

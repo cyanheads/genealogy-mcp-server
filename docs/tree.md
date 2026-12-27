@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-27 08:36:48
+Generated on: 2026-12-27 20:11:56
 
 ```text
 genealogy-mcp-server/
@@ -28,9 +28,11 @@ genealogy-mcp-server/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
 │   ├── 0.4.x/
+│   ├── 0.5.x/
 │   └── template.md
 ├── docs/
-│   └── design.md
+│   ├── design.md
+│   └── sources.md
 ├── framework-skills/
 │   ├── add-app-tool/
 │   │   └── SKILL.md
@@ -122,6 +124,7 @@ genealogy-mcp-server/
 │       └── SKILL.md
 ├── scripts/
 │   ├── build-changelog.ts
+│   ├── build-sources.ts
 │   ├── build.ts
 │   ├── check-dependency-specifiers.ts
 │   ├── check-docs-sync.ts
@@ -135,7 +138,6 @@ genealogy-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -154,6 +156,8 @@ genealogy-mcp-server/
 │   │           ├── get-relatives.tool.ts
 │   │           ├── get-transcription.tool.ts
 │   │           ├── list-reference.tool.ts
+│   │           ├── match-profiles.tool.ts
+│   │           ├── match-records.tool.ts
 │   │           ├── search-profiles.tool.ts
 │   │           ├── search-records.tool.ts
 │   │           └── search-transcriptions.tool.ts
@@ -161,6 +165,9 @@ genealogy-mcp-server/
 │   │   ├── genealogy/
 │   │   │   ├── dataset-date.ts
 │   │   │   ├── discovery.ts
+│   │   │   ├── match-compare.ts
+│   │   │   ├── match-profiles.ts
+│   │   │   ├── match-records.ts
 │   │   │   ├── name-folding.ts
 │   │   │   ├── record-page.ts
 │   │   │   ├── record-providers.ts
@@ -170,19 +177,51 @@ genealogy-mcp-server/
 │   │   │   ├── tool-fields.ts
 │   │   │   └── upstream.ts
 │   │   ├── mirror/
+│   │   │   ├── cape-colony/
+│   │   │   │   ├── fields.ts
+│   │   │   │   ├── readers.ts
+│   │   │   │   └── sources.ts
+│   │   │   ├── enslaved/
+│   │   │   │   ├── index-builder.ts
+│   │   │   │   ├── project-person.ts
+│   │   │   │   ├── source.ts
+│   │   │   │   └── wikibase-stream.ts
+│   │   │   ├── germany/
+│   │   │   │   └── ww1-casualties.ts
+│   │   │   ├── nara/
+│   │   │   │   ├── arrivals.ts
+│   │   │   │   └── code-tables.ts
 │   │   │   ├── new-south-wales/
 │   │   │   │   ├── convicts.ts
 │   │   │   │   ├── estates.ts
 │   │   │   │   └── fields.ts
+│   │   │   ├── romania/
+│   │   │   │   ├── manifest.ts
+│   │   │   │   └── war-dead.ts
+│   │   │   ├── spain/
+│   │   │   │   └── basque-civil-war.ts
 │   │   │   ├── sweden/
 │   │   │   │   ├── deaths.ts
 │   │   │   │   ├── fields.ts
+│   │   │   │   ├── medelstad.ts
+│   │   │   │   ├── ostersund-hospital.ts
+│   │   │   │   ├── ostersund-prison.ts
 │   │   │   │   ├── seafarers.ts
-│   │   │   │   └── soldiers.ts
+│   │   │   │   ├── soldiers.ts
+│   │   │   │   └── vastra-harad.ts
+│   │   │   ├── us-ssdi/
+│   │   │   │   ├── parse-line.ts
+│   │   │   │   ├── source.ts
+│   │   │   │   ├── ssa-areas.ts
+│   │   │   │   ├── ssdi-codec.ts
+│   │   │   │   ├── ssdi-store.ts
+│   │   │   │   └── ssdi-worker.ts
 │   │   │   ├── african-names.ts
 │   │   │   ├── csv-rows.ts
 │   │   │   ├── download.ts
 │   │   │   ├── internet-archive.ts
+│   │   │   ├── json-rows.ts
+│   │   │   ├── minnesota.ts
 │   │   │   ├── mirror-build.ts
 │   │   │   ├── mirror-cli.ts
 │   │   │   ├── mirror-provider.ts
@@ -196,9 +235,11 @@ genealogy-mcp-server/
 │   │   │   ├── name-tokens.ts
 │   │   │   ├── project-row.ts
 │   │   │   ├── publisher-files.ts
+│   │   │   ├── register-sources.ts
 │   │   │   ├── row-reader.ts
 │   │   │   ├── snapshot-lock.ts
 │   │   │   ├── sound-key.ts
+│   │   │   ├── xls-rows.ts
 │   │   │   └── zip-member.ts
 │   │   ├── odwb/
 │   │   │   ├── french-date.ts
@@ -256,21 +297,34 @@ genealogy-mcp-server/
 ├── tests/
 │   ├── mirror/
 │   │   ├── archive-fixture.ts
+│   │   ├── basque.test.ts
+│   │   ├── cape-colony.test.ts
+│   │   ├── enslaved.test.ts
+│   │   ├── germany-ww1.test.ts
+│   │   ├── internet-archive.test.ts
+│   │   ├── json-rows.test.ts
 │   │   ├── minnesota-headers.ts
 │   │   ├── mirror-path.test.ts
 │   │   ├── mirror-sync.test.ts
 │   │   ├── mirror.test.ts
 │   │   ├── named-indexes.test.ts
+│   │   ├── nara-arrivals.test.ts
 │   │   ├── projection.test.ts
 │   │   ├── publisher-files.test.ts
 │   │   ├── reader.test.ts
 │   │   ├── reclaim.test.ts
 │   │   ├── reviewed-headers.test.ts
+│   │   ├── romania.test.ts
 │   │   ├── row-fixture.ts
-│   │   └── sweden.test.ts
+│   │   ├── sweden-courts.test.ts
+│   │   ├── sweden.test.ts
+│   │   ├── us-ssdi.test.ts
+│   │   ├── xls-rows.test.ts
+│   │   └── zip-member.test.ts
 │   ├── records/
 │   │   ├── discovery.test.ts
 │   │   ├── fixtures.ts
+│   │   ├── match-records.test.ts
 │   │   ├── odwb.test.ts
 │   │   ├── open-archives.test.ts
 │   │   ├── prov.test.ts
@@ -280,9 +334,11 @@ genealogy-mcp-server/
 │   │   ├── riksarkivet.test.ts
 │   │   ├── socrata-sources.test.ts
 │   │   ├── socrata.test.ts
-│   │   └── source-date.test.ts
+│   │   ├── source-date.test.ts
+│   │   └── source-docs.test.ts
 │   └── wikitree/
 │       ├── fixtures.ts
+│       ├── match-profiles.test.ts
 │       ├── pedigree.test.ts
 │       └── profiles.test.ts
 ├── .dockerignore
