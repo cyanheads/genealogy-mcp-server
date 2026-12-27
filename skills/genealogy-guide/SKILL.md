@@ -1,10 +1,10 @@
 ---
 name: genealogy-guide
-description: Use genealogy_* tools to distinguish people with similar names, trace a WikiTree family, check a relationship against archival records, or locate an Open Archives transcription.
+description: Use genealogy_* tools to distinguish people with similar names, trace a WikiTree family, check a relationship against archival records, follow an emigrant between countries, or locate an Open Archives transcription.
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -17,6 +17,8 @@ Use this workflow when a claim needs both a person and evidence for an event or 
 | --- | --- |
 | WikiTree profile | Copy the numeric `id`, the `wikitree_id` page name when supplied, or the canonical profile URL from a candidate returned by `genealogy_find_person` or `genealogy_search_profiles`. |
 | Open Archives indexed record | Copy the `record_id` from an Open Archives hit returned by `genealogy_find_person` or `genealogy_search_records`. The canonical Open Archives record URL also works. Preserve the identifier's case. |
+| Swedish birth or marriage entry | Copy the `record_id` (`riksarkivet:ID`) or the register URL from a `se_births` or `se_marriages` row. |
+| Slave ship voyage | Copy `voyage_id` from an `african_names` row to list everyone recorded from that voyage. |
 | Open Archives transcribed page | Copy the opaque `id` or public page URL from `genealogy_search_transcriptions`. |
 | Other indexes | Use the collection link and published reference from the row as the citation. The search row contains the available record. |
 
@@ -25,7 +27,8 @@ Keep the source with each identifier. To link a profile to an archival record, c
 ## Gates
 
 - Before selecting a candidate, compare the dates, places, `birth_surname`, `data_status`, parent certainty (`father_status` / `mother_status`), and named relatives. Keep plausible candidates separate when those clues leave a tie. Read the person's role on each record before treating the event as theirs, and preserve the precision of the source dates.
-- Before reporting an index miss, check its geography, available years, filters and readiness under `topic: "sources"` in `genealogy_list_reference` (pass `filter` to narrow by source ID, kind, country code, or publisher). Check the discovery outcome and its applied filters. `skipped` and `unavailable` indicate searches that could not supply matches. A successful empty result establishes what was visible under the applied filters and privacy policy.
+- Before reporting an index miss, check its geography, available years, filters and readiness under `topic: "sources"` in `genealogy_list_reference` (pass `filter` to list one country by code or name, or to narrow by source ID, kind, or publisher). Check the discovery outcome and its applied filters. `skipped` and `unavailable` indicate searches that could not supply matches. A successful empty result establishes what was visible under the applied filters and privacy policy. Most indexes cover one region, office or span, and the source description names its gaps.
+- Before treating a hit as the name searched, read the recorded name and the notices. Some sources also return aliases, related spellings, word stems, or names that only sound alike, and list the exact ones first.
 - Before drawing a kinship conclusion from an empty comparison, check the generation limit and `open_end_count_a` and `open_end_count_b`. Withheld or unknown parent links leave those branches unresolved. List them with `include_open_ends: true`, or inspect one branch with `genealogy_get_relatives`.
 
 ## Workflows
@@ -38,7 +41,13 @@ After choosing a candidate, read the profile with `genealogy_get_profiles` and i
 
 ### Verify an event or relationship
 
-Choose an index that covers the event and place, then use `genealogy_search_records` to follow up on the discovery result or search the event directly. `va_gravesites`, `va_birls`, `nj_deaths`, and `mn_deaths` also accept `birth_year_from` and `birth_year_to` alongside event years. For Open Archives, try a paired-name expression such as `A & B` when both people may appear in the same record, and note that Open Archives matches archive place spellings literally (for example, `'s-Gravenhage` rather than `Den Haag`). Read the hit with `genealogy_get_record` and compare the named people, their roles, `age`, `profession`, `residence`, `remarks`, and the recorded relationships. A source citation (`book`, `document_number`, `folio`, `registry_number`) and the record or collection link let readers check the claim.
+Choose an index that covers the event and place, then use `genealogy_search_records` to follow up on the discovery result or search the event directly. Sources that record a birth date or an age also accept `birth_year_from` and `birth_year_to` alongside event years, which separates namesakes better than an event year does. For Open Archives, try a paired-name expression such as `A & B` when both people may appear in the same record, and note that Open Archives matches archive place spellings literally (for example, `'s-Gravenhage` rather than `Den Haag`). Read the hit with `genealogy_get_record` and compare the named people, their roles, `age`, `profession`, `residence`, `remarks`, and the recorded relationships. A source citation (`book`, `document_number`, `folio`, `registry_number`) and the record or collection link let readers check the claim.
+
+### Follow an emigrant or a sparse name
+
+Pair the two ends of a move: a departure, birth or marriage in one country and an arrival, naturalization or death in the other. Set `country` in `genealogy_find_person` to search one end at a time. Passenger lists often give an initial or a title such as MRS in place of a given name, so search those by `last_name` with a birth year or `ship`, then compare the age, ship and month. A probate or inquest file at the destination can name the place of residence that the passenger list lacks.
+
+Swedish parish registers name a child without a surname. On `se_births`, `last_name` matches the father, and `relation_type` father or mother finds the children of one parent. Women usually kept their own patronymic after marriage, so search a wife under it.
 
 ### Find text on an archival page
 

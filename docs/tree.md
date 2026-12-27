@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-25 23:20:37
+Generated on: 2026-12-27 08:36:48
 
 ```text
 genealogy-mcp-server/
@@ -159,35 +159,88 @@ genealogy-mcp-server/
 │   │           └── search-transcriptions.tool.ts
 │   ├── services/
 │   │   ├── genealogy/
+│   │   │   ├── dataset-date.ts
 │   │   │   ├── discovery.ts
+│   │   │   ├── name-folding.ts
+│   │   │   ├── record-page.ts
+│   │   │   ├── record-providers.ts
 │   │   │   ├── records.ts
 │   │   │   ├── search-records.ts
+│   │   │   ├── source-date.ts
 │   │   │   ├── tool-fields.ts
 │   │   │   └── upstream.ts
 │   │   ├── mirror/
-│   │   │   ├── archive-ingest.ts
+│   │   │   ├── new-south-wales/
+│   │   │   │   ├── convicts.ts
+│   │   │   │   ├── estates.ts
+│   │   │   │   └── fields.ts
+│   │   │   ├── sweden/
+│   │   │   │   ├── deaths.ts
+│   │   │   │   ├── fields.ts
+│   │   │   │   ├── seafarers.ts
+│   │   │   │   └── soldiers.ts
+│   │   │   ├── african-names.ts
+│   │   │   ├── csv-rows.ts
+│   │   │   ├── download.ts
+│   │   │   ├── internet-archive.ts
 │   │   │   ├── mirror-build.ts
 │   │   │   ├── mirror-cli.ts
+│   │   │   ├── mirror-provider.ts
 │   │   │   ├── mirror-query-worker.ts
 │   │   │   ├── mirror-reader.ts
 │   │   │   ├── mirror-service.ts
 │   │   │   ├── mirror-snapshot.ts
 │   │   │   ├── mirror-sources.ts
 │   │   │   ├── mirror-store.ts
+│   │   │   ├── mirror-sync.ts
+│   │   │   ├── name-tokens.ts
 │   │   │   ├── project-row.ts
-│   │   │   └── snapshot-lock.ts
+│   │   │   ├── publisher-files.ts
+│   │   │   ├── row-reader.ts
+│   │   │   ├── snapshot-lock.ts
+│   │   │   ├── sound-key.ts
+│   │   │   └── zip-member.ts
+│   │   ├── odwb/
+│   │   │   ├── french-date.ts
+│   │   │   ├── odwb-provider.ts
+│   │   │   ├── search-table.ts
+│   │   │   └── tables.ts
 │   │   ├── open-archives/
 │   │   │   ├── client.ts
 │   │   │   ├── display-text.ts
+│   │   │   ├── open-archives-provider.ts
 │   │   │   ├── read-record.ts
 │   │   │   ├── record-date.ts
 │   │   │   ├── reference.ts
 │   │   │   ├── search-records.ts
 │   │   │   ├── source-labels.ts
 │   │   │   └── transcriptions.ts
+│   │   ├── prov/
+│   │   │   ├── prov-provider.ts
+│   │   │   ├── search-series.ts
+│   │   │   └── series.ts
+│   │   ├── queensland/
+│   │   │   ├── queensland-provider.ts
+│   │   │   ├── search-tables.ts
+│   │   │   └── tables.ts
+│   │   ├── riksarkivet/
+│   │   │   ├── client.ts
+│   │   │   ├── name-terms.ts
+│   │   │   ├── read-register-entry.ts
+│   │   │   ├── registers.ts
+│   │   │   ├── riksarkivet-provider.ts
+│   │   │   └── search-registers.ts
 │   │   ├── socrata/
+│   │   │   ├── burial-indexes.ts
+│   │   │   ├── catalonia-indexes.ts
+│   │   │   ├── county-indexes.ts
+│   │   │   ├── index-definition.ts
 │   │   │   ├── indexes.ts
+│   │   │   ├── nova-scotia-indexes.ts
 │   │   │   ├── search-index.ts
+│   │   │   ├── socrata-provider.ts
+│   │   │   ├── socrata-row.ts
+│   │   │   ├── soql.ts
 │   │   │   └── us-state-codes.ts
 │   │   └── wikitree/
 │   │       ├── find-common-ancestors.ts
@@ -203,20 +256,31 @@ genealogy-mcp-server/
 ├── tests/
 │   ├── mirror/
 │   │   ├── archive-fixture.ts
-│   │   ├── archive-ingest.test.ts
 │   │   ├── minnesota-headers.ts
 │   │   ├── mirror-path.test.ts
+│   │   ├── mirror-sync.test.ts
 │   │   ├── mirror.test.ts
+│   │   ├── named-indexes.test.ts
 │   │   ├── projection.test.ts
+│   │   ├── publisher-files.test.ts
 │   │   ├── reader.test.ts
 │   │   ├── reclaim.test.ts
-│   │   └── reviewed-headers.test.ts
+│   │   ├── reviewed-headers.test.ts
+│   │   ├── row-fixture.ts
+│   │   └── sweden.test.ts
 │   ├── records/
 │   │   ├── discovery.test.ts
 │   │   ├── fixtures.ts
+│   │   ├── odwb.test.ts
 │   │   ├── open-archives.test.ts
+│   │   ├── prov.test.ts
+│   │   ├── queensland.test.ts
+│   │   ├── record-sources.test.ts
 │   │   ├── reference.test.ts
-│   │   └── socrata.test.ts
+│   │   ├── riksarkivet.test.ts
+│   │   ├── socrata-sources.test.ts
+│   │   ├── socrata.test.ts
+│   │   └── source-date.test.ts
 │   └── wikitree/
 │       ├── fixtures.ts
 │       ├── pedigree.test.ts

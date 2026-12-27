@@ -2,9 +2,9 @@
 
 **Server:** @cyanheads/genealogy-mcp-server
 **Version:** 0.4.1
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.28`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -56,6 +56,10 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 ### Tool
 
 Use `src/mcp-server/tools/definitions/get-profiles.tool.ts` as a read-only definition pattern. It reuses the provider's input and output schemas, passes the caller's cancellation signal into a provider deadline, and renders the same data in `content[]` and `structuredContent` through `formatData`.
+
+### Record source
+
+A record source is one `RecordSource` (descriptor, page limit, event window, privacy flag) held by a `RecordProvider`, and every provider is listed in `src/services/genealogy/record-providers.ts`. The `source` enum, filter checks, `genealogy_find_person` fan-out, and the `sources`, `search_syntax`, and `limits` topics derive from that list, so a new source needs no change to a tool definition. `src/services/genealogy/records.ts` documents each field. A mirror source adds its files and layout signature to `mirror-sources.ts`, a projection or row reader to `project-row.ts`, and its limits to `mirror-provider.ts`.
 
 ### Server config
 
@@ -154,11 +158,15 @@ src/
   config/
     server-config.ts                    # Mirror enablement and path, transport-aware historical privacy policy
   services/
-    genealogy/                          # Discovery, record-source descriptors and dispatch, shared schemas and tool fields
+    genealogy/                          # Discovery, provider registry and dispatch, shared schemas, name and date helpers
     wikitree/                           # WikiTree transport and deadline, profile search and reads, privacy, pedigree walks
     open-archives/                      # Open Archives records, transcriptions, and reference lists
-    socrata/                            # Eight live US indexes and their query builder
-    mirror/                             # Mirror sources, archive ingestion, SQLite snapshots, query worker, mirror CLI
+    socrata/                            # Indexes on Socrata portals (US, Canada, Australia, Catalonia) and their query builder
+    riksarkivet/                        # Swedish birth and marriage registers, search and single entries
+    prov/                               # Public Record Office Victoria indexes
+    queensland/                         # Queensland State Archives indexes
+    odwb/                               # Belgian indexes on the Opendatasoft portal
+    mirror/                             # Mirror sources, downloads and CSV reading, SQLite snapshots, query worker, mirror CLI
   mcp-server/
     tools/definitions/                  # 10 read-only tool definitions (*.tool.ts)
 tests/                                  # Provider, privacy, and mirror tests with fixtures (wikitree/, records/, mirror/)
@@ -252,7 +260,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
