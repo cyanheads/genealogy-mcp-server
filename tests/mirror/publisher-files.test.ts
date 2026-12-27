@@ -1,9 +1,16 @@
 /** @fileoverview Files read from a publisher's own site: current identity, zip members and resume. */
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SourceIdentityError } from '../../src/services/mirror/download.js';
+import { readExactBuffer, SourceIdentityError } from '../../src/services/mirror/download.js';
 import type { MirrorFile } from '../../src/services/mirror/mirror-sources.js';
 import { mirrorSync, verifySourceFiles } from '../../src/services/mirror/mirror-sync.js';
+import {
+  isPinnedWaybackUrl,
+  openPublisherFile,
+  parseContentMd5,
+  publisherFileUrl,
+  verifyPublisherFile,
+} from '../../src/services/mirror/publisher-files.js';
 import { installFixtureSignatures, swedishCsv, zip } from './archive-fixture.js';
 
 let restoreSignatures: () => unknown;
@@ -138,4 +145,242 @@ it.each([
   })();
   await expect(drained).rejects.toThrow(SourceIdentityError);
   await expect(drained).rejects.toThrow(message);
+});
+
+it('skips GET when HEAD Content-MD5 (base64) matches even if Last-Modified changed (#70)', async () => {
+  const base64Md5 = createHash('md5').update(archive).digest('base64');
+  const requests = serve(archive, {
+    'last-modified': 'Tue, 31 Mar 2026 18:12:43 GMT',
+    'content-md5': base64Md5,
+  });
+  expect(await verifyPublisherFile(file, signal())).toEqual({ ...file, date: '2026-03-31' });
+  expect(requests).toEqual([`HEAD ${address}`]);
+});
+
+it('detects changed content when HEAD Content-MD5 differs even if size and date match (#70)', async () => {
+  const altered = Buffer.from(archive);
+  altered[0] = (altered[0] ?? 0) ^ 0xff;
+  const alteredHex = md5(altered);
+  const alteredBase64 = createHash('md5').update(altered).digest('base64');
+  const requests = serve(altered, { ...modified, 'content-md5': alteredBase64 });
+  expect(await verifyPublisherFile(file, signal())).toEqual({ ...file, md5: alteredHex });
+  expect(requests).toEqual([`HEAD ${address}`]);
+});
+
+it('accepts a pinned Wayback HEAD response without Content-Length while keeping strict checks for ordinary hosts (#67)', async () => {
+  const waybackFile: MirrorFile = {
+    source: 'se_soldiers',
+    item: 'https://web.archive.org/web/20250429162101id_/https://data.gov.ro/dataset/test/download/',
+    name: '2017eroi-romani-inhumati-judetul-is.xls',
+    date: '2018-06-01',
+    bytes: archive.length,
+    md5: md5(archive),
+    layout: 'se_soldier',
+  };
+  const requests: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: URL | string, init?: RequestInit) => {
+      const url = input instanceof URL ? input : new URL(input);
+      const method = init?.method ?? 'GET';
+      requests.push(`${method} ${url.href}`);
+      if (url.hostname !== 'web.archive.org') return new Response(null, { status: 404 });
+      return new Response(method === 'HEAD' ? null : archive, {
+        status: 200,
+        headers: {
+          'x-archive-orig-transfer-encoding': 'chunked',
+          'x-archive-orig-last-modified': 'Fri, 01 Jun 2018 03:33:01 GMT',
+        },
+      });
+    }),
+  );
+
+  expect(await verifyPublisherFile(waybackFile, signal())).toEqual(waybackFile);
+  expect(requests).toEqual([
+    'HEAD https://web.archive.org/web/20250429162101id_/https://data.gov.ro/dataset/test/download/2017eroi-romani-inhumati-judetul-is.xls',
+  ]);
+});
+
+it('parses base64 (Manta) and hex (Zenodo) Content-MD5 headers and ignores malformed values (#70)', () => {
+  // Real Manta Content-MD5 captured from latest.wikibase.dump.json.gz
+  expect(parseContentMd5('g7rZL5JrI4jkcH/S70MjXQ==')).toBe('83bad92f926b2388e4707fd2ef43235d');
+  // Real Zenodo hex Content-MD5
+  expect(parseContentMd5('55B4797EABBEB1478D694FB52517487B')).toBe(
+    '55b4797eabbeb1478d694fb52517487b',
+  );
+  expect(parseContentMd5(null)).toBeUndefined();
+  expect(parseContentMd5('')).toBeUndefined();
+  expect(parseContentMd5('not-valid-md5')).toBeUndefined();
+  expect(parseContentMd5('g7rZL5JrI4jkcH/S70MjXR==')).toBeUndefined(); // non-canonical padding bits
+});
+
+it('supports hex Content-MD5 on HEAD and falls back safely when Content-MD5 is malformed (#70)', async () => {
+  const requests = serve(archive, {
+    'last-modified': 'Sun, 01 Mar 2026 10:00:00 GMT',
+    'content-md5': md5(archive).toUpperCase(),
+  });
+  expect(await verifyPublisherFile(file, signal())).toEqual({ ...file, date: '2026-03-01' });
+  expect(requests).toEqual([`HEAD ${address}`]);
+
+  const fallbackReqs = serve(archive, { ...modified, 'content-md5': 'corrupt-value' });
+  expect(await verifyPublisherFile(file, signal())).toEqual(file);
+  expect(fallbackReqs).toEqual([`HEAD ${address}`]);
+});
+
+it('resolves folder URLs, direct URLs, and pinned Wayback URLs without mangling encoded colons (#67)', () => {
+  const wbDir =
+    'https://web.archive.org/web/20250610032017id_/https://data.gov.ro/storage/f/2013-11-04T05%3A50%3A43.564Z/';
+  const wbFull = `${wbDir}lista-morti-tiganca.xls`;
+
+  expect(isPinnedWaybackUrl(wbFull)).toBe(true);
+  expect(isPinnedWaybackUrl('https://files.example/F%C3%A4lt/')).toBe(false);
+  expect(publisherFileUrl({ item: wbDir, name: 'lista-morti-tiganca.xls' }).href).toBe(wbFull);
+  expect(publisherFileUrl({ item: wbFull, name: 'lista-morti-tiganca.xls' }).href).toBe(wbFull);
+  expect(publisherFileUrl({ item: file.item, name: file.name }).href).toBe(address);
+});
+
+it('streams GET to hash when allowMissingContentLength is explicitly enabled for a non-Wayback host', async () => {
+  const requests: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: URL | string, init?: RequestInit) => {
+      const url = input instanceof URL ? input : new URL(input);
+      const method = init?.method ?? 'GET';
+      requests.push(`${method} ${url.href}`);
+      if (url.hostname !== 'files.example') return new Response(null, { status: 404 });
+      return new Response(method === 'HEAD' ? null : archive, {
+        status: 200,
+        headers: modified,
+      });
+    }),
+  );
+
+  await expect(verifyPublisherFile(file, signal())).rejects.toThrow('stated no size');
+  requests.length = 0;
+
+  expect(await verifyPublisherFile(file, signal(), { allowMissingContentLength: true })).toEqual(
+    file,
+  );
+  expect(requests).toEqual([`HEAD ${address}`, `GET ${address}`]);
+});
+
+it('enforces sequential per-host pacing when minGapMs is set and honors cancellation (#67)', async () => {
+  vi.useFakeTimers();
+  try {
+    const timestamps: number[] = [];
+    const pacedFile: MirrorFile = {
+      ...file,
+      item: 'https://paced-host.example/files/',
+      name: 'one.zip',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: URL | string, init?: RequestInit) => {
+        const url = input instanceof URL ? input : new URL(input);
+        if (url.hostname !== 'paced-host.example') return new Response(null, { status: 404 });
+        timestamps.push(Date.now());
+        return new Response(init?.method === 'HEAD' ? null : archive, {
+          status: 200,
+          headers: { 'content-length': String(archive.length), ...modified },
+        });
+      }),
+    );
+
+    const first = verifyPublisherFile(pacedFile, signal(), { minGapMs: 2_500 });
+    const second = verifyPublisherFile(pacedFile, signal(), { minGapMs: 2_500 });
+    const cancelled = new AbortController();
+    const third = verifyPublisherFile(pacedFile, cancelled.signal, { minGapMs: 2_500 });
+    cancelled.abort(new Error('abort-wait'));
+
+    await expect(third).rejects.toThrow('abort-wait');
+    await vi.advanceTimersByTimeAsync(2_500);
+    await expect(first).resolves.toEqual(pacedFile);
+    await expect(second).resolves.toEqual(pacedFile);
+
+    expect(timestamps).toHaveLength(2);
+    expect(timestamps[1]! - timestamps[0]!).toBeGreaterThanOrEqual(2_500);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('follows same-origin HTTPS redirects when acceptRedirects is enabled and rejects cross-origin redirects', async () => {
+  const target = 'https://redirect-host.example/final/soldiers%201.zip';
+  const redirectFile: MirrorFile = { ...file, item: 'https://redirect-host.example/start/' };
+  const requests: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: URL | string, init?: RequestInit) => {
+      const url = input instanceof URL ? input : new URL(input);
+      requests.push(`${init?.method ?? 'GET'} ${url.href}`);
+      if (url.hostname !== 'redirect-host.example') return new Response(null, { status: 404 });
+      if (url.pathname.startsWith('/start/')) {
+        return new Response(null, { status: 302, headers: { location: target } });
+      }
+      return new Response(init?.method === 'HEAD' ? null : archive, {
+        status: 200,
+        headers: { 'content-length': String(archive.length), ...modified },
+      });
+    }),
+  );
+
+  expect(await verifyPublisherFile(redirectFile, signal(), { acceptRedirects: true })).toEqual(
+    redirectFile,
+  );
+  expect(requests).toEqual([
+    'HEAD https://redirect-host.example/start/soldiers%201.zip',
+    `HEAD ${target}`,
+  ]);
+
+  const chunks: Uint8Array[] = [];
+  for await (const c of await openPublisherFile(redirectFile, signal(), {
+    acceptRedirects: true,
+  })) {
+    chunks.push(c);
+  }
+  expect(Buffer.concat(chunks).equals(archive)).toBe(true);
+
+  // Cross-origin redirect must still fail with SourceIdentityError.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      () => new Response(null, { status: 302, headers: { location: 'https://evil.example/x' } }),
+    ),
+  );
+  await expect(
+    verifyPublisherFile(redirectFile, signal(), { acceptRedirects: true }),
+  ).rejects.toThrow(SourceIdentityError);
+});
+
+it('pre-allocates and verifies exact byte length and MD5 in readExactBuffer (#55)', async () => {
+  async function* chunksOf(buf: Buffer, step: number) {
+    for (let i = 0; i < buf.length; i += step) yield buf.subarray(i, i + step);
+  }
+
+  const result = await readExactBuffer(
+    chunksOf(archive, 37),
+    archive.length,
+    'soldiers.zip',
+    signal(),
+  );
+  expect(result.buffer.equals(archive)).toBe(true);
+  expect(result.md5).toBe(md5(archive));
+
+  const empty = await readExactBuffer(chunksOf(Buffer.alloc(0), 1), 0, 'empty.bin', signal());
+  expect(empty.buffer.length).toBe(0);
+  expect(empty.md5).toBe('d41d8cd98f00b204e9800998ecf8427e');
+
+  await expect(
+    readExactBuffer(chunksOf(archive, 64), archive.length - 1, 'too-big.zip', signal()),
+  ).rejects.toThrow('exceeds reviewed size');
+
+  await expect(
+    readExactBuffer(chunksOf(archive, 64), archive.length + 1, 'too-short.zip', signal()),
+  ).rejects.toThrow('size did not match');
+
+  const aborted = new AbortController();
+  aborted.abort(new Error('stopped'));
+  await expect(
+    readExactBuffer(chunksOf(archive, 64), archive.length, 'aborted.zip', aborted.signal),
+  ).rejects.toThrow('stopped');
 });

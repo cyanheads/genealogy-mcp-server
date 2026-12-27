@@ -2,6 +2,7 @@
  * @fileoverview Bounded HTTPS requests for reviewed source files, with the errors and retries they share.
  * @module services/mirror/download
  */
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 /** Fatal change to the identity or layout of reviewed source data. */
@@ -110,4 +111,39 @@ export async function retryPause(
   if (attempt >= 2 || !isTransient(err)) throw err;
   const delayMs = err instanceof TransientSourceError ? err.retryAfterMs : undefined;
   await delay(delayMs ?? 1000 * 2 ** attempt, undefined, { signal });
+}
+
+/**
+ * Collect a byte stream into a single pre-allocated `Buffer.allocUnsafe(expectedBytes)` while
+ * computing its MD5 hex digest incrementally. Throws `SourceIdentityError` if total bytes exceed or
+ * fall short of `expectedBytes`, avoiding the 2x peak memory overhead of `Buffer.concat`.
+ */
+export async function readExactBuffer(
+  chunks: AsyncIterable<Uint8Array>,
+  expectedBytes: number,
+  name: string,
+  signal?: AbortSignal,
+): Promise<{ buffer: Buffer; md5: string }> {
+  signal?.throwIfAborted();
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0) {
+    throw new SourceIdentityError(`Invalid expected size for ${name}.`);
+  }
+  const buffer = Buffer.allocUnsafe(expectedBytes);
+  const hash = createHash('md5');
+  let offset = 0;
+  for await (const chunk of chunks) {
+    signal?.throwIfAborted();
+    if (chunk.byteLength === 0) continue;
+    if (offset + chunk.byteLength > expectedBytes) {
+      throw new SourceIdentityError(`Download exceeds reviewed size for ${name}.`);
+    }
+    buffer.set(chunk, offset);
+    hash.update(chunk);
+    offset += chunk.byteLength;
+  }
+  signal?.throwIfAborted();
+  if (offset !== expectedBytes) {
+    throw new SourceIdentityError(`Download size did not match reviewed size for ${name}.`);
+  }
+  return { buffer, md5: hash.digest('hex') };
 }

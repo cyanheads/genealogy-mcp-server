@@ -15,10 +15,41 @@ import type { MirrorFile } from './mirror-sources.js';
 
 const host = 'Internet Archive';
 
+const publicDomainMarkUrl = /^https?:\/\/creativecommons\.org\/publicdomain\/mark\/1\.0\/?$/;
+
+interface ReviewedPublicDomainItem {
+  /** Recorded legal basis for allowing an omitted or `null` `licenseurl` on this specific item. */
+  readonly basis: string;
+  /** Reviewed Internet Archive `metadata.publicdate` (YYYY-MM-DD), separate from dataset `as_of` in `file.date`. */
+  readonly publicDate: string;
+}
+
+/**
+ * Explicit per-item exemptions for reviewed Internet Archive public-domain items whose IA metadata
+ * omits `licenseurl` or sets it to `null`. All other items strictly require CC Public Domain Mark 1.0.
+ */
+const reviewedPublicDomainItems: ReadonlyMap<string, ReviewedPublicDomainItem> = new Map([
+  [
+    'DeathMasterFile',
+    {
+      publicDate: '2014-02-13',
+      basis: 'U.S. federal government work (17 U.S.C. § 105); May 2013 SSA Death Master File',
+    },
+  ],
+]);
+
 const archiveMetadata = z.object({
-  metadata: z.object({ identifier: z.string(), publicdate: z.string(), licenseurl: z.string() }),
+  metadata: z.object({
+    identifier: z.string(),
+    publicdate: z.string(),
+    licenseurl: z.string().nullable().optional(),
+  }),
   files: z.array(
-    z.object({ name: z.string(), size: z.string().optional(), md5: z.string().optional() }),
+    z.object({
+      name: z.string(),
+      size: z.string().nullable().optional(),
+      md5: z.string().nullable().optional(),
+    }),
   ),
   d1: z.string().optional(),
   d2: z.string().optional(),
@@ -67,6 +98,14 @@ async function archiveFetch(path: string, signal: AbortSignal, direct?: URL): Pr
   throw new SourceIdentityError('Internet Archive exceeded the redirect limit.');
 }
 
+function hasAcceptableLicense(
+  licenseUrl: string | null | undefined,
+  exemption: ReviewedPublicDomainItem | undefined,
+): boolean {
+  if (typeof licenseUrl === 'string') return publicDomainMarkUrl.test(licenseUrl);
+  return exemption !== undefined;
+}
+
 async function readItem(
   item: string,
   expected: readonly MirrorFile[],
@@ -78,21 +117,21 @@ async function readItem(
   if (!parsed.success)
     throw new SourceIdentityError(`Unexpected Internet Archive metadata for ${item}.`);
   const { metadata, files: actual, d1, d2, dir } = parsed.data;
-  if (
-    metadata.identifier !== item ||
-    !/^https?:\/\/creativecommons\.org\/publicdomain\/mark\/1\.0\/?$/.test(metadata.licenseurl)
-  ) {
+  const exemption = reviewedPublicDomainItems.get(item);
+  if (metadata.identifier !== item || !hasAcceptableLicense(metadata.licenseurl, exemption)) {
     throw new SourceIdentityError(
       `Internet Archive item identity or publication terms changed for ${item}.`,
     );
   }
+  const actualPublicDate = metadata.publicdate.slice(0, 10);
   return expected.map((file) => {
     const matches = actual.filter((candidate) => candidate.name === file.name);
     const candidate = matches[0];
-    const bytes = Number(candidate?.size);
+    const bytes = typeof candidate?.size === 'string' ? Number(candidate.size) : Number.NaN;
     const md5 = candidate?.md5;
+    const expectedPublicDate = exemption ? exemption.publicDate : file.date;
     if (
-      metadata.publicdate.slice(0, 10) !== file.date ||
+      actualPublicDate !== expectedPublicDate ||
       matches.length !== 1 ||
       !Number.isSafeInteger(bytes) ||
       bytes <= 0 ||
