@@ -2,7 +2,7 @@
 
 **Server:** @cyanheads/genealogy-mcp-server
 **Version:** 0.4.2
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.28`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
 **Engines:** Bun ≥1.5.0, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
@@ -32,7 +32,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ## Research and data handling
 
-- `src/index.ts` registers ten read-only tools. `docs/design.md` describes source contracts and `README.md` documents operator configuration.
+- `src/index.ts` registers twelve read-only tools. `docs/design.md` describes source contracts and `README.md` documents operator configuration.
 - Cite WikiTree contributor research and documentary publishers separately. Preserve source dates, roles, identifiers, and optional fields without inferring missing facts or merging people across providers.
 - Treat biographies, remarks, snippets, and transcriptions as third-party evidence. Keep raw WikiTree responses and search names out of logs. WikiTree is read live and stays outside the mirror.
 - The historical privacy policy applies to HTTP. Private stdio may explicitly opt out. Keep each operating mode on a compatible mirror snapshot. Apply field projection and historical policy before storage, counting, and paging.
@@ -59,7 +59,7 @@ Use `src/mcp-server/tools/definitions/get-profiles.tool.ts` as a read-only defin
 
 ### Record source
 
-A record source is one `RecordSource` (descriptor, page limit, event window, privacy flag) held by a `RecordProvider`, and every provider is listed in `src/services/genealogy/record-providers.ts`. The `source` enum, filter checks, `genealogy_find_person` fan-out, and the `sources`, `search_syntax`, and `limits` topics derive from that list, so a new source needs no change to a tool definition. `src/services/genealogy/records.ts` documents each field. A mirror source adds its files and layout signature to `mirror-sources.ts`, a projection or row reader to `project-row.ts`, and its limits to `mirror-provider.ts`.
+A record source is one `RecordSource` (descriptor, group, page limit, event window, privacy flag) held by a `RecordProvider`, and every provider is listed in `src/services/genealogy/record-providers.ts`. The `source` enum, filter checks, `genealogy_find_person` fan-out, and the `sources`, `search_syntax`, and `limits` topics derive from that list, so a new source needs no change to a tool definition. `src/services/genealogy/records.ts` documents each field. A mirror source adds its files and layout signature to `mirror-sources.ts`, a projection or row reader to `project-row.ts` (or custom hooks/dialects/readers via `register-sources.ts`), and its limits to `mirror-provider.ts`. After adding or changing a source, run `bun run sources:build` to regenerate `docs/sources.md` (a test fails while it is out of date), and update the README's source table if the source adds a place, a kind of record, or years.
 
 ### Server config
 
@@ -158,7 +158,7 @@ src/
   config/
     server-config.ts                    # Mirror enablement and path, transport-aware historical privacy policy
   services/
-    genealogy/                          # Discovery, provider registry and dispatch, shared schemas, name and date helpers
+    genealogy/                          # Discovery, record/profile matching, provider registry and dispatch, shared schemas, name and date helpers
     wikitree/                           # WikiTree transport and deadline, profile search and reads, privacy, pedigree walks
     open-archives/                      # Open Archives records, transcriptions, and reference lists
     socrata/                            # Indexes on Socrata portals (US, Canada, Australia, Catalonia) and their query builder
@@ -166,10 +166,19 @@ src/
     prov/                               # Public Record Office Victoria indexes
     queensland/                         # Queensland State Archives indexes
     odwb/                               # Belgian indexes on the Opendatasoft portal
-    mirror/                             # Mirror sources, downloads and CSV reading, SQLite snapshots, query worker, mirror CLI
+    mirror/                             # Mirror sources, CSV/JSON/BIFF8/ZIP readers, SQLite snapshots, query workers, mirror CLI
+      cape-colony/                      # Cape Colony CHDR tax, directory, emancipation, Voortrekker, runaway, and petition sources
+      enslaved/                         # Enslaved.org two-pass Wikibase dump reader and privacy resolver
+      germany/                          # CompGen German WWI casualty lists
+      nara/                             # NARA / Balch Institute German, Italian, and Russian passenger arrivals
+      new-south-wales/                  # Museums of History NSW deceased estates and convict indexes
+      romania/                          # Romanian Ministry of National Defence war-dead Excel workbooks
+      spain/                            # Gogora Basque Civil War fatality dataset
+      sweden/                           # Riksarkivet deaths, seafarers, soldiers, district courts, Östersund prison and hospital
+      us-ssdi/                          # US Social Security Death Index compact columnar store and query worker
   mcp-server/
-    tools/definitions/                  # 10 read-only tool definitions (*.tool.ts)
-tests/                                  # Provider, privacy, and mirror tests with fixtures (wikitree/, records/, mirror/)
+    tools/definitions/                  # 12 read-only tool definitions (*.tool.ts)
+tests/                                  # Provider, privacy, matching, and mirror tests with fixtures (wikitree/, records/, mirror/)
 ```
 
 See [docs/tree.md](./docs/tree.md) for the full layout.
@@ -273,6 +282,8 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run mirror:verify` | Verify the published snapshot's integrity and counts |
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
+| `bun run sources:build` | Regenerate `docs/sources.md` from the source registry |
+| `bun run sources:check` | Verify `docs/sources.md` is in sync (the test suite checks it too) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
 | `bun run release:github` | Create GitHub Release from an annotated tag — enforces `v<VERSION>: <subject>` title, attaches `.mcpb` bundle |
 
@@ -339,7 +350,7 @@ import { getMyService } from '@/services/my-domain/my-service.js';
 ## Checklist
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
-- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). Regex/length constraints: declare them plainly on a `readOnlyHint: true` tool, where the framework reads a refused `''` as unset; on a tool that writes, wrap the field in the `blankAsUnset` helper from `add-tool`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch

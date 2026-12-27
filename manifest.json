@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "genealogy-mcp-server",
   "version": "0.4.2",
-  "description": "Search WikiTree family trees, Open Archives records and transcriptions, and vital, burial, probate, and migration indexes from North America, Europe, and Australia via MCP. STDIO or Streamable HTTP.",
+  "description": "Research family history across WikiTree, Open Archives, and public birth, marriage, death, burial, military, court, and immigration records from Europe, Africa, the Americas, and Australia via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },
@@ -53,7 +53,7 @@
     "genealogy_withhold_living": {
       "type": "string",
       "title": "Withhold living-person records",
-      "description": "Withholds living people, and index entries from the last 100 years about people who may be living, such as births, marriages, and divorces. Only an explicit false over stdio turns it off.",
+      "description": "Withholds living people, marriages and divorces from the last 85 years, and births and other protected index entries from the last 100 years. Only an explicit false over stdio turns it off.",
       "default": "true",
       "required": false
     }

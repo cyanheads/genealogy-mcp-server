@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/genealogy-mcp-server",
-  "description": "Search WikiTree family trees, Open Archives, and vital, burial, probate, and migration indexes.",
+  "description": "Research family history across WikiTree, Open Archives, and vital, military, and migration records.",
   "repository": {
     "url": "https://github.com/cyanheads/genealogy-mcp-server",
     "source": "github"
@@ -43,7 +43,7 @@
         },
         {
           "name": "GENEALOGY_WITHHOLD_LIVING",
-          "description": "Withholds living people, and index entries from the last 100 years about people who may be living, such as births, marriages, and divorces. Only an explicit false over stdio turns it off.",
+          "description": "Withholds living people, marriages and divorces from the last 85 years, and births and other protected index entries from the last 100 years. Only an explicit false over stdio turns it off.",
           "format": "string",
           "isRequired": false,
           "default": "true"

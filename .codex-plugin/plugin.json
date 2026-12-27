@@ -1,7 +1,7 @@
 {
   "name": "genealogy-mcp-server",
   "version": "0.4.2",
-  "description": "Search WikiTree family trees, Open Archives records and transcriptions, and vital, burial, probate, and migration indexes from North America, Europe, and Australia via MCP. STDIO or Streamable HTTP.",
+  "description": "Research family history across WikiTree, Open Archives, and public birth, marriage, death, burial, military, court, and immigration records from Europe, Africa, the Americas, and Australia via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -17,6 +17,9 @@
     "wikitree",
     "open-archives",
     "vital-records",
+    "historical-records",
+    "military-records",
+    "immigration-records",
     "mcp",
     "mcp-server",
     "model-context-protocol",
@@ -31,8 +34,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "genealogy-mcp-server",
-    "shortDescription": "Search WikiTree family trees, Open Archives records and transcriptions, and vital, burial, probate, and migration indexes from North America, Europe, and Australia via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Search WikiTree family trees, Open Archives records and transcriptions, and vital, burial, probate, and migration indexes from North America, Europe, and Australia via MCP. STDIO or Streamable HTTP.",
+    "shortDescription": "Research family history across WikiTree, Open Archives, and public birth, marriage, death, burial, military, court, and immigration records from Europe, Africa, the Americas, and Australia via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Research family history across WikiTree, Open Archives, and public birth, marriage, death, burial, military, court, and immigration records from Europe, Africa, the Americas, and Australia via MCP. STDIO or Streamable HTTP.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": ["Read"],

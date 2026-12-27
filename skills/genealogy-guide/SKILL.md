@@ -1,56 +1,67 @@
 ---
 name: genealogy-guide
-description: Use genealogy_* tools to distinguish people with similar names, trace a WikiTree family, check a relationship against archival records, follow an emigrant between countries, or locate an Open Archives transcription.
+description: Use genealogy_* tools to pick between discovery and matching, resolve record and manifest identifiers, interpret privacy omissions, avoid place and spelling traps, trace WikiTree pedigrees, or read archival transcriptions.
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Scope
 
-Use this workflow when a claim needs both a person and evidence for an event or relationship. Public sources require no credentials. For a known profile or archival record, begin with its identifier. For an unknown person, begin with names and the dates, places, or relatives already established.
+Use this guide when connecting a person across WikiTree contributor research and documentary archives across Europe, Africa, the Americas, and Australia. Public live sources need no credentials; mirrored sources require an initialized local mirror. Start with an identifier when you have one, or with names, dates, places, or relatives when you do not.
 
 ## Identifiers
 
 | Evidence | Where to obtain the identifier |
 | --- | --- |
-| WikiTree profile | Copy the numeric `id`, the `wikitree_id` page name when supplied, or the canonical profile URL from a candidate returned by `genealogy_find_person` or `genealogy_search_profiles`. |
-| Open Archives indexed record | Copy the `record_id` from an Open Archives hit returned by `genealogy_find_person` or `genealogy_search_records`. The canonical Open Archives record URL also works. Preserve the identifier's case. |
-| Swedish birth or marriage entry | Copy the `record_id` (`riksarkivet:ID`) or the register URL from a `se_births` or `se_marriages` row. |
-| Slave ship voyage | Copy `voyage_id` from an `african_names` row to list everyone recorded from that voyage. |
+| WikiTree profile | Copy the numeric `id`, `wikitree_id` page name, or canonical profile URL from `genealogy_find_person`, `genealogy_search_profiles`, or `genealogy_match_profiles`. |
+| Open Archives record | Copy `record_id` (`archive_code:identifier`) or the canonical record URL from `genealogy_find_person`, `genealogy_search_records`, or `genealogy_match_records`. Preserve identifier case. |
+| Swedish birth or marriage entry | Copy `record_id` (`riksarkivet:ID`) or the register URL from a `se_births` or `se_marriages` row. |
+| Mirrored Swedish court case | Copy `record_id` (`se_medelstad_court:<Loepnr>` or `se_vastra_harad_court:<Paragraf.Id>`) from `se_medelstad_court` or `se_vastra_harad_court` and pass it to `genealogy_get_record`. |
+| NARA passenger manifest | Copy `manifest_id` from a `us_german_arrivals`, `us_italian_arrivals`, or `us_russian_arrivals` row to list everyone on that ship manifest without a name. |
+| Slave ship voyage | Copy `voyage_id` from an `african_names` row to list everyone recorded from that voyage without a name. |
 | Open Archives transcribed page | Copy the opaque `id` or public page URL from `genealogy_search_transcriptions`. |
-| Other indexes | Use the collection link and published reference from the row as the citation. The search row contains the available record. |
+| Other indexes | Use the row's collection URL and published reference as the citation; the search row holds the full available record. |
 
-Keep the source with each identifier. To link a profile to an archival record, compare the people and facts in the sources.
+Keep the source with every identifier. `genealogy_match_profiles` accepts Open Archives and `riksarkivet:ID` records only, not mirrored Swedish court IDs.
 
 ## Gates
 
-- Before selecting a candidate, compare the dates, places, `birth_surname`, `data_status`, parent certainty (`father_status` / `mother_status`), and named relatives. Keep plausible candidates separate when those clues leave a tie. Read the person's role on each record before treating the event as theirs, and preserve the precision of the source dates.
-- Before reporting an index miss, check its geography, available years, filters and readiness under `topic: "sources"` in `genealogy_list_reference` (pass `filter` to list one country by code or name, or to narrow by source ID, kind, or publisher). Check the discovery outcome and its applied filters. `skipped` and `unavailable` indicate searches that could not supply matches. A successful empty result establishes what was visible under the applied filters and privacy policy. Most indexes cover one region, office or span, and the source description names its gaps.
-- Before treating a hit as the name searched, read the recorded name and the notices. Some sources also return aliases, related spellings, word stems, or names that only sound alike, and list the exact ones first.
-- Before drawing a kinship conclusion from an empty comparison, check the generation limit and `open_end_count_a` and `open_end_count_b`. Withheld or unknown parent links leave those branches unresolved. List them with `include_open_ends: true`, or inspect one branch with `genealogy_get_relatives`.
+- **Distinguish identity before merging.** Compare dates, places, `birth_surname`, `data_status`, parent certainty (`father_status` / `mother_status`), and named relatives; keep ties separate. Matching tools return deterministic ordering without scores or percentages — inspect `comparison`, `conflicts_count`, and `adds` rather than assuming rank 1 is the same person.
+- **Check coverage before calling a miss.** Query `genealogy_list_reference` (`topic: "sources"`, with `filter` for a country code, country name, ID, kind, or publisher) and read `applied_filters`, `notices`, and per-source statuses (`skipped` and `unavailable` are non-results). Most indexes cover one office, region, or span.
+- **Interpret privacy omissions accurately.** Under the default historical privacy policy (always active over HTTP; lifted only by explicit `GENEALOGY_WITHHOLD_LIVING=false` on local stdio):
+  - Historical marriages and divorces cut off at 85 years (`current_utc_year - 85`, 1941 in 2026); births and other protected indexes cut off at 100 years (`current_utc_year - 101`, 1925 in 2026), dropping undated rows.
+  - WikiTree returns only profiles with deceased evidence (`IsLiving=0` or explicit death date/decade). Tree links and walks require `Privacy >= 35`; profiles below 50 carry `privacy_limited: true`.
+  - `va_gravesites` family burial rows return the veteran's name and `veteran_death_date` only when an unambiguous deceased `Veteran (Self)` record matches the same cemetery, section, site, and niche; otherwise the veteran's name is omitted with a notice.
+  - `mn_deaths` includes parents only for decedents born at least 85 years ago (1941 or earlier in 2026) and includes a spouse only when marital status is widowed.
+  - `enslaved_org` withholds potentially living people in its three post-cutoff datasets (CSI Dixie, Black Virginians in Blue, Take Them In Families) and scrubs them from relatives' links.
+  - `us_ssdi` never stores or returns SSNs; `issuing_state` comes from pre-June-25-2011 area prefixes only, is omitted for unassigned/randomized ranges and births from 2011-06-25 on, and can be non-geographic on 2011–2013 adult deaths with newly issued SSNs.
+- **Guard against spelling expansion and cross-source overlap.** Read recorded names and notices: some sources return aliases, inline `{korr.: ...}` corrections (`de_ww1_casualties`), bracketed variants (`es_basque_civil_war`), word stems (`vic_*`), or sound-alike/consonant leads (`african_names`). `enslaved_org`'s SlaveVoyages subset overlaps `african_names` (flagged in `details.overlaps_source`). On `za_cape_emancipation`, `claim_compensation` is awarded per claim, not per person — never sum across rows.
+- **Check pedigree gaps before stating kinship.** In `genealogy_find_common_ancestors`, check the generation limit, `open_end_count_a` / `open_end_count_b`, `relationships` (`sharing: "undetermined"` marks an open end; `link_qualifications` flags `non_biological` or `uncertain` steps), and `pedigree_collapse` (`lines_from_a` / `lines_from_b`) when a shared ancestor connects by multiple lines.
 
 ## Workflows
 
-### Trace a family
+### Pick discovery vs matching
 
-Start with `genealogy_find_person` when the evidence could be in several sources. Discovery interprets a place as a birth location in WikiTree and as an event place or an index-specific place in archival records. A country filter scopes record sources. Discovery returns up to `limit` matches per source, 5 by default and 10 at most. To read further in one source, pass its `applied_filters` with its `next_offset` as `offset` to `genealogy_search_profiles` or `genealogy_search_records`. If discovery is too broad, use `genealogy_search_profiles` with known parents or distinct birth and death locations.
+- Use `genealogy_find_person` for broad initial discovery across WikiTree and eligible indexes. Narrow by country, record groups (`kinds`), source IDs, or explicit event years; filtered calls raise the per-source cap up to 100 divided across active sources (10 unfiltered). Continue one source in `genealogy_search_profiles` or `genealogy_search_records` using its `applied_filters` and `next_offset`.
+- Use `genealogy_match_records` when you already have a WikiTree profile ID or structured person facts and want field-by-field comparisons (`agrees`, `conflicts`, `not_recorded`), `adds`, cross-archive `duplicate_records`, relative-paired Open Archives queries, and biography `already_cited` status (in ID mode).
+- Use `genealogy_match_profiles` when you have an Open Archives or Swedish birth/marriage `record_id` and want to match its named people to WikiTree profiles with verified parent-child and spousal `family_corroboration`. Witness and official roles are skipped by default (`skipped_persons`); Swedish `witnessOfBaptism` prose is always skipped.
 
-After choosing a candidate, read the profile with `genealogy_get_profiles` and inspect its family with `genealogy_get_relatives`. For two resolved candidates, `genealogy_find_common_ancestors` compares their visible pedigrees. `nearest` holds the closest shared ancestors on every page along with their shortest published `line_from_a` and `line_from_b` descent steps (and `link_status` certainty), `common_total` counts all shared ancestors, and `common` pages the full list nearest first, continued with `next_offset`. Use the generation distances and descent lines to describe the reported connection, then inspect each branch and seek evidence for the connecting relationships.
+### Trace a WikiTree family
 
-### Verify an event or relationship
+Read chosen candidates with `genealogy_get_profiles` (batched up to 100) and inspect parents, marriages, or branches with `genealogy_get_relatives`. Compare two resolved profiles with `genealogy_find_common_ancestors`: `nearest` and `relationships` are complete on every page, while `common` pages all shared ancestors nearest first. List unresolved parent slots with `include_open_ends` or inspect one branch in `genealogy_get_relatives`.
 
-Choose an index that covers the event and place, then use `genealogy_search_records` to follow up on the discovery result or search the event directly. Sources that record a birth date or an age also accept `birth_year_from` and `birth_year_to` alongside event years, which separates namesakes better than an event year does. For Open Archives, try a paired-name expression such as `A & B` when both people may appear in the same record, and note that Open Archives matches archive place spellings literally (for example, `'s-Gravenhage` rather than `Den Haag`). Read the hit with `genealogy_get_record` and compare the named people, their roles, `age`, `profession`, `residence`, `remarks`, and the recorded relationships. A source citation (`book`, `document_number`, `folio`, `registry_number`) and the record or collection link let readers check the claim.
+### Query places, patronymics, and full records
 
-### Follow an emigrant or a sparse name
+- **New York place trap:** On `ny_deaths_pre1957`, passing `New York` filters to literal New York entries (with a notice); pass `NY` or omit the place filter to search all of New York State. On NYC indexes (`nyc_births`, `nyc_marriages`, `nyc_deaths`), `New York`, `New York City`, or `NYC` searches all five boroughs with a notice, while a nameless certificate lookup requires one specific borough and a single year.
+- **Regional place conventions:** Open Archives matches literal archive spellings (`'s-Gravenhage`, not `Den Haag`). `us_ssdi` matches the pre-June-25-2011 SSN `issuing_state` (state, territory, Railroad Retirement Board, or Enumeration at Entry), not place of death. `de_ww1_casualties` matches German `Ort` and `{korr.: ...}` corrections (the first 19 issues, pages 1–106, carry no date). `ro_war_dead` folds Romanian diacritics (`ă/â/î/ș/ț/ş/ţ`) and matches cemetery or campaign localities; many lists lack years. `za_cape_*` strips `Cape Colony`, `Cape of Good Hope`, and `South Africa` and matches districts, wards, farms, or origins.
+- **Swedish registers and court books:** `se_births` names children without surnames, so surname queries match the father (and patronymics such as `Nilsson` or `Nilsdotter` expand to the stem); search a parent's children via `relation_type`. Women usually kept their own patronymic after marriage. `se_births` and `se_marriages` respell common plain words to `å`, `ä`, and `ö` with a notice, while other places still need Swedish letters. Follow `se_medelstad_court:<Loepnr>` and `se_vastra_harad_court:<Paragraf.Id>` hits into `genealogy_get_record` for the full multi-person court case.
 
-Pair the two ends of a move: a departure, birth or marriage in one country and an arrival, naturalization or death in the other. Set `country` in `genealogy_find_person` to search one end at a time. Passenger lists often give an initial or a title such as MRS in place of a given name, so search those by `last_name` with a birth year or `ship`, then compare the age, ship and month. A probate or inquest file at the destination can name the place of residence that the passenger list lacks.
+### Follow an emigrant or ship manifest
 
-Swedish parish registers name a child without a surname. On `se_births`, `last_name` matches the father, and `relation_type` father or mother finds the children of one parent. Women usually kept their own patronymic after marriage, so search a wife under it.
+Pair origin records with destination arrivals (`us_german_arrivals`, `us_italian_arrivals`, `us_russian_arrivals`, `vic_*`, `qld_immigration`). Passenger lists often record only an initial or title (`MRS`), so search by surname with a birth year or ship, then compare age, ship, and month. On the three NARA indexes, copy `manifest_id` to read everyone traveling together on that manifest; on `african_names`, copy `voyage_id`.
 
-### Find text on an archival page
+### Search archival transcriptions
 
-If the name index yields little or you already know the collection, use `genealogy_search_transcriptions` to search page text. Try a distinctive phrase or spelling variant, or use `query: "*"` (without year filters) to browse complete `facets` counts at the archive, collection, or inventory level and list pages in an inventory. Narrow first by archive, then by collection and inventory as known. Record year filters refer to the event, while transcription year filters refer to the inventory span. If the transcription search reaches its result window, narrow the search and restart at the first page. Open a hit with `genealogy_get_transcription` and compare the transcription with the linked scan when the reading matters and a scan is available.
-
-Use the `search_syntax` topic in `genealogy_list_reference` for source-specific name matching, wildcards, phonetics and phrase syntax.
+Use `genealogy_search_transcriptions` when name indexes miss or a collection is known. Narrow by archive code, then collection, then inventory using `facets`; send `query: "*"` without year filters to read full browse counts or list an inventory in page order. Record year filters target the event, whereas transcription year filters target the inventory span. Read hits in full with `genealogy_get_transcription`, and consult `genealogy_list_reference` (`topic: "search_syntax"`) for source-specific syntax.
