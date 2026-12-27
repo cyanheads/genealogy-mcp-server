@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineMirror } from '@cyanheads/mcp-ts-core/mirror';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import {
-  archiveSync,
-  verifiedFileStats,
-  verifyArchiveMetadata,
-} from '../../src/services/mirror/archive-ingest.js';
 import { sourceStore } from '../../src/services/mirror/mirror-store.js';
+import {
+  mirrorSync,
+  verifiedFileStats,
+  verifySourceFiles,
+} from '../../src/services/mirror/mirror-sync.js';
 import { csv, installFixtureSignatures } from './archive-fixture.js';
 
 let restoreSignatures: () => unknown;
@@ -80,9 +80,7 @@ it.each([
   }
   const fetch = vi.fn(() => Response.json(response));
   vi.stubGlobal('fetch', fetch);
-  await expect(verifyArchiveMetadata([file], signal())).rejects.toThrow(
-    /identity|terms|file metadata/,
-  );
+  await expect(verifySourceFiles([file], signal())).rejects.toThrow(/identity|terms|file metadata/);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -94,7 +92,7 @@ it.each([
 ])('rejects an unreviewed redirect without contacting it', async (location) => {
   const fetch = vi.fn(() => new Response(null, { status: 302, headers: { location } }));
   vi.stubGlobal('fetch', fetch);
-  const generator = archiveSync([identity(oneRow)], 'death')({ mode: 'init', signal: signal() });
+  const generator = mirrorSync([identity(oneRow)], 'death')({ mode: 'init', signal: signal() });
   await expect(generator.next()).rejects.toThrow(/redirected/);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
@@ -124,7 +122,7 @@ it('follows an exact HTTPS storage redirect and recognizes a split BOM', async (
     return new Response(stream);
   });
   vi.stubGlobal('fetch', fetch);
-  const gen = archiveSync([identity(body)], 'death')({ mode: 'init', signal: signal() });
+  const gen = mirrorSync([identity(body)], 'death')({ mode: 'init', signal: signal() });
   const first = await gen.next();
   expect(first.value).toMatchObject({
     records: [{ id: '0:000000000001', body: expect.stringContaining('Fixture Person') }],
@@ -146,7 +144,7 @@ it('rejects a reordered reviewed header and never reports row data from parse er
       'fetch',
       vi.fn(() => new Response(body)),
     );
-    const gen = archiveSync([identity(body)], 'death')({ mode: 'init', signal: signal() });
+    const gen = mirrorSync([identity(body)], 'death')({ mode: 'init', signal: signal() });
     const result = gen.next();
     await expect(result).rejects.toHaveProperty('message', `${message} for fixture main.csv.`);
     await expect(result).rejects.not.toHaveProperty('cause');
@@ -171,7 +169,7 @@ it('retains the row cursor across an interruption and rehashes the entire file b
     const fetch = vi.fn(() => new Response(body));
     vi.stubGlobal('fetch', fetch);
     const interruption = new AbortController();
-    const sourceSync = archiveSync([file], 'death');
+    const sourceSync = mirrorSync([file], 'death');
     const first = defineMirror({
       name: 'va_birls',
       store,
@@ -216,4 +214,30 @@ it('retains the row cursor across an interruption and rehashes the entire file b
     await store.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it('checks the row count an African Names file states on its last line (#69)', async () => {
+  const person = ['1', 'Ojoe', '', '3012', 'Vingador', '1828', 'Lagos, Onim', 'Freetown'];
+  const load = async (lastLine: string) => {
+    const body = csv('african_names', [person, ['2', ...person.slice(1)]]) + lastLine;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Response(body)),
+    );
+    const file = {
+      ...identity(body),
+      source: 'african_names',
+      item: 'https://publisher.test/files/',
+      layout: 'african_names' as const,
+    };
+    const pages = mirrorSync([file], 'slave ship register')({ mode: 'init', signal: signal() });
+    return (await pages.next()).value;
+  };
+  expect(await load('"The number of total records: 2"\r\n')).toMatchObject({
+    checkpoint: '01/[{"input":2,"accepted":2}]',
+  });
+  const mismatch = 'The stated row count did not match for fixture main.csv.';
+  await expect(load('"The number of total records: 3"\r\n')).rejects.toThrow(mismatch);
+  await expect(load('')).rejects.toThrow(mismatch);
+  await expect(load('"Anything else"\r\n')).rejects.toThrow('Unexpected CSV column count');
 });

@@ -5,7 +5,8 @@ import {
   layoutSignatures,
   selectMirrorFiles,
 } from '../../src/services/mirror/mirror-sources.js';
-import { nameTokens, projectRow } from '../../src/services/mirror/project-row.js';
+import { nameTokens } from '../../src/services/mirror/name-tokens.js';
+import { projectRow } from '../../src/services/mirror/project-row.js';
 
 type Case = {
   kind?: string;
@@ -42,7 +43,10 @@ const mn: Case = {
   },
 };
 
-const examples: Record<Layout, Case> = {
+/** The other layouts have their own readers, tested in sweden.test.ts and named-indexes.test.ts. */
+type ColumnLayout = Exclude<Layout, 'african_names' | `nsw_${string}` | `se_${string}`>;
+
+const examples: Record<ColumnLayout, Case> = {
   birls_main: {
     fields: {
       SSN: 'WITHHELD-ADMIN',
@@ -266,32 +270,33 @@ const examples: Record<Layout, Case> = {
   },
 };
 
-it.each(Object.entries(layoutSignatures).map(([layout]) => layout as Layout))(
-  'projects only reviewed fields in %s',
-  (layout) => {
-    const { fields, person, year, details = {}, place, kind = 'death', role } = examples[layout];
-    const projected = projectRow(layout, kind, { ...fields, admin: 'WITHHELD-ADMIN' });
-    expect(projected).toMatchObject({
-      first: '657661',
-      last: '6e6f727468',
-      record: { record_type: kind, event_date: { year } },
-    });
-    expect(projected?.record.persons).toEqual([
-      { name: person, role: role ?? (kind === 'birth' ? 'child' : 'decedent') },
-      ...(layout === 'sd'
-        ? [
-            { name: 'Marie West', role: 'mother' },
-            { name: 'John North', role: 'father' },
-          ]
-        : []),
-    ]);
-    expect(projected?.record.event_place).toBe(place);
-    expect(projected?.record.details).toEqual(details);
-    expect(JSON.stringify(projected)).not.toContain('WITHHELD-ADMIN');
-    if (layout === 'ny')
-      expect(projected?.record.event_date).toEqual({ raw: '1899-Feb.-31', year: 1899 });
-  },
-);
+it.each(
+  Object.keys(layoutSignatures).filter(
+    (layout): layout is ColumnLayout => !/^(?:african_names$|nsw_|se_)/u.test(layout),
+  ),
+)('projects only reviewed fields in %s', (layout) => {
+  const { fields, person, year, details = {}, place, kind = 'death', role } = examples[layout];
+  const projected = projectRow(layout, kind, { ...fields, admin: 'WITHHELD-ADMIN' });
+  expect(projected).toMatchObject({
+    first: '657661',
+    last: '6e6f727468',
+    record: { record_type: kind, event_date: { year } },
+  });
+  expect(projected?.record.persons).toEqual([
+    { name: person, role: role ?? (kind === 'birth' ? 'child' : 'decedent') },
+    ...(layout === 'sd'
+      ? [
+          { name: 'Marie West', role: 'mother' },
+          { name: 'John North', role: 'father' },
+        ]
+      : []),
+  ]);
+  expect(projected?.record.event_place).toBe(place);
+  expect(projected?.record.details).toEqual(details);
+  expect(JSON.stringify(projected)).not.toContain('WITHHELD-ADMIN');
+  if (layout === 'ny')
+    expect(projected?.record.event_date).toEqual({ raw: '1899-Feb.-31', year: 1899 });
+});
 
 it.each(['', 'around 1920', '1920-02-30', '1926', '2022-02-14'])(
   'withholds an Ohio birth with an unknown, invalid, or recent date %j',

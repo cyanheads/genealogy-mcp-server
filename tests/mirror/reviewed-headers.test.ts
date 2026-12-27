@@ -1,8 +1,8 @@
 /** @fileoverview Reviewed Archive headers exercised through the real signature and projection path. */
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { archiveSync } from '../../src/services/mirror/archive-ingest.js';
 import { type MirrorFile, mirrorFiles } from '../../src/services/mirror/mirror-sources.js';
+import { mirrorSync } from '../../src/services/mirror/mirror-sync.js';
 
 import { minnesota2016Header, minnesota2020Header } from './minnesota-headers.js';
 
@@ -14,7 +14,7 @@ function download(file: MirrorFile, body: Buffer) {
     vi.fn(() => new Response(new Uint8Array(body))),
   );
   const sample = { ...file, bytes: body.length, md5: createHash('md5').update(body).digest('hex') };
-  const sync = archiveSync([sample], 'death');
+  const sync = mirrorSync([sample], 'death');
   return sync({ mode: 'init', signal: new AbortController().signal });
 }
 
@@ -91,6 +91,6 @@ it('rejects quote syntax at the start of a Vermont field even when raw row width
   const gen = download(file, Buffer.from(`${vermontHeader}\r\n${row}\r\n`));
   await expect(gen.next()).rejects.toHaveProperty(
     'message',
-    `Unexpected quoted Vermont CSV field in ${file.name}.`,
+    `Unexpected quoted CSV field in ${file.name}.`,
   );
 });

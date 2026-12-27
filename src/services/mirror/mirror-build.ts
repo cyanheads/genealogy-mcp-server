@@ -9,12 +9,7 @@ import { join } from 'node:path';
 import { defineMirror, openSqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '../../config/server-config.js';
-import {
-  ArchiveIdentityError,
-  archiveSync,
-  verifiedFileStats,
-  verifyArchiveMetadata,
-} from './archive-ingest.js';
+import { SourceIdentityError } from './download.js';
 import {
   mirrorRoot,
   nameIndexVersion,
@@ -37,6 +32,7 @@ import {
   selectMirrorFiles,
 } from './mirror-sources.js';
 import { collapseBirls, sourceStore, verifyStore } from './mirror-store.js';
+import { mirrorSync, verifiedFileStats, verifySourceFiles } from './mirror-sync.js';
 import { protectedSource } from './project-row.js';
 import { lockSnapshot } from './snapshot-lock.js';
 
@@ -55,7 +51,7 @@ async function buildSource(
     const mirror = defineMirror({
       name: descriptor.id,
       store,
-      sync: archiveSync(files, descriptor.kind, cutoff),
+      sync: mirrorSync(files, descriptor.kind, cutoff),
       syncLeaseTtlMs: 600_000,
     });
     if (!(await mirror.ready())) await mirror.runSync({ mode: 'init', signal });
@@ -69,7 +65,7 @@ async function buildSource(
       counts.some((file) => file.input < file.accepted) ||
       total + (overlap?.collapsed ?? 0) !== accepted
     ) {
-      throw new ArchiveIdentityError(
+      throw new SourceIdentityError(
         `Record totals did not reconcile with verified inputs for ${descriptor.id}.`,
       );
     }
@@ -144,7 +140,7 @@ function snapshotMatches(
   );
 }
 
-/** Validate upstream metadata and publish all 12 verified, locally searchable stores together. */
+/** Validate upstream metadata and publish every verified, locally searchable store together. */
 export async function buildMirror(
   mode: 'init' | 'refresh',
   signal: AbortSignal,
@@ -165,7 +161,7 @@ export async function buildMirror(
       return active.manifest;
     }
 
-    const mirrorFiles = await verifyArchiveMetadata(
+    const mirrorFiles = await verifySourceFiles(
       selected,
       signal,
       mode === 'refresh' || active !== undefined,
@@ -244,8 +240,7 @@ export async function buildMirror(
         );
       }
     } catch (err) {
-      if (err instanceof ArchiveIdentityError)
-        await rm(directory, { recursive: true, force: true });
+      if (err instanceof SourceIdentityError) await rm(directory, { recursive: true, force: true });
       throw err;
     }
     signal.throwIfAborted();
@@ -269,7 +264,7 @@ export async function buildMirror(
   }
 }
 
-/** Verify the active generation's local SQLite stores without modifying the active pointer. */
+/** Verify every published SQLite store, then fail if a source has not been built. */
 export async function verifyMirror(signal: AbortSignal): Promise<Snapshot> {
   const root = mirrorRoot();
   using pin = existsSync(root) ? await lockSnapshot(root, 'read', signal) : undefined;
@@ -283,6 +278,12 @@ export async function verifyMirror(signal: AbortSignal): Promise<Snapshot> {
     } finally {
       await store.close();
     }
+  }
+  const missing = mirrorSources.filter(({ id }) => !Object.hasOwn(active.manifest.sources, id));
+  if (missing.length > 0) {
+    throw new Error(
+      `Mirror sources not built yet: ${missing.map(({ id }) => id).join(', ')}. Run mirror:init to build them.`,
+    );
   }
   return active.manifest;
 }

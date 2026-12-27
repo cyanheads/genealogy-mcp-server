@@ -6,6 +6,7 @@ import type { SourceDescriptor } from '../genealogy/records.js';
 
 /** SHA-256 of the JSON array of the parsed headings, after CSV quote and BOM handling. */
 export const layoutSignatures = {
+  african_names: '485b762db89ccb4aa43229b3f001f34db9be2c1a01c8672d2e6025ffea9b220d',
   birls_main: '0e921c96fc219d9a9462b0f56a9f202f862b13cd56f3ec64c3f95cdfe10ca234',
   birls_update: '4c97b85642b7e098164e8ce60369e86235110a7c9a63bd66af7dfe7920be15ce',
   ny: 'f29c98216221f5f024267d192c9d0e2413c535170971d744b444c6e0b5372f23',
@@ -27,20 +28,43 @@ export const layoutSignatures = {
   mo_full: '26fa2e4558fa4b3af6cbea3e1aa51a6b1d407a46bcb35e95d85be68b7279dfca',
   mo_2020: '7449ac0f8985082125d498868f8049d126cf251edd3ab80563cfe680de5837c6',
   mo_recent: '702f663e054067d2f1800002a356c3b523bd2f73f4e8090a482c3aa17a756eb5',
+  nsw_convict: '2548dfaf7c8833d21354806d36970c90b51e76f8f768aa3cd8303a871255215f',
+  nsw_estate: '88f6ce1818d4f1e08681d7bd577ac0b74a3c3f05b06d22e9c9ea463e336e0731',
+  se_death: '789a97192cb150a9444798c33ef72230eee776034956969dc0c7b20f51bb612c',
+  se_seafarer_enrolment: '4b0a79fdfc6c1ea21a09f1d96ec9ce62b574c29b416310b1d0e450d7aa1d74d9',
+  se_seafarer_voyage: '88c8d4a69840253a9d25f776027521caa9c62aec405d21dd005498db4cea8ac7',
+  se_soldier: '80b519297708802883866ed4ac1c54d4151c1af54874752cae6b4c78c79dc561',
 } as const;
 
 export type Layout = keyof typeof layoutSignatures;
 
 export interface MirrorFile {
   bytes: number;
+  /**
+   * Publication date of the Internet Archive item, or the date the publisher last changed the file. When
+   * the publisher states no date, the day the file was reviewed.
+   */
   date: string;
+  /** Internet Archive item, or the `https://` folder on the publisher's own site that holds the file. */
   item: string;
   layout: Layout;
   md5: string;
+  /** Members of a zip archive to read, in order. Each starts with the layout's reviewed header. */
+  members?: readonly string[];
   name: string;
+  /** The publisher's page about the data, when the folder in `item` can't be opened. */
+  page?: string;
   source: string;
   startYear?: number;
 }
+
+/** Whether an item is a folder on a publisher's site instead of an Internet Archive item. */
+export const isPublisherItem = (item: string) => item.startsWith('https://');
+
+/** The page a reader can open for a file. */
+export const filePage = ({ item, page }: { item: string; page?: string | undefined }) =>
+  page ??
+  (isPublisherItem(item) ? item : `https://archive.org/details/${encodeURIComponent(item)}`);
 
 function release(
   source: string,
@@ -57,6 +81,28 @@ function release(
     md5,
     layout,
     ...(startYear !== undefined && { startYear }),
+  }));
+}
+
+const riksarkivet = 'https://filer.riksarkivet.se/registerdata';
+
+/** Files the New South Wales open data portal keeps in a folder of their own, listed on the dataset's page. */
+function newSouthWales(
+  source: string,
+  layout: Layout,
+  dataset: string,
+  files: readonly (readonly [resource: string, name: string, bytes: number, md5: string])[],
+): MirrorFile[] {
+  const page = `https://data.nsw.gov.au/data/dataset/${dataset}`;
+  return files.map(([resource, name, bytes, md5]) => ({
+    source,
+    item: `${page}/resource/${resource}/download/`,
+    page,
+    name,
+    date: '2016-10-27',
+    bytes,
+    md5,
+    layout,
   }));
 }
 
@@ -412,6 +458,112 @@ export const mirrorFiles: MirrorFile[] = [
       2211580,
       '8dfd77d3212823f388df5ff0fb1637c3',
       'mo_recent',
+    ],
+  ]),
+  {
+    source: 'se_deaths',
+    item: `${riksarkivet}/DDS/Doda/`,
+    name: 'Doda_csv.zip',
+    date: '2024-06-19',
+    bytes: 46_487_203,
+    md5: '729f72815e2b401f959a258c4fe7d80b',
+    layout: 'se_death',
+    members: [
+      'Doda_Blekinge.csv',
+      'Doda_Gotland.csv',
+      'Doda_Halland.csv',
+      'Doda_Jamtland.csv',
+      'Doda_Kristianstad.csv',
+      'Doda_Malmohus.csv',
+      'Doda_Vasternorrland.csv',
+    ],
+  },
+  // Enrolments come first because each one describes a person, and voyages repeat them.
+  ...(
+    [
+      ['se_seafarer_enrolment', 'csv/Matrikel.csv'],
+      ['se_seafarer_voyage', 'csv/Liggare.csv'],
+    ] as const
+  ).map(([layout, member]) => ({
+    source: 'se_seafarers',
+    item: `${riksarkivet}/Sj%C3%B6manshus/csv/`,
+    name: 'csv.zip',
+    date: '2022-09-12',
+    bytes: 29_446_537,
+    md5: '48816702a32e60ac45486791e3a90692',
+    layout,
+    members: [member],
+  })),
+  {
+    source: 'se_soldiers',
+    item: `${riksarkivet}/F%C3%A4ltj%C3%A4gare/`,
+    name: 'faeltjaegare_csv.zip',
+    date: '2024-11-28',
+    bytes: 2_067_103,
+    md5: 'fab42dbf876fb70299c17dc09175c4b0',
+    layout: 'se_soldier',
+    members: ['FAELJAEGARE.csv'],
+  },
+  {
+    source: 'african_names',
+    item: 'https://legacy.slavevoyages.org/documents/download/',
+    page: 'https://legacy.slavevoyages.org/resources/names-database',
+    name: 'AfricanNamesDatabase.csv',
+    date: '2026-12-26',
+    bytes: 6_817_601,
+    md5: 'eed96fd71c4ab04fc1f6d6ff22d0ba6c',
+    layout: 'african_names',
+  },
+  ...newSouthWales('nsw_estates', 'nsw_estate', '5d45437c-d07a-4977-95ab-e53fb86f02c1', [
+    [
+      '7ea09383-b884-4458-885a-6fab1fc4c209',
+      'deceased-estates.csv',
+      19_107_759,
+      '9e9fdaf4873ebe917d6f5490bd1d6c14',
+    ],
+  ]),
+  ...newSouthWales('nsw_convicts', 'nsw_convict', 'acdd01d0-d700-465c-a183-735c4f139ca0', [
+    [
+      '386608d7-a103-4440-adb7-adae2f8928db',
+      'tickets-of-leave-1810-75.csv',
+      5_903_411,
+      'd123b6572eb1629926a7caa932c1b9ec',
+    ],
+    [
+      '07fb0a86-e7d6-4023-9033-c6ec50b077d5',
+      'certificates-of-freedom-1823-69.csv',
+      4_301_326,
+      'a9ca402d2ae397c3ebefdbabf78c6586',
+    ],
+    [
+      'c3d46577-7ede-4ed0-96cb-9877af4727a2',
+      'pardons-1791-1825-and-1837-47.csv',
+      1_590_851,
+      'bc6c2a5f44420bd18aad9ebaeb87b18d',
+    ],
+    [
+      '128a859e-120f-43e2-8f9f-9aadc05b8745',
+      'tickets-of-leave-passports-1835-69.csv',
+      1_925_472,
+      '8ad2c083a83500c3dca96afba1caf392',
+    ],
+    [
+      '82b8128f-b0cf-44ef-b6c5-f4762688b000',
+      'tickets-of-leave-certificates-of-emancipation-pardons-1810-19.csv',
+      323_557,
+      '61311d4665a6144bda26e073bf73a3df',
+    ],
+    [
+      '4cbdcbe0-e51f-41a1-ae44-25a16c2e06bc',
+      'bank-accounts-1837-70.csv',
+      128_787,
+      '30ec140e406f88e577b8e0a04619f59d',
+    ],
+    [
+      'bd235c5d-0690-441f-ad62-a5fa4eaa3761',
+      'tickets-of-exemption-from-govt-labor-1827-32.csv',
+      147_935,
+      '600bbe1bf90d7690bad6efa1dcd6269b',
     ],
   ]),
 ];
@@ -873,5 +1025,130 @@ export const mirrorSources: SourceDescriptor[] = [
     filters: ['first_name', 'last_name', 'year_from', 'year_to'],
     access: 'mirror',
     description: 'Missouri death index. The 2022 release is provisional.',
+  },
+  {
+    id: 'se_deaths',
+    kind: 'death',
+    country: ['SE'],
+    year_from: 1600,
+    year_to: 1951,
+    publisher: 'Swedish National Archives (Riksarkivet)',
+    url: 'https://sok.riksarkivet.se/dodregister',
+    filters: ['first_name', 'last_name', 'year_from', 'year_to', 'place'],
+    place_filter: 'the parish, the home place or the county (Åhus, Brunflo, Skåne, Jämtland)',
+    access: 'mirror',
+    description:
+      'Deaths and burials from parish registers in Skåne, Blekinge, Jämtland, Västernorrland, Gotland and part of Halland. Entries give the age, cause of death, occupation and home place where recorded, often a parent or spouse, and the archive volume, with a link to its scan for most. A name matches the recorded and the standardized spelling, so Persson finds Pehrsson. An entry without a surname, as for most children, is found under the relative’s surname, and one that names only a relative under that name.',
+  },
+  {
+    id: 'se_seafarers',
+    kind: 'seafarer register',
+    country: ['SE'],
+    year_from: 1739,
+    year_to: 1950,
+    publisher: 'Swedish National Archives (Riksarkivet)',
+    url: 'https://sok.riksarkivet.se/sjomanshus',
+    filters: [
+      'first_name',
+      'last_name',
+      'year_from',
+      'year_to',
+      'birth_year_from',
+      'birth_year_to',
+      'place',
+      'ship',
+    ],
+    place_filter: 'the home or birth parish or place (Visby, Slite, Gamlakarleby)',
+    access: 'mirror',
+    description:
+      'Seafarers from the registers of Swedish seamen’s houses, among them Härnösand, Visby, Västervik, Söderhamn, Gävle and Hudiksvall. Enrolments are listed first and can name the parents. Voyages follow, one entry each, with the position, ship, captain, destination and the dates of signing on and off. Many voyages give initials only (J.A. Andersson). Dates are the enrolment or signing on. The historical privacy policy leaves out entries that state no birth year and are undated or from the last 100 years.',
+  },
+  {
+    id: 'se_soldiers',
+    kind: 'military service',
+    country: ['SE'],
+    year_from: 1645,
+    year_to: 1901,
+    publisher: 'Swedish National Archives (Riksarkivet)',
+    url: 'https://filer.riksarkivet.se/registerdata/F%C3%A4ltj%C3%A4gare/',
+    filters: [
+      'first_name',
+      'last_name',
+      'year_from',
+      'year_to',
+      'birth_year_from',
+      'birth_year_to',
+      'place',
+    ],
+    place_filter:
+      'the farm, parish or province of the soldier’s post, or the birth parish or province (Oviken, Hammerdal, Jämtland)',
+    access: 'mirror',
+    description:
+      'Soldiers of the Jämtland regiments, one entry for each period of service, with the company, position and how the service ended. Years are the start of service. Many soldiers served under a soldier name such as Skytt, and last_name matches it as well as the family name. Entries with the same soldier_id are the same man.',
+  },
+  {
+    id: 'african_names',
+    kind: 'slave ship register',
+    // Where the ships were taken first, then where they had embarked people.
+    country: [
+      'SL',
+      'CU',
+      'BS',
+      'JM',
+      'NG',
+      'BJ',
+      'GN',
+      'CM',
+      'AO',
+      'CG',
+      'CD',
+      'GA',
+      'GH',
+      'LR',
+      'GW',
+      'MZ',
+      'TG',
+      'GQ',
+    ],
+    year_from: 1819,
+    year_to: 1845,
+    publisher: 'SlaveVoyages',
+    url: 'https://legacy.slavevoyages.org/resources/names-database',
+    filters: ['first_name', 'last_name', 'year_from', 'year_to', 'place', 'ship', 'voyage_id'],
+    place_filter:
+      'the recorded origin, or the port of embarkation or landing and its present-day country (Lucumi, Congo, Bonny, Freetown, Nigeria, Cuba)',
+    access: 'mirror',
+    description:
+      'African Names database: 67,459 people freed from slave ships by naval courts in Freetown, Havana, the Bahamas and Jamaica. Entries give the African name, age, height, ship and ports, for about one in six an origin such as Lucumi Ayó, and the archive reference. People have one name, which first_name and last_name both search. Clerks wrote what they heard, so a name also matches spellings that sound like it (Kofi finds Cuffee and Cofí), listed after the exact ones. voyage_id lists everyone taken off one ship, without a name if you like. Years are the ship’s arrival.',
+  },
+  {
+    id: 'nsw_estates',
+    kind: 'probate',
+    country: ['AU'],
+    year_from: 1880,
+    year_to: 1939,
+    publisher: 'Museums of History NSW',
+    url: 'https://data.nsw.gov.au/data/dataset/5d45437c-d07a-4977-95ab-e53fb86f02c1',
+    filters: ['first_name', 'last_name', 'year_from', 'year_to', 'place'],
+    place_filter:
+      'where the person lived, as recorded: a suburb, town or property, with the state or country when outside New South Wales (Marrickville, Wee Waa, Bendigo)',
+    access: 'mirror',
+    description:
+      'Deceased estate files of New South Wales for deaths from 1880 to 1938, with the dates of death and of paying duty, the place, usually the occupation, and the item and reel to order. Early entries often give initials only (E F C), so search those by last_name. Deaths after 1923 are indexed almost only for surnames A to M. A name also matches the other spellings and names in the remarks.',
+  },
+  {
+    id: 'nsw_convicts',
+    kind: 'convict record',
+    country: ['AU'],
+    year_from: 1791,
+    year_to: 1875,
+    publisher: 'Museums of History NSW',
+    url: 'https://data.nsw.gov.au/data/dataset/acdd01d0-d700-465c-a183-735c4f139ca0',
+    filters: ['first_name', 'last_name', 'year_from', 'year_to', 'place', 'ship'],
+    place_filter:
+      'the district of a ticket of leave, the bench that recommended a passport, or the place of birth or trial, often abbreviated (Parramatta, Cork, Lancs QS)',
+    access: 'mirror',
+    description:
+      'Seven New South Wales convict indexes, one entry per document: tickets of leave, certificates of freedom, pardons, ticket of leave passports, exemptions from government labour, and bank accounts. Entries give the ship, year of arrival, document number, citation and remarks, which can name a spouse, the trial or a later document. A name also matches aliases. In pardons, CP is conditional, AP absolute and Col P colonial. A document without a date takes the year in its number. The 3,605 entries of 1810–1819 have neither, so a year filter leaves them out.',
   },
 ];

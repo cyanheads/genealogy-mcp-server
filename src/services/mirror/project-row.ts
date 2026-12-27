@@ -3,7 +3,15 @@
  * @module services/mirror/project-row
  */
 import type { RecordPage } from '../genealogy/records.js';
+import { africanNames } from './african-names.js';
 import type { Layout } from './mirror-sources.js';
+import { nameTokens, surnameIndex } from './name-tokens.js';
+import { convicts } from './new-south-wales/convicts.js';
+import { estates } from './new-south-wales/estates.js';
+import type { RowReader } from './row-reader.js';
+import { deaths } from './sweden/deaths.js';
+import { enrolments, voyages } from './sweden/seafarers.js';
+import { soldiers } from './sweden/soldiers.js';
 
 type RecordResult = RecordPage['records'][number];
 type EventDate = NonNullable<RecordResult['event_date']>;
@@ -35,7 +43,21 @@ const minnesota = {
   },
 } as const satisfies Projection;
 
-const projections: Record<Layout, Projection> = {
+/** Layouts whose rows need more than a column-by-column projection. */
+const rowReaders = {
+  african_names: africanNames,
+  nsw_convict: convicts,
+  nsw_estate: estates,
+  se_death: deaths,
+  se_seafarer_enrolment: enrolments,
+  se_seafarer_voyage: voyages,
+  se_soldier: soldiers,
+} satisfies Partial<Record<Layout, RowReader>>;
+
+const hasReader = (layout: Layout): layout is keyof typeof rowReaders =>
+  Object.hasOwn(rowReaders, layout);
+
+const projections: Record<Exclude<Layout, keyof typeof rowReaders>, Projection> = {
   birls_main: {
     name: ['FIRST_NM', 'LAST_NM', 'MIDDLE_NM', 'SUFFIX'],
     date: 'DOD',
@@ -184,7 +206,8 @@ function readDate(
 }
 
 /** Fields that may leave a parsed CSV row. Omitted columns never enter the projected object. */
-export function allowedColumns(layout: Layout): Set<string> {
+export function allowedColumns(layout: Layout): ReadonlySet<string> {
+  if (hasReader(layout)) return rowReaders[layout].columns;
   const spec = projections[layout];
   const keys = [
     ...spec.name,
@@ -211,32 +234,18 @@ export function allowedColumns(layout: Layout): Set<string> {
   return new Set(keys.filter((key): key is string => key !== undefined));
 }
 
-export function protectedSource(source: string): boolean {
-  return source === 'oh_births' || source === 'mo_births' || source === 'hi_marriages';
-}
+const protectedSources = new Set(['hi_marriages', 'mo_births', 'oh_births', 'se_seafarers']);
+
+/** Whether rows about people who may be living are left out of the store under the privacy policy. */
+export const protectedSource = (source: string): boolean => protectedSources.has(source);
 
 export interface ProjectedRow {
   candidate?: string;
+  /** Index tokens for given names, surnames and places. `place` defaults to the event place. */
   first: string;
   last: string;
+  place?: string;
   record: RecordResult;
-}
-
-/**
- * Whole-word tokens with the same boundaries on both sides of the FTS comparison. Marks are dropped
- * before NFKD as well as after, which keeps tokenizing linear in the input; the tokens are identical
- * either way, so stored snapshots still match.
- */
-export function nameTokens(value: string): string[] {
-  return (
-    value
-      .replace(/\p{M}/gu, '')
-      .normalize('NFKD')
-      .toLowerCase()
-      .replace(/\p{M}/gu, '')
-      .match(/[\p{L}\p{N}]+/gu)
-      ?.map((token) => Buffer.from(token).toString('hex')) ?? []
-  );
 }
 
 function completeDate(value: EventDate | undefined): string | undefined {
@@ -252,6 +261,7 @@ export function projectRow(
   values: Fields,
   eventYearCutoff?: number,
 ): ProjectedRow | undefined {
+  if (hasReader(layout)) return rowReaders[layout].project(values, eventYearCutoff);
   const spec = projections[layout];
   const value = (key?: string) => (key ? (values[key]?.trim() ?? '') : '');
   const date = readDate(value, spec.date, layout === 'ny');
@@ -310,12 +320,9 @@ export function projectRow(
       candidate = JSON.stringify([nameTokens(name), birth, death]);
   }
   const place = spec.place?.map(value).filter(Boolean).join(', ');
-  const lastTokens = nameTokens(last ?? '');
-  const indexedLast =
-    lastTokens.length > 1 ? [...lastTokens, lastTokens.join('')].join(' ') : lastTokens.join(' ');
   return {
     first: nameTokens(first ?? '').join(' '),
-    last: indexedLast,
+    last: surnameIndex(last ?? ''),
     record: {
       record_type: kind,
       persons,

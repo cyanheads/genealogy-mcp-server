@@ -24,6 +24,7 @@ const fileSchema = z.object({
   bytes: z.number().int().positive(),
   md5: z.string().regex(/^[0-9a-f]{32}$/),
   layout: z.string(),
+  page: z.url().optional(),
 });
 
 const sourceSnapshotSchema = z.object({
@@ -85,6 +86,7 @@ export function readSnapshot(
   }
 }
 
+/** A generation's manifest, limited to the sources whose stores are on disk. */
 function readGeneration(
   root: string,
   generation: string,
@@ -95,15 +97,12 @@ function readGeneration(
   const { cutoff } = manifest.data;
   if (withholdLiving && (cutoff === undefined || cutoff > new Date().getUTCFullYear() - 100))
     return undefined;
-  for (const { id } of mirrorSources) {
-    const source = Object.hasOwn(manifest.data.sources, id) ? manifest.data.sources[id] : undefined;
-    if (
-      !source ||
-      !statSync(join(root, source.storage, `${id}.sqlite`), { throwIfNoEntry: false })?.isFile()
-    )
-      return undefined;
-  }
-  return manifest.data;
+  const sources = Object.fromEntries(
+    Object.entries(manifest.data.sources).filter(([id, { storage }]) =>
+      statSync(join(root, storage, `${id}.sqlite`), { throwIfNoEntry: false })?.isFile(),
+    ),
+  );
+  return Object.keys(sources).length > 0 ? { ...manifest.data, sources } : undefined;
 }
 
 /** Under the volume's build lock, reclaim stores no active or staged generation needs. */

@@ -8,6 +8,8 @@ import { z } from 'zod';
 const requestSchema = z.object({
   path: z.string(),
   match: z.string(),
+  /** Rows that also match this come before the others. */
+  leading: z.string().optional(),
   limit: z.number().int(),
   offset: z.number().int(),
   yearFrom: z.number().int().optional(),
@@ -21,6 +23,7 @@ export type MirrorQuery = z.infer<typeof requestSchema>;
 function query({
   path,
   match,
+  leading,
   limit,
   offset,
   yearFrom,
@@ -62,17 +65,22 @@ function query({
   }
   const total = db.prepare(`SELECT COUNT(*) AS total ${from}`).get(...args)?.total;
   if (typeof total !== 'number') throw new Error('Mirror count did not return a number.');
+  const later =
+    leading === undefined
+      ? ''
+      : ', records_fts.rowid NOT IN (SELECT rowid FROM records_fts WHERE records_fts MATCH ?) AS later';
+  const order = later && 'later, ';
   const rows =
     total > offset
       ? db
           .prepare(
             `SELECT body, file_index, duplicate_file_index
-             FROM (SELECT records_fts.rowid AS id ${from}
-                   ORDER BY records_fts.rowid LIMIT ? OFFSET ?) AS page
+             FROM (SELECT records_fts.rowid AS id${later} ${from}
+                   ORDER BY ${order}records_fts.rowid LIMIT ? OFFSET ?) AS page
              CROSS JOIN records ON records.rowid = page.id
-             ORDER BY records.rowid`,
+             ORDER BY ${order}records.rowid`,
           )
-          .all(...args, limit, offset)
+          .all(...(leading === undefined ? [] : [leading]), ...args, limit, offset)
       : [];
   return { total, rows };
 }
