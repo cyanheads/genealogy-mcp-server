@@ -1,10 +1,14 @@
 /** @fileoverview WikiTree search and profile lookup through the MCP contract. */
 
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { JsonRpcErrorCode, McpError, timeout } from '@cyanheads/mcp-ts-core/errors';
+import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getProfilesTool } from '../../src/mcp-server/tools/definitions/get-profiles.tool.js';
 import { searchProfilesTool } from '../../src/mcp-server/tools/definitions/search-profiles.tool.js';
+import {
+  wikiTreeDeadline,
+  withWikiTreeDeadline,
+} from '../../src/services/wikitree/wiki-request.js';
 import { expectParity, mockWikiTree, peoplePage, person, resultText } from './fixtures.js';
 
 beforeEach(() => {
@@ -12,6 +16,7 @@ beforeEach(() => {
   vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', undefined);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -826,5 +831,327 @@ describe('genealogy_get_profiles', () => {
     expect(parsed.profiles[0]?.mother_id).toBeUndefined();
     expect(parsed.profiles[0]?.mother_status).toBeUndefined();
     expect(parsed.profiles[0]).not.toHaveProperty('birth_surname');
+  });
+
+  it('publishes deceased privacy 35 and 40 parent links while keeping privacy_limited below 50 and withholding privacy 30 or living parents (#52)', async () => {
+    const requests: URLSearchParams[] = [];
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      requests.push(url.searchParams);
+      const keys = url.searchParams.get('keys');
+      if (keys === '201,202,203,204,205,206') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage(
+              {
+                201: { Id: 201 },
+                202: { Id: 202 },
+                203: { Id: 203 },
+                204: { Id: 204 },
+                205: { Id: 205 },
+                206: { Id: 206 },
+              },
+              [
+                person(201, { Privacy: 35, IsLiving: 0 }),
+                person(202, { Privacy: 40, IsLiving: 0 }),
+                person(203, { Privacy: 30, IsLiving: 0 }),
+                person(204, { Privacy: 35, IsLiving: 1 }),
+                person(205, { Privacy: 40, IsLiving: 1 }),
+                person(206, { Privacy: 50, IsLiving: 0 }),
+              ],
+            ),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage(
+            {
+              'Johnson-81647': { Id: 22887843 },
+              'Child-102': { Id: 102 },
+              'Child-103': { Id: 103 },
+            },
+            [
+              person(22887843, {
+                Name: 'Johnson-81647',
+                Privacy: 40,
+                IsLiving: 0,
+                FirstName: undefined,
+                RealName: 'Edna',
+                LastNameAtBirth: 'Johnson',
+                LastNameCurrent: 'Johnson',
+                BirthDateDecade: '1910s',
+                DeathDateDecade: '2000s',
+                Father: 201,
+                Mother: 202,
+              }),
+              person(102, {
+                Name: 'Child-102',
+                Privacy: 35,
+                IsLiving: 0,
+                Father: 203,
+                Mother: 204,
+              }),
+              person(103, {
+                Name: 'Child-103',
+                Privacy: 50,
+                IsLiving: 0,
+                Father: 205,
+                Mother: 206,
+              }),
+            ],
+          ),
+        ),
+      );
+    });
+
+    const result = await runToolContract(getProfilesTool, {
+      ids: ['Johnson-81647', 'Child-102', 'Child-103'],
+    });
+    expectParity(result);
+    const parsed = getProfilesTool.output.parse(result.structuredContent);
+    expect(parsed.profiles).toMatchObject([
+      {
+        id: 22887843,
+        wikitree_id: 'Johnson-81647',
+        name: 'Edna Johnson',
+        privacy_limited: true,
+        father_id: 201,
+        mother_id: 202,
+      },
+      {
+        id: 102,
+        privacy_limited: true,
+      },
+      {
+        id: 103,
+        privacy_limited: false,
+        mother_id: 206,
+      },
+    ]);
+    expect(parsed.profiles[1]?.father_id).toBeUndefined();
+    expect(parsed.profiles[1]?.mother_id).toBeUndefined();
+    expect(parsed.profiles[2]?.father_id).toBeUndefined();
+    expect(requests).toHaveLength(2);
+  });
+
+  it('reports upstream_timeout on overall 45s deadline expiry and keeps caller cancellation as RequestCancelled on search_profiles (#88)', async () => {
+    const deadline = new AbortController();
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation((ms) => (ms === 45_000 ? deadline.signal : originalTimeout(ms)));
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', (input: URL, options?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      calls.push(url.searchParams.get('start') ?? '');
+      if (url.searchParams.get('start') === '0') {
+        return Promise.resolve(
+          Response.json([{ status: 0, start: 0, limit: 2, total: 5, matches: [person(1)] }]),
+        );
+      }
+      deadline.abort(new DOMException('WikiTree deadline reached', 'TimeoutError'));
+      return Promise.reject(options?.signal?.reason);
+    });
+
+    const timedOut = await runToolContract(searchProfilesTool, { last_name: 'Fixture', limit: 2 });
+    expect(timedOut).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.Timeout,
+          data: {
+            reason: 'upstream_timeout',
+            retryable: true,
+            recovery: { hint: 'The source did not answer. Retry in a minute.' },
+          },
+        },
+      },
+    });
+    expect(resultText(timedOut)).toContain('upstream_timeout');
+    expect(resultText(timedOut)).toContain('The source did not answer. Retry in a minute.');
+    expect(calls).toEqual(['0', '2']);
+    expect(timeoutSpy.mock.calls.filter(([ms]) => ms === 45_000)).toHaveLength(1);
+
+    timeoutSpy.mockRestore();
+    const caller = new AbortController();
+    const callerReason = new DOMException('Caller cancelled', 'AbortError');
+    vi.stubGlobal('fetch', (input: URL, options?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      caller.abort(callerReason);
+      return Promise.reject(options?.signal?.reason);
+    });
+    const cancelled = await runToolContract(
+      searchProfilesTool,
+      { last_name: 'Fixture' },
+      { context: { signal: caller.signal } },
+    );
+    expect(cancelled).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: JsonRpcErrorCode.RequestCancelled } },
+    });
+    expect(resultText(cancelled)).not.toContain('upstream_timeout');
+
+    const directCaller = new AbortController();
+    const directReason = new DOMException('Direct caller cancel', 'AbortError');
+    vi.stubGlobal('fetch', (input: URL, options?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      directCaller.abort(directReason);
+      return Promise.reject(options?.signal?.reason);
+    });
+    const directCtx = createMockContext({
+      signal: directCaller.signal,
+      errors: searchProfilesTool.errors,
+    });
+    const directInput = searchProfilesTool.input.parse({ last_name: 'Fixture' });
+    let directError: unknown;
+    try {
+      await searchProfilesTool.handler(directInput, directCtx);
+    } catch (error) {
+      directError = error;
+    }
+    expect(directError).toBe(directReason);
+    expect(directError).not.toBeInstanceOf(McpError);
+  });
+
+  it('reports upstream_timeout on overall 45s deadline expiry and keeps caller cancellation as RequestCancelled on get_profiles (#88)', async () => {
+    const deadline = new AbortController();
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation((ms) => (ms === 45_000 ? deadline.signal : originalTimeout(ms)));
+    const actions: string[] = [];
+    vi.stubGlobal('fetch', (input: URL, options?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const action = url.searchParams.get('action') ?? '';
+      actions.push(action);
+      if (action === 'getPeople') {
+        return Promise.resolve(Response.json(peoplePage({ 'Fixture-1': { Id: 1 } }, [person(1)])));
+      }
+      deadline.abort(new DOMException('WikiTree deadline reached', 'TimeoutError'));
+      return Promise.reject(options?.signal?.reason);
+    });
+
+    const timedOut = await runToolContract(getProfilesTool, {
+      ids: ['Fixture-1'],
+      include: ['categories'],
+    });
+    expect(timedOut).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.Timeout,
+          data: {
+            reason: 'upstream_timeout',
+            retryable: true,
+            recovery: { hint: 'The source did not answer. Retry in a minute.' },
+          },
+        },
+      },
+    });
+    expect(resultText(timedOut)).toContain('upstream_timeout');
+    expect(actions).toEqual(['getPeople', 'getCategories']);
+    expect(timeoutSpy.mock.calls.filter(([ms]) => ms === 45_000)).toHaveLength(1);
+
+    timeoutSpy.mockRestore();
+    const caller = new AbortController();
+    const callerReason = new DOMException('Caller cancelled', 'AbortError');
+    vi.stubGlobal('fetch', (input: URL, options?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      caller.abort(callerReason);
+      return Promise.reject(options?.signal?.reason);
+    });
+    const cancelled = await runToolContract(
+      getProfilesTool,
+      { ids: ['Fixture-1'] },
+      { context: { signal: caller.signal } },
+    );
+    expect(cancelled).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: JsonRpcErrorCode.RequestCancelled } },
+    });
+    expect(resultText(cancelled)).not.toContain('upstream_timeout');
+
+    const directCaller = new AbortController();
+    const directReason = new DOMException('Direct caller cancel', 'AbortError');
+    vi.stubGlobal('fetch', (input: URL, options?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      directCaller.abort(directReason);
+      return Promise.reject(options?.signal?.reason);
+    });
+    const directCtx = createMockContext({
+      signal: directCaller.signal,
+      errors: getProfilesTool.errors,
+    });
+    const directInput = getProfilesTool.input.parse({ ids: ['Fixture-1'] });
+    let directError: unknown;
+    try {
+      await getProfilesTool.handler(directInput, directCtx);
+    } catch (error) {
+      directError = error;
+    }
+    expect(directError).toBe(directReason);
+    expect(directError).not.toBeInstanceOf(McpError);
+  });
+
+  it('preserves search_profiles privacy_limited boundary (< 50 true, >= 50 false) and preserves retry_deadline_exceeded and wikiTreeDeadline compatibility (#52, #88)', async () => {
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      return Promise.resolve(
+        Response.json([
+          {
+            status: 0,
+            start: 0,
+            limit: 10,
+            total: 3,
+            matches: [
+              person(1, { Privacy: 35, IsLiving: 0, RealName: 'Edna', FirstName: undefined }),
+              person(2, { Privacy: 40, IsLiving: 0, RealName: 'Ada', FirstName: undefined }),
+              person(3, { Privacy: 50, IsLiving: 0, FirstName: 'Grace' }),
+            ],
+          },
+        ]),
+      );
+    });
+    const searched = await runToolContract(searchProfilesTool, { last_name: 'Fixture' });
+    expectParity(searched);
+    expect(searchProfilesTool.output.parse(searched.structuredContent).profiles).toMatchObject([
+      { id: 1, name: 'Edna', privacy_limited: true },
+      { id: 2, name: 'Ada', privacy_limited: true },
+      { id: 3, name: 'Grace', privacy_limited: false },
+    ]);
+
+    // withWikiTreeDeadline preserves an already-typed McpError (e.g. retry_deadline_exceeded) without overwriting it.
+    const caller = new AbortController();
+    const typed = timeout('Retry deadline reached', {
+      reason: 'retry_deadline_exceeded',
+      retryable: true,
+    });
+    await expect(
+      withWikiTreeDeadline(caller.signal, async () => Promise.reject(typed)),
+    ).rejects.toBe(typed);
+
+    // wikiTreeDeadline remains exported for discovery.ts compatibility and propagates caller abort.
+    const discCaller = new AbortController();
+    const combined = wikiTreeDeadline(discCaller.signal);
+    expect(combined.aborted).toBe(false);
+    discCaller.abort(new DOMException('Stopped', 'AbortError'));
+    expect(combined.aborted).toBe(true);
   });
 });

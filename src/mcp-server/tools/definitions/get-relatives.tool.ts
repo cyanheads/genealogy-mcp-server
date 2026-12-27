@@ -44,6 +44,14 @@ export const getRelativesTool = tool('genealogy_get_relatives', {
       recovery: relativesDeadlineRecovery,
     },
     {
+      reason: 'upstream_timeout',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'An immediate-family lookup reached the shared 45-second call deadline.',
+      retryable: true,
+      thrownBy: 'service',
+      recovery: unavailableHint,
+    },
+    {
       reason: 'retry_deadline_exceeded',
       code: JsonRpcErrorCode.Timeout,
       when: 'WikiTree did not answer within the upstream retry deadline.',

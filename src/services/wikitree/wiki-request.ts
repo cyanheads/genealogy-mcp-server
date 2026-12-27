@@ -1,8 +1,10 @@
 /** src/services/wikitree/wiki-request.ts — Shared public WikiTree transport, quota and call deadline. */
 
-import { JsonRpcErrorCode, McpError, timeout } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
-import { requestJson } from '../genealogy/upstream.js';
+import { requestJson, unavailableHint, withCallDeadline } from '../genealogy/upstream.js';
+
+const wikiTreeDeadlineMs = 45_000;
 
 const pacer = createPacer({
   name: 'wikitree',
@@ -17,33 +19,36 @@ const pacer = createPacer({
 
 /** Bound the full WikiTree operation, including quota waits and all continuation pages. */
 export function wikiTreeDeadline(signal: AbortSignal) {
-  return AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
+  return AbortSignal.any([signal, AbortSignal.timeout(wikiTreeDeadlineMs)]);
+}
+
+/** Run a WikiTree call under the shared 45-second deadline, typing its expiry without catching caller aborts. */
+export function withWikiTreeDeadline<T>(
+  callerSignal: AbortSignal,
+  task: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  return withCallDeadline(
+    callerSignal,
+    wikiTreeDeadlineMs,
+    'The WikiTree request reached its 45-second deadline before completing.',
+    { reason: 'upstream_timeout', recovery: unavailableHint },
+    task,
+  );
 }
 
 /** Run a pedigree walk under the shared 45-second deadline, typing its expiry without catching caller aborts. */
-export async function withWalkDeadline<T>(
+export function withWalkDeadline<T>(
   callerSignal: AbortSignal,
   recovery: string,
   task: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  const deadline = wikiTreeDeadline(callerSignal);
-  try {
-    return await task(deadline);
-  } catch (error) {
-    if (
-      !callerSignal.aborted &&
-      deadline.aborted &&
-      deadline.reason instanceof DOMException &&
-      deadline.reason.name === 'TimeoutError'
-    ) {
-      throw timeout(
-        'The WikiTree pedigree walk reached its 45-second deadline before completing.',
-        { reason: 'walk_deadline', retryable: true, recovery: { hint: recovery } },
-        { cause: error },
-      );
-    }
-    throw error;
-  }
+  return withCallDeadline(
+    callerSignal,
+    wikiTreeDeadlineMs,
+    'The WikiTree pedigree walk reached its 45-second deadline before completing.',
+    { reason: 'walk_deadline', recovery },
+    task,
+  );
 }
 
 function checkQuotaReply(body: unknown) {

@@ -9,6 +9,7 @@ import {
   parseWikiTree,
   profileFields,
   profilePageName,
+  publicTreePrivacy,
   rawProfileSchema,
   sourceId,
   wikiTreeFailure,
@@ -117,7 +118,8 @@ export async function resolveVisibleLinks(ids: Set<number>, signal: AbortSignal)
     const visible = visiblePeople(people, true);
     for (const [key, canonical] of resolutions) {
       const profile = visible.get(canonical);
-      if (profile && (profile.Privacy ?? 0) >= 50) resolved.set(Number(key), canonical);
+      if (profile && (profile.Privacy ?? 0) >= publicTreePrivacy)
+        resolved.set(Number(key), canonical);
     }
   }
   return resolved;

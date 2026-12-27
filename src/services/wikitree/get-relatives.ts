@@ -12,7 +12,7 @@ import {
   personWithLinksSchema,
   walkPedigree,
 } from './walk-pedigree.js';
-import { wikiTreeDeadline, withWalkDeadline } from './wiki-request.js';
+import { withWalkDeadline, withWikiTreeDeadline } from './wiki-request.js';
 
 const direction = z.enum(['ancestors', 'descendants', 'family']);
 const pageCap = 1_000;
@@ -111,7 +111,7 @@ export async function getRelatives(
   const limit = Math.min(input.limit, pageCap);
   const family =
     input.direction === 'family'
-      ? await readFamily(key, withholdLiving, wikiTreeDeadline(signal))
+      ? await withWikiTreeDeadline(signal, (deadline) => readFamily(key, withholdLiving, deadline))
       : undefined;
   const pedigree =
     input.direction === 'family'

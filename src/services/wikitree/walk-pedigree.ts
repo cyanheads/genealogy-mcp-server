@@ -8,6 +8,7 @@ import {
   parentStatus,
   parentStatusSchema,
   profileSummarySchema,
+  publicTreePrivacy,
   summarize,
 } from './profile.js';
 import { readPeople, resolveVisibleLinks, visiblePeople } from './read-people.js';
@@ -97,11 +98,16 @@ function visibleDistances(
   direction: 'ancestors' | 'descendants',
   generations: number,
 ) {
+  const root = people.get(rootId);
+  if (!root || (root.Privacy ?? 0) < publicTreePrivacy) {
+    return new Map([[rootId, 0]]);
+  }
   const edges = new Map<number, number[]>();
   for (const row of people.values()) {
+    if ((row.Privacy ?? 0) < publicTreePrivacy) continue;
     for (const parentId of [row.Father, row.Mother]) {
       const parent = parentId ? people.get(parentId) : undefined;
-      if (!parent || (parent.Privacy ?? 0) < 50) continue;
+      if (!parent || (parent.Privacy ?? 0) < publicTreePrivacy) continue;
       const [from, to] = direction === 'ancestors' ? [row.Id, parent.Id] : [parent.Id, row.Id];
       const adjacent = edges.get(from);
       if (adjacent) adjacent.push(to);
@@ -174,7 +180,8 @@ export async function walkPedigree(
         if (
           visible !== isVisible(prior, true) ||
           (visible &&
-            ((row.Privacy ?? 0) >= 50 !== (prior.Privacy ?? 0) >= 50 ||
+            ((row.Privacy ?? 0) >= publicTreePrivacy !==
+              (prior.Privacy ?? 0) >= publicTreePrivacy ||
               row.Father !== prior.Father ||
               row.Mother !== prior.Mother))
         ) {
@@ -216,9 +223,10 @@ export async function walkPedigree(
     : ordered;
   const hasMore = pageRequest ? pageRequest.offset + selected.length < ordered.length : false;
 
+  const rootHasPublicTree = !withholdLiving || (root.Privacy ?? 0) >= publicTreePrivacy;
   const offWalkParentIds = new Set<number>();
   if (withholdLiving && direction === 'descendants') {
-    for (const row of [root, ...selected.map(({ row }) => row)]) {
+    for (const row of [...(rootHasPublicTree ? [root] : []), ...selected.map(({ row }) => row)]) {
       for (const parent of [row.Father, row.Mother]) {
         if (parent && parent > 0 && !seen.has(parent)) offWalkParentIds.add(parent);
       }
@@ -229,9 +237,9 @@ export async function walkPedigree(
     if (id <= 0) return;
     if (!withholdLiving) return id;
     const row = id === root?.Id ? root : published.get(id)?.row;
-    return row && (row.Privacy ?? 0) >= 50 ? row.Id : offWalkParents.get(id);
+    return row && (row.Privacy ?? 0) >= publicTreePrivacy ? row.Id : offWalkParents.get(id);
   };
-  const rootDetails = describeParents(root, parentLink);
+  const rootDetails = describeParents(root, rootHasPublicTree ? parentLink : () => undefined);
   const openEnds = rootDetails.openEnds;
   const people = selected.map(({ row, degrees }) => {
     const details = describeParents(row, parentLink);

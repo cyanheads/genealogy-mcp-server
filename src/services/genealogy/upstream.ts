@@ -4,6 +4,7 @@ import {
   McpError,
   serializationError,
   serviceUnavailable,
+  timeout,
 } from '@cyanheads/mcp-ts-core/errors';
 import { type Pacer, withRetry } from '@cyanheads/mcp-ts-core/utils';
 
@@ -25,6 +26,38 @@ function retryAdvice(value: string | null): number | undefined {
 
 export const unavailableHint = 'The source did not answer. Retry in a minute.';
 export const rateLimitedHint = 'Wait a minute and retry the request.';
+
+/**
+ * Run an operation under an overall call deadline, typing its expiry without catching caller aborts
+ * or overwriting an already-typed `McpError` with a declared reason (such as `mirror_timeout`).
+ */
+export async function withCallDeadline<T>(
+  callerSignal: AbortSignal,
+  ms: number,
+  message: string,
+  options: { reason: string; recovery: string },
+  task: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const deadline = AbortSignal.any([callerSignal, AbortSignal.timeout(ms)]);
+  try {
+    return await task(deadline);
+  } catch (error) {
+    if (error instanceof McpError && typeof error.data?.reason === 'string') throw error;
+    if (
+      !callerSignal.aborted &&
+      deadline.aborted &&
+      deadline.reason instanceof DOMException &&
+      deadline.reason.name === 'TimeoutError'
+    ) {
+      throw timeout(
+        message,
+        { reason: options.reason, retryable: true, recovery: { hint: options.recovery } },
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
 
 /** HTTP status is retained for provider-specific misses without echoing URLs or upstream bodies. */
 export function requestJson(

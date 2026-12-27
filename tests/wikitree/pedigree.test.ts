@@ -1,8 +1,8 @@
 /** @fileoverview WikiTree family and pedigree tests through the MCP contract. */
 
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findCommonAncestorsTool } from '../../src/mcp-server/tools/definitions/find-common-ancestors.tool.js';
 import { getRelativesTool } from '../../src/mcp-server/tools/definitions/get-relatives.tool.js';
 import { findCommonAncestorsOutput } from '../../src/services/wikitree/find-common-ancestors.js';
@@ -555,6 +555,377 @@ describe('genealogy_get_relatives', () => {
     });
     expect(resultText(result)).toContain('generations');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('includes deceased privacy 35 and 40 relatives with privacy_limited while withholding privacy 30 and living 35/40 across family, ancestors, and descendants (#52)', async () => {
+    // 1. Immediate family: Johnson-87199 (60) with children at privacy 40, 35, 30, living 40, living 35.
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      if (url.searchParams.get('action') === 'getPeople') {
+        const keys = (url.searchParams.get('keys') ?? '').split(',').map(Number);
+        const catalog = new Map<number, ReturnType<typeof person>>([
+          [24520352, person(24520352, { Name: 'Johnson-87199', Privacy: 60, IsLiving: 0 })],
+          [24520396, person(24520396, { Name: 'Tubbs-1423', Privacy: 35, IsLiving: 0 })],
+        ]);
+        return Promise.resolve(
+          Response.json(
+            peoplePage(
+              Object.fromEntries(keys.map((id) => [id, { Id: id }])),
+              keys.flatMap((id) => {
+                const row = catalog.get(id);
+                return row ? [row] : [];
+              }),
+            ),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json([
+          {
+            status: 0,
+            items: [
+              {
+                person: person(24520352, {
+                  Name: 'Johnson-87199',
+                  Privacy: 60,
+                  IsLiving: 0,
+                  Children: [
+                    person(22887843, {
+                      Name: 'Johnson-81647',
+                      Privacy: 40,
+                      IsLiving: 0,
+                      FirstName: undefined,
+                      RealName: 'Edna',
+                      LastNameAtBirth: 'Johnson',
+                      LastNameCurrent: 'Johnson',
+                      BirthDateDecade: '1910s',
+                      DeathDateDecade: '2000s',
+                      Father: 24520352,
+                      Mother: 24520396,
+                    }),
+                    person(3501, {
+                      Name: 'Privacy35-1',
+                      Privacy: 35,
+                      IsLiving: 0,
+                      Father: 24520352,
+                    }),
+                    person(3001, {
+                      Name: 'Privacy30-1',
+                      Privacy: 30,
+                      IsLiving: 0,
+                      Father: 24520352,
+                    }),
+                    person(3502, {
+                      Name: 'Living35-1',
+                      Privacy: 35,
+                      IsLiving: 1,
+                      Father: 24520352,
+                    }),
+                    person(4002, {
+                      Name: 'Living40-1',
+                      Privacy: 40,
+                      IsLiving: 1,
+                      Father: 24520352,
+                    }),
+                  ],
+                }),
+              },
+            ],
+          },
+        ]),
+      );
+    });
+    const family = await runToolContract(getRelativesTool, {
+      id: 'Johnson-87199',
+      direction: 'family',
+    });
+    expectParity(family);
+    const familyOut = getRelativesTool.output.parse(family.structuredContent);
+    expect(familyOut.people).toMatchObject([
+      {
+        id: 22887843,
+        wikitree_id: 'Johnson-81647',
+        name: 'Edna Johnson',
+        privacy_limited: true,
+        father_id: 24520352,
+        mother_id: 24520396,
+        roles: ['child'],
+      },
+      {
+        id: 3501,
+        privacy_limited: true,
+        father_id: 24520352,
+        roles: ['child'],
+      },
+    ]);
+    expect(resultText(family)).not.toMatch(/Privacy30-1|Living35-1|Living40-1/);
+
+    // 2. Ancestors walk traverses through deceased privacy 35 and 40, stops at privacy 30 and living 35/40.
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 1: { Id: 1 } }, [
+            person(1, { Privacy: 40, IsLiving: 0, Father: 2, Mother: 5 }),
+            ancestor(2, 1, { Privacy: 35, IsLiving: 0, Father: 3, Mother: 4 }),
+            ancestor(3, 2, { Privacy: 40, IsLiving: 0 }),
+            ancestor(4, 2, { Privacy: 30, IsLiving: 0, Father: 6 }),
+            ancestor(5, 1, { Privacy: 40, IsLiving: 1, Father: 7 }),
+            ancestor(6, 3, { Privacy: 60, IsLiving: 0 }),
+            ancestor(7, 2, { Privacy: 60, IsLiving: 0 }),
+          ]),
+        ),
+      );
+    });
+    const ancestors = await runToolContract(getRelativesTool, {
+      id: 1,
+      direction: 'ancestors',
+      generations: 3,
+    });
+    expectParity(ancestors);
+    const ancestorsOut = getRelativesTool.output.parse(ancestors.structuredContent);
+    expect(ancestorsOut.root).toMatchObject({ id: 1, privacy_limited: true });
+    expect(ancestorsOut.people).toMatchObject([
+      { id: 2, degrees: 1, privacy_limited: true, father_id: 3 },
+      { id: 3, degrees: 2, privacy_limited: true },
+    ]);
+    expect(ancestorsOut.people?.[0]?.mother_id).toBeUndefined();
+    expect(resultText(ancestors)).not.toMatch(/Fixture-4|Fixture-5|Fixture-6|Fixture-7/);
+
+    // 3. Descendants walk traverses through deceased privacy 35/40 (including privacy 40 root) and excludes non-root privacy 30 children.
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 10: { Id: 10 } }, [
+            person(10, { Privacy: 40, IsLiving: 0 }),
+            ancestor(11, 1, { Privacy: 35, IsLiving: 0, Father: 10 }),
+            ancestor(12, 2, { Privacy: 60, IsLiving: 0, Father: 11 }),
+            ancestor(13, 1, { Privacy: 30, IsLiving: 0, Father: 10 }),
+            ancestor(14, 2, { Privacy: 60, IsLiving: 0, Father: 13 }),
+            ancestor(15, 1, { Privacy: 35, IsLiving: 1, Father: 10 }),
+          ]),
+        ),
+      );
+    });
+    const descendants = await runToolContract(getRelativesTool, {
+      id: 10,
+      direction: 'descendants',
+      generations: 2,
+    });
+    expectParity(descendants);
+    const descendantsOut = getRelativesTool.output.parse(descendants.structuredContent);
+    expect(descendantsOut.people).toMatchObject([
+      { id: 11, degrees: 1, privacy_limited: true, father_id: 10 },
+      { id: 12, degrees: 2, privacy_limited: false, father_id: 11 },
+    ]);
+    expect(resultText(descendants)).not.toMatch(/Fixture-13|Fixture-14|Fixture-15/);
+
+    // 4. Cross-page repeated-row consistency rejects a privacy flip across the 35 boundary (30 <-> 35).
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      if (url.searchParams.get('start') === '0') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage(
+              { 1: { Id: 1 } },
+              [person(1), ancestor(2, 1, { Father: 1, Privacy: 35, IsLiving: 0 })],
+              more,
+            ),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 1: { Id: 1 } }, [
+            ancestor(2, 1, { Father: 1, Privacy: 30, IsLiving: 0 }),
+            ancestor(3, 1, { Father: 1, Privacy: 60, IsLiving: 0 }),
+          ]),
+        ),
+      );
+    });
+    const inconsistent = await runToolContract(getRelativesTool, {
+      id: 1,
+      direction: 'descendants',
+      limit: 1,
+    });
+    expect(inconsistent).toMatchObject({
+      isError: true,
+      structuredContent: { error: { data: { reason: 'walk_incomplete' } } },
+    });
+  });
+
+  it('blocks pedigree walks symmetrically for a deceased Privacy 30 root while allowing Privacy 35 roots (#52)', async () => {
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      const rootPrivacy = key === '30' ? 30 : 35;
+      const rootId = rootPrivacy;
+      if (url.searchParams.has('ancestors')) {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ [rootId]: { Id: rootId } }, [
+              person(rootId, { Privacy: rootPrivacy, IsLiving: 0, Father: 200, Mother: 0 }),
+              ancestor(200, 1, { Privacy: 60, IsLiving: 0 }),
+            ]),
+          ),
+        );
+      }
+      if (url.searchParams.has('descendants')) {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ [rootId]: { Id: rootId } }, [
+              person(rootId, { Privacy: rootPrivacy, IsLiving: 0, Father: 200, Mother: 0 }),
+              ancestor(300, 1, { Privacy: 60, IsLiving: 0, Father: rootId }),
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(Response.json(peoplePage({ 200: { Id: 200 } }, [person(200)])));
+    });
+
+    const anc30 = await runToolContract(getRelativesTool, {
+      id: 30,
+      direction: 'ancestors',
+      generations: 2,
+    });
+    const desc30 = await runToolContract(getRelativesTool, {
+      id: 30,
+      direction: 'descendants',
+      generations: 2,
+    });
+    expectParity(anc30);
+    expectParity(desc30);
+    const anc30Out = getRelativesTool.output.parse(anc30.structuredContent);
+    const desc30Out = getRelativesTool.output.parse(desc30.structuredContent);
+    expect(anc30Out.root).toMatchObject({ id: 30, privacy_limited: true });
+    expect(anc30Out.people).toEqual([]);
+    expect(desc30Out.root).toMatchObject({ id: 30, privacy_limited: true });
+    expect(desc30Out.people).toEqual([]);
+    expect(anc30Out.open_ends).toEqual(desc30Out.open_ends);
+    expect(resultText(anc30)).not.toContain('Fixture-200');
+    expect(resultText(desc30)).not.toContain('Fixture-300');
+
+    // Positive control: Privacy 35 deceased root walks symmetrically in both directions.
+    const anc35 = await runToolContract(getRelativesTool, {
+      id: 35,
+      direction: 'ancestors',
+      generations: 2,
+    });
+    const desc35 = await runToolContract(getRelativesTool, {
+      id: 35,
+      direction: 'descendants',
+      generations: 2,
+    });
+    expectParity(anc35);
+    expectParity(desc35);
+    expect(getRelativesTool.output.parse(anc35.structuredContent).people).toMatchObject([
+      { id: 200, degrees: 1 },
+    ]);
+    expect(getRelativesTool.output.parse(desc35.structuredContent).people).toMatchObject([
+      { id: 300, degrees: 1, father_id: 35 },
+    ]);
+  });
+
+  it('reports upstream_timeout on overall 45s deadline expiry and keeps caller cancellation as RequestCancelled for direction family (#88)', async () => {
+    const deadline = new AbortController();
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation((ms) => (ms === 45_000 ? deadline.signal : originalTimeout(ms)));
+    const actions: string[] = [];
+    vi.stubGlobal('fetch', (input: URL, options?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const action = url.searchParams.get('action') ?? '';
+      actions.push(action);
+      if (action === 'getRelatives') {
+        return Promise.resolve(
+          Response.json([
+            {
+              status: 0,
+              items: [{ person: person(11, { IsRedirect: 0, Father: 10 }) }],
+            },
+          ]),
+        );
+      }
+      deadline.abort(new DOMException('WikiTree deadline reached', 'TimeoutError'));
+      return Promise.reject(options?.signal?.reason);
+    });
+
+    const timedOut = await runToolContract(getRelativesTool, { id: 11, direction: 'family' });
+    expect(timedOut).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.Timeout,
+          data: {
+            reason: 'upstream_timeout',
+            retryable: true,
+            recovery: { hint: 'The source did not answer. Retry in a minute.' },
+          },
+        },
+      },
+    });
+    expect(resultText(timedOut)).toContain('upstream_timeout');
+    expect(resultText(timedOut)).toContain('The source did not answer. Retry in a minute.');
+    expect(actions).toEqual(['getRelatives', 'getPeople']);
+    expect(timeoutSpy.mock.calls.filter(([ms]) => ms === 45_000)).toHaveLength(1);
+
+    timeoutSpy.mockRestore();
+    const caller = new AbortController();
+    const callerReason = new DOMException('Caller cancelled', 'AbortError');
+    vi.stubGlobal('fetch', (input: URL, options?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      caller.abort(callerReason);
+      return Promise.reject(options?.signal?.reason);
+    });
+    const cancelled = await runToolContract(
+      getRelativesTool,
+      { id: 11, direction: 'family' },
+      { context: { signal: caller.signal } },
+    );
+    expect(cancelled).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: JsonRpcErrorCode.RequestCancelled } },
+    });
+    expect(resultText(cancelled)).not.toContain('upstream_timeout');
+
+    const directCaller = new AbortController();
+    const directReason = new DOMException('Direct caller cancel', 'AbortError');
+    vi.stubGlobal('fetch', (input: URL, options?: RequestInit) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      directCaller.abort(directReason);
+      return Promise.reject(options?.signal?.reason);
+    });
+    const directCtx = createMockContext({
+      signal: directCaller.signal,
+      errors: getRelativesTool.errors,
+    });
+    const directInput = getRelativesTool.input.parse({ id: 11, direction: 'family' });
+    let directError: unknown;
+    try {
+      await getRelativesTool.handler(directInput, directCtx);
+    } catch (error) {
+      directError = error;
+    }
+    expect(directError).toBe(directReason);
+    expect(directError).not.toBeInstanceOf(McpError);
   });
 });
 
@@ -1201,5 +1572,809 @@ describe('genealogy_find_common_ancestors', () => {
     expect(unlinked.notices).toContain(
       'One or more lines of descent could not be shown because the connecting parent links are not publishable at that distance.',
     );
+  });
+
+  it('traverses through deceased privacy 35 and 40 profiles in find_common_ancestors while withholding privacy 30 and living 35/40 (#52)', async () => {
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      if (key === '1') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 1: { Id: 1 } }, [
+              person(1, { Privacy: 60, Father: 10, Mother: 20 }),
+              ancestor(10, 1, { Privacy: 35, IsLiving: 0, Father: 100 }),
+              ancestor(20, 1, { Privacy: 30, IsLiving: 0, Father: 200 }),
+              ancestor(100, 2, { Privacy: 40, IsLiving: 0 }),
+              ancestor(200, 2, { Privacy: 60, IsLiving: 0 }),
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 2: { Id: 2 } }, [
+            person(2, { Privacy: 60, Father: 11, Mother: 21 }),
+            ancestor(11, 1, { Privacy: 40, IsLiving: 0, Father: 100 }),
+            ancestor(21, 1, { Privacy: 40, IsLiving: 1, Father: 200 }),
+            ancestor(100, 2, { Privacy: 40, IsLiving: 0 }),
+            ancestor(200, 2, { Privacy: 60, IsLiving: 0 }),
+          ]),
+        ),
+      );
+    });
+    const page = comparison(
+      await runToolContract(findCommonAncestorsTool, { a: 1, b: 2, generations: 3 }),
+    );
+    expect(page.common).toMatchObject([
+      { id: 100, privacy_limited: true, generations_from_a: 2, generations_from_b: 2 },
+    ]);
+    expect(ids(page.common)).toEqual([100]);
+  });
+});
+
+describe('genealogy_find_common_ancestors relationships and pedigree collapse (#79)', () => {
+  // Fresh module graph gives this block its own WikiTree pacer window (180 req/min).
+  let isolatedFindCommonAncestorsTool: typeof findCommonAncestorsTool;
+  beforeAll(async () => {
+    vi.resetModules();
+    ({ findCommonAncestorsTool: isolatedFindCommonAncestorsTool } = await import(
+      '../../src/mcp-server/tools/definitions/find-common-ancestors.tool.js'
+    ));
+  });
+
+  it('derives full, half, and undetermined sibling relationships and omits relationships/pedigree_collapse when empty, same_profile, or not found (#79)', async () => {
+    // 1. Van_Gogh-33 vs Van_Gogh-79: full siblings sharing both parents with confident statuses.
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      const parents = [
+        ancestor(25793725, 1, { Name: 'Van_Gogh-77' }),
+        ancestor(3432, 1, { Name: 'Carbentus-1' }),
+      ];
+      if (key === 'Van_Gogh-33') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 'Van_Gogh-33': { Id: 10130140 } }, [
+              person(10130140, {
+                Name: 'Van_Gogh-33',
+                Father: 25793725,
+                Mother: 3432,
+                DataStatus: { Father: '20', Mother: '20' },
+              }),
+              ...parents,
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 'Van_Gogh-79': { Id: 25793858 } }, [
+            person(25793858, { Name: 'Van_Gogh-79', Father: 25793725, Mother: 3432 }),
+            ...parents,
+          ]),
+        ),
+      );
+    });
+    const vanGogh = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, {
+        a: 'Van_Gogh-33',
+        b: 'Van_Gogh-79',
+        generations: 3,
+      }),
+    );
+    expect(vanGogh).toMatchObject({
+      relationships: [
+        {
+          label: 'full siblings',
+          kind: 'sibling',
+          generations_from_a: 1,
+          generations_from_b: 1,
+          ancestor_ids: [3432, 25793725],
+          sharing: 'full',
+        },
+      ],
+    });
+    expect(vanGogh).not.toHaveProperty('pedigree_collapse');
+    expect(vanGogh.relationships).toHaveLength(1);
+    expect(vanGogh.relationships?.[0]).not.toHaveProperty('direction');
+    expect(vanGogh.relationships?.[0]).not.toHaveProperty('link_qualifications');
+
+    // 2. Half siblings (both other parents known and distinct) vs undetermined (one other parent is living/open end).
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      if (key === '1') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 1: { Id: 1 } }, [
+              person(1, { Father: 100, Mother: 201 }),
+              ancestor(100, 1),
+              ancestor(201, 1),
+            ]),
+          ),
+        );
+      }
+      if (key === '2') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 2: { Id: 2 } }, [
+              person(2, { Father: 100, Mother: 202 }),
+              ancestor(100, 1),
+              ancestor(202, 1),
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 3: { Id: 3 } }, [
+            person(3, { Father: 100, Mother: 203 }),
+            ancestor(100, 1),
+            ancestor(203, 1, { IsLiving: 1 }),
+          ]),
+        ),
+      );
+    });
+    const halfSibs = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 2, generations: 2 }),
+    );
+    expect(halfSibs).toMatchObject({
+      relationships: [
+        {
+          label: 'half siblings',
+          kind: 'sibling',
+          generations_from_a: 1,
+          generations_from_b: 1,
+          ancestor_ids: [100],
+          sharing: 'half',
+        },
+      ],
+    });
+    const undetSibs = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 3, generations: 2 }),
+    );
+    expect(undetSibs).toMatchObject({
+      relationships: [
+        {
+          label: 'siblings',
+          kind: 'sibling',
+          generations_from_a: 1,
+          generations_from_b: 1,
+          ancestor_ids: [100],
+          sharing: 'undetermined',
+        },
+      ],
+    });
+
+    // 3. Omission on found: false, same_profile: true, and common_total: 0.
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = Number(url.searchParams.get('keys'));
+      if (key === 999)
+        return Promise.resolve(
+          Response.json(peoplePage({ 999: { status: 'Profile not found' } }, [])),
+        );
+      return Promise.resolve(Response.json(peoplePage({ [key]: { Id: key } }, [person(key)])));
+    });
+    const notFound = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 999, b: 1 }),
+    );
+    const same = comparison(await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 1 }));
+    const empty = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 2 }),
+    );
+    for (const output of [notFound, same, empty]) {
+      expect(output).not.toHaveProperty('relationships');
+      expect(output).not.toHaveProperty('pedigree_collapse');
+    }
+  });
+
+  it('formats direct_ancestor labels with ordinal great- prefixes through generation 25 and direction (#79)', async () => {
+    const buildChain = (length: number) => {
+      const rows = [person(1, { Father: 2 })];
+      for (let step = 1; step <= length; step++) {
+        rows.push(ancestor(step + 1, step, step < length ? { Father: step + 2 } : {}));
+      }
+      return rows;
+    };
+    const cases: [number, string][] = [
+      [1, 'parent'],
+      [2, 'grandparent'],
+      [3, 'great-grandparent'],
+      [4, '2nd great-grandparent'],
+      [5, '3rd great-grandparent'],
+      [13, '11th great-grandparent'],
+      [14, '12th great-grandparent'],
+      [15, '13th great-grandparent'],
+      [23, '21st great-grandparent'],
+      [24, '22nd great-grandparent'],
+      [25, '23rd great-grandparent'],
+    ];
+    for (const [depth, expectedLabel] of cases) {
+      const targetId = depth + 1;
+      vi.stubGlobal('fetch', (input: URL) => {
+        const url = new URL(input.toString());
+        if (url.origin !== 'https://api.wikitree.com')
+          return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+        const key = Number(url.searchParams.get('keys'));
+        return Promise.resolve(
+          Response.json(
+            key === 1
+              ? peoplePage({ 1: { Id: 1 } }, buildChain(depth))
+              : peoplePage({ [targetId]: { Id: targetId } }, [person(targetId)]),
+          ),
+        );
+      });
+      const bIsAncestor = comparison(
+        await runToolContract(isolatedFindCommonAncestorsTool, {
+          a: 1,
+          b: targetId,
+          generations: 25,
+        }),
+      );
+      expect(bIsAncestor).toMatchObject({
+        relationships: [
+          {
+            label: expectedLabel,
+            kind: 'direct_ancestor',
+            generations_from_a: depth,
+            generations_from_b: 0,
+            direction: 'b_to_a',
+            ancestor_ids: [targetId],
+          },
+        ],
+      });
+      expect(bIsAncestor.relationships?.[0]).not.toHaveProperty('sharing');
+
+      if (depth === 1 || depth === 25) {
+        const aIsAncestor = comparison(
+          await runToolContract(isolatedFindCommonAncestorsTool, {
+            a: targetId,
+            b: 1,
+            generations: 25,
+          }),
+        );
+        expect(aIsAncestor).toMatchObject({
+          relationships: [
+            {
+              label: expectedLabel,
+              kind: 'direct_ancestor',
+              generations_from_a: 0,
+              generations_from_b: depth,
+              direction: 'a_to_b',
+              ancestor_ids: [targetId],
+            },
+          ],
+        });
+      }
+    }
+  });
+
+  it('derives avuncular, cousin, double-cousin, asymmetric tie, split-parent collapse, high-degree cousins, and link_qualifications relationships (#79)', async () => {
+    // 1. Double first cousins (4 nearest ancestors across 2 child pairs -> 2 full first-cousin entries).
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      const gparents = [ancestor(101, 2), ancestor(102, 2), ancestor(201, 2), ancestor(202, 2)];
+      if (key === '1') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 1: { Id: 1 } }, [
+              person(1, { Father: 11, Mother: 12 }),
+              ancestor(11, 1, { Father: 101, Mother: 102 }),
+              ancestor(12, 1, { Father: 201, Mother: 202 }),
+              ...gparents,
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 2: { Id: 2 } }, [
+            person(2, { Father: 21, Mother: 22 }),
+            ancestor(21, 1, { Father: 101, Mother: 102 }),
+            ancestor(22, 1, { Father: 201, Mother: 202 }),
+            ...gparents,
+          ]),
+        ),
+      );
+    });
+    const doubleCousins = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 2, generations: 3 }),
+    );
+    expect(doubleCousins).toMatchObject({
+      relationships: [
+        {
+          label: 'first cousins',
+          kind: 'cousin',
+          generations_from_a: 2,
+          generations_from_b: 2,
+          degree: 1,
+          removed: 0,
+          sharing: 'full',
+          ancestor_ids: [101, 102],
+        },
+        {
+          label: 'first cousins',
+          kind: 'cousin',
+          generations_from_a: 2,
+          generations_from_b: 2,
+          degree: 1,
+          removed: 0,
+          sharing: 'full',
+          ancestor_ids: [201, 202],
+        },
+      ],
+    });
+    expect(doubleCousins).not.toHaveProperty('pedigree_collapse');
+
+    // 2. Half second cousins once removed with non_biological + uncertain qualifications (and confident/DNA ignored).
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      if (key === '1') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 1: { Id: 1 } }, [
+              person(1, { Father: 11, DataStatus: { Father: 30 } }),
+              ancestor(11, 1, { Father: 12, DataStatus: { Father: 10 } }),
+              ancestor(12, 2, { Father: 500, Mother: 501, DataStatus: { Father: 20 } }),
+              ancestor(500, 3),
+              ancestor(501, 3),
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 2: { Id: 2 } }, [
+            person(2, { Father: 21 }),
+            ancestor(21, 1, { Father: 22 }),
+            ancestor(22, 2, { Father: 23, DataStatus: { Father: 5 } }),
+            ancestor(23, 3, { Father: 500, Mother: 502 }),
+            ancestor(500, 4),
+            ancestor(502, 4),
+          ]),
+        ),
+      );
+    });
+    const halfSecondOnce = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 2, generations: 5 }),
+    );
+    expect(halfSecondOnce).toMatchObject({
+      relationships: [
+        {
+          label: 'half second cousins once removed',
+          kind: 'cousin',
+          generations_from_a: 3,
+          generations_from_b: 4,
+          direction: 'a_to_b',
+          degree: 2,
+          removed: 1,
+          sharing: 'half',
+          ancestor_ids: [500],
+          link_qualifications: ['non_biological', 'uncertain'],
+        },
+      ],
+    });
+
+    // 3. Asymmetric opposing avuncular ties (1, 2) + (2, 1).
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      if (key === '51') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 51: { Id: 51 } }, [
+              person(51, { Father: 61, Mother: 63 }),
+              ancestor(61, 1, { Father: 62 }),
+              ancestor(63, 1),
+              ancestor(62, 2),
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 52: { Id: 52 } }, [
+            person(52, { Father: 62, Mother: 66 }),
+            ancestor(62, 1),
+            ancestor(66, 1, { Father: 61, Mother: 67 }),
+            ancestor(61, 2),
+            ancestor(67, 2),
+          ]),
+        ),
+      );
+    });
+    const asymmetric = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 51, b: 52, generations: 4 }),
+    );
+    expect(asymmetric).toMatchObject({
+      relationships: [
+        {
+          label: 'half aunt or uncle',
+          kind: 'avuncular',
+          generations_from_a: 1,
+          generations_from_b: 2,
+          direction: 'a_to_b',
+          sharing: 'half',
+          ancestor_ids: [61],
+        },
+        {
+          label: 'aunt or uncle',
+          kind: 'avuncular',
+          generations_from_a: 2,
+          generations_from_b: 1,
+          direction: 'b_to_a',
+          sharing: 'undetermined',
+          ancestor_ids: [62],
+        },
+      ],
+    });
+
+    // 4. Split-parent collapse: father c1 has (F=100, X=102) and mother c2 has (F=100, M=101);
+    // b's parent c3 has (F=100, M=101). Must preserve full couple [100, 101] AND half [100].
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      if (key === '1') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 1: { Id: 1 } }, [
+              person(1, { Father: 11, Mother: 12 }),
+              ancestor(11, 1, { Father: 100, Mother: 102 }),
+              ancestor(12, 1, { Father: 100, Mother: 101 }),
+              ancestor(100, 2),
+              ancestor(101, 2),
+              ancestor(102, 2),
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 2: { Id: 2 } }, [
+            person(2, { Father: 21 }),
+            ancestor(21, 1, { Father: 100, Mother: 101 }),
+            ancestor(100, 2),
+            ancestor(101, 2),
+          ]),
+        ),
+      );
+    });
+    const splitCollapse = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 2, generations: 3 }),
+    );
+    expect(splitCollapse).toMatchObject({
+      pedigree_collapse: true,
+      relationships: [
+        {
+          label: 'half first cousins',
+          kind: 'cousin',
+          generations_from_a: 2,
+          generations_from_b: 2,
+          degree: 1,
+          removed: 0,
+          sharing: 'half',
+          ancestor_ids: [100],
+        },
+        {
+          label: 'first cousins',
+          kind: 'cousin',
+          generations_from_a: 2,
+          generations_from_b: 2,
+          degree: 1,
+          removed: 0,
+          sharing: 'full',
+          ancestor_ids: [100, 101],
+        },
+      ],
+    });
+
+    // 5. High-degree cousins & multi-removed wording: 11th cousins 3 times removed (12 vs 15).
+    const chainA = [person(1, { Father: 101 })];
+    for (let i = 1; i <= 11; i++)
+      chainA.push(ancestor(100 + i, i, { Father: i === 11 ? 999 : 100 + i + 1 }));
+    chainA.push(ancestor(999, 12));
+    const chainB = [person(2, { Father: 201 })];
+    for (let i = 1; i <= 14; i++)
+      chainB.push(ancestor(200 + i, i, { Father: i === 14 ? 999 : 200 + i + 1 }));
+    chainB.push(ancestor(999, 15));
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      return Promise.resolve(
+        Response.json(
+          key === '1' ? peoplePage({ 1: { Id: 1 } }, chainA) : peoplePage({ 2: { Id: 2 } }, chainB),
+        ),
+      );
+    });
+    const distantCousins = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 2, generations: 15 }),
+    );
+    expect(distantCousins).toMatchObject({
+      relationships: [
+        {
+          label: '11th cousins 3 times removed',
+          kind: 'cousin',
+          generations_from_a: 12,
+          generations_from_b: 15,
+          direction: 'a_to_b',
+          degree: 11,
+          removed: 3,
+          sharing: 'undetermined',
+          ancestor_ids: [999],
+        },
+      ],
+    });
+  });
+
+  it('flags pedigree collapse across unequal-generation diamonds, both sides, every page, 25-gen DAGs, duplicate slots, and corrupted cycles (#79)', async () => {
+    // 1. Unequal-generation collapse in mockSharedPedigree(4): 30000 has lines_from_a = 2,
+    // and top-level pedigree_collapse: true appears even on page 1 (limit: 2, showing only non-collapsed nearest)
+    // and on an offset past the end.
+    mockSharedPedigree(4);
+    const page1 = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, {
+        a: 1,
+        b: 2,
+        generations: 5,
+        limit: 2,
+      }),
+    );
+    expect(page1).toMatchObject({
+      pedigree_collapse: true,
+      relationships: [
+        {
+          label: 'aunt or uncle',
+          kind: 'avuncular',
+          generations_from_a: 2,
+          generations_from_b: 1,
+          direction: 'b_to_a',
+          sharing: 'full',
+          ancestor_ids: [40000, 40001],
+        },
+      ],
+    });
+    expect(page1.common?.[0]).not.toHaveProperty('lines_from_a');
+    const page2 = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, {
+        a: 1,
+        b: 2,
+        generations: 5,
+        offset: 2,
+        limit: 2,
+      }),
+    );
+    expect(page2).toMatchObject({
+      pedigree_collapse: true,
+      common: [
+        { id: 30000, generations_from_a: 2, generations_from_b: 2, lines_from_a: 2 },
+        { id: 30001, generations_from_a: 3, generations_from_b: 2 },
+      ],
+    });
+    expect(page2.common?.[0]).not.toHaveProperty('lines_from_b');
+    expect(page2.common?.[1]).not.toHaveProperty('lines_from_a');
+    const pastEnd = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, {
+        a: 1,
+        b: 2,
+        generations: 5,
+        offset: 30,
+      }),
+    );
+    expect(pastEnd).toMatchObject({ pedigree_collapse: true, common: [] });
+
+    // 2. Both sides collapse simultaneously + maternal-side uncertain qualification symmetry.
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      if (key === '1') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 1: { Id: 1 } }, [
+              person(1, { Father: 11, Mother: 12 }),
+              ancestor(11, 1, { Father: 500, DataStatus: { Father: 20 } }),
+              ancestor(12, 1, { Father: 500, DataStatus: { Father: 10 } }),
+              ancestor(500, 2),
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 2: { Id: 2 } }, [
+            person(2, { Father: 21, Mother: 22 }),
+            ancestor(21, 1, { Father: 500 }),
+            ancestor(22, 1, { Father: 500 }),
+            ancestor(500, 2),
+          ]),
+        ),
+      );
+    });
+    const bothCollapse = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 2, generations: 3 }),
+    );
+    expect(bothCollapse).toMatchObject({
+      pedigree_collapse: true,
+      common: [{ id: 500, lines_from_a: 2, lines_from_b: 2 }],
+      nearest: [{ id: 500, lines_from_a: 2, lines_from_b: 2 }],
+      relationships: [
+        {
+          label: 'first cousins',
+          kind: 'cousin',
+          sharing: 'undetermined',
+          ancestor_ids: [500],
+          link_qualifications: ['uncertain'],
+        },
+      ],
+    });
+
+    // 3. Deduplicated father_id === mother_id must NOT trigger false pedigree_collapse.
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ [key ?? '']: { Id: Number(key) } }, [
+            person(Number(key), { Father: 100, Mother: 100 }),
+            ancestor(100, 1),
+          ]),
+        ),
+      );
+    });
+    const dupSlot = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 2, generations: 2 }),
+    );
+    expect(dupSlot).not.toHaveProperty('pedigree_collapse');
+    expect(dupSlot.common?.[0]).not.toHaveProperty('lines_from_a');
+    expect(dupSlot.common?.[0]).not.toHaveProperty('lines_from_b');
+    expect(dupSlot).toMatchObject({
+      relationships: [{ kind: 'sibling', sharing: 'undetermined', ancestor_ids: [100] }],
+    });
+
+    // 4. Corrupted cycle above a real diamond (1 -> {2,3} -> 4 -> 5, 5 <-> 6) preserves real collapse on 4 & 5
+    // without looping or inflating counts via the 5 <-> 6 cycle; root cycle (1 -> 2 -> 3 -> 1) never hangs or false-flags.
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      if (key === '1') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 1: { Id: 1 } }, [
+              person(1, { Father: 2, Mother: 3 }),
+              ancestor(2, 1, { Father: 4 }),
+              ancestor(3, 1, { Father: 4 }),
+              ancestor(4, 2, { Father: 5 }),
+              ancestor(5, 3, { Father: 6 }),
+              ancestor(6, 4, { Father: 5 }),
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(
+          peoplePage({ 9: { Id: 9 } }, [
+            person(9, { Father: 4 }),
+            ancestor(4, 1, { Father: 5 }),
+            ancestor(5, 2, { Father: 6 }),
+            ancestor(6, 3, { Father: 5 }),
+          ]),
+        ),
+      );
+    });
+    const cyclic = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 9, generations: 10 }),
+    );
+    expect(cyclic).toMatchObject({
+      pedigree_collapse: true,
+      nearest: [{ id: 4, lines_from_a: 2 }],
+      common: [{ id: 4, lines_from_a: 2 }, { id: 5, lines_from_a: 2 }, { id: 6 }],
+    });
+    expect(cyclic.common?.[2]).not.toHaveProperty('lines_from_a');
+
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      if (key === '1') {
+        return Promise.resolve(
+          Response.json(
+            peoplePage({ 1: { Id: 1 } }, [
+              person(1, { Father: 2 }),
+              ancestor(2, 1, { Father: 3 }),
+              ancestor(3, 2, { Father: 1 }),
+            ]),
+          ),
+        );
+      }
+      return Promise.resolve(
+        Response.json(peoplePage({ 9: { Id: 9 } }, [person(9, { Father: 2 }), ancestor(2, 1)])),
+      );
+    });
+    const rootCycle = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 9, generations: 10 }),
+    );
+    expect(rootCycle).not.toHaveProperty('pedigree_collapse');
+    expect(rootCycle).toMatchObject({
+      relationships: [{ kind: 'sibling', sharing: 'undetermined', ancestor_ids: [2] }],
+    });
+
+    // 5. 25-generation diamond DAG (2^24 = 16,777,216 distinct lines on side a) scales linearly without blowup.
+    const dagRowsA = [person(1, { Father: 102, Mother: 103 })];
+    for (let gen = 1; gen <= 25; gen++) {
+      const left = gen * 100 + 2;
+      const right = gen * 100 + 3;
+      const parents = gen < 25 ? { Father: (gen + 1) * 100 + 2, Mother: (gen + 1) * 100 + 3 } : {};
+      dagRowsA.push(ancestor(left, gen, parents), ancestor(right, gen, parents));
+    }
+    const topAncestor = 25 * 100 + 2;
+    vi.stubGlobal('fetch', (input: URL) => {
+      const url = new URL(input.toString());
+      if (url.origin !== 'https://api.wikitree.com')
+        return Promise.reject(new Error(`Unexpected origin: ${url.origin}`));
+      const key = url.searchParams.get('keys');
+      return Promise.resolve(
+        Response.json(
+          key === '1'
+            ? peoplePage({ 1: { Id: 1 } }, dagRowsA)
+            : peoplePage({ 2: { Id: 2 } }, [
+                person(2, { Father: topAncestor }),
+                ancestor(topAncestor, 1),
+              ]),
+        ),
+      );
+    });
+    const deepDag = comparison(
+      await runToolContract(isolatedFindCommonAncestorsTool, { a: 1, b: 2, generations: 25 }),
+    );
+    expect(deepDag).toMatchObject({
+      pedigree_collapse: true,
+      nearest: [
+        {
+          id: topAncestor,
+          generations_from_a: 25,
+          generations_from_b: 1,
+          lines_from_a: 2 ** 24,
+        },
+      ],
+      relationships: [
+        {
+          label: '23rd great-aunt or great-uncle',
+          kind: 'avuncular',
+          generations_from_a: 25,
+          generations_from_b: 1,
+          direction: 'b_to_a',
+          sharing: 'undetermined',
+          ancestor_ids: [topAncestor],
+        },
+      ],
+    });
   });
 });

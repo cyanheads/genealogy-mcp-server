@@ -174,6 +174,8 @@ export function fullDataStatus(
 
 /** WikiTree's source attribution and shared profile response shape. */
 export const source = 'wikitree' as const;
+/** Lowest WikiTree privacy level whose family tree links are published anonymously (35 = semi-private tree). */
+export const publicTreePrivacy = 35;
 export const profileSummarySchema = z
   .object({
     id: positiveId.describe('Stable numeric WikiTree person ID.'),

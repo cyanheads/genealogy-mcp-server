@@ -68,8 +68,75 @@ const ancestor = profileSummarySchema
       .int()
       .nonnegative()
       .describe('Shortest published ancestor distance from profile b, or zero for b itself.'),
+    lines_from_a: z
+      .int()
+      .min(2)
+      .optional()
+      .describe(
+        'Distinct published descent lines from profile a within the generation limit, present only when greater than 1.',
+      ),
+    lines_from_b: z
+      .int()
+      .min(2)
+      .optional()
+      .describe(
+        'Distinct published descent lines from profile b within the generation limit, present only when greater than 1.',
+      ),
   })
   .describe('Shared ancestor with generation distance from both profiles.');
+
+const relationshipKindSchema = z.enum(['direct_ancestor', 'sibling', 'avuncular', 'cousin']);
+const relationshipSharingSchema = z.enum(['full', 'half', 'undetermined']);
+const relationshipDirectionSchema = z.enum(['a_to_b', 'b_to_a']);
+const linkQualificationSchema = z.enum(['non_biological', 'uncertain']);
+
+const relationshipSchema = z
+  .object({
+    label: z
+      .string()
+      .describe('Gender-neutral kinship label derived from the nearest shared ancestor(s).'),
+    kind: relationshipKindSchema.describe('Structural kinship category.'),
+    generations_from_a: z
+      .int()
+      .nonnegative()
+      .describe('Shortest published ancestor distance from profile a, or zero for a itself.'),
+    generations_from_b: z
+      .int()
+      .nonnegative()
+      .describe('Shortest published ancestor distance from profile b, or zero for b itself.'),
+    ancestor_ids: z
+      .array(z.int().positive())
+      .nonempty()
+      .describe('Sorted numeric WikiTree IDs of the nearest shared ancestor(s) in this grouping.'),
+    direction: relationshipDirectionSchema
+      .optional()
+      .describe(
+        'Present when generation distances differ: a_to_b when a is closer to the ancestor, b_to_a when b is.',
+      ),
+    degree: z
+      .int()
+      .positive()
+      .optional()
+      .describe('Cousin degree (1 for first cousins, 2 for second, etc.), present for cousins.'),
+    removed: z
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Generations removed between cousins (0 for same generation), present for cousins.',
+      ),
+    sharing: relationshipSharingSchema
+      .optional()
+      .describe(
+        'Parent sharing for collateral ties: full (both parents shared), half (one shared, other slots known and distinct), or undetermined (an open end). Omitted for direct_ancestor.',
+      ),
+    link_qualifications: z
+      .array(linkQualificationSchema)
+      .nonempty()
+      .optional()
+      .describe('Distinct non_biological or uncertain parent-link statuses on connecting lines.'),
+  })
+  .describe('Kinship relationship derived from a nearest shared ancestor or couple.');
 
 const nearestAncestor = ancestor
   .extend({
@@ -133,6 +200,19 @@ export const findCommonAncestorsOutput = z.object({
     .describe(
       'All ancestors tied for the shortest combined generation distance, complete on every page, with lines of descent when publishable.',
     ),
+  relationships: z
+    .array(relationshipSchema)
+    .nonempty()
+    .optional()
+    .describe(
+      'Gender-neutral kinship relationships derived from nearest shared ancestors, complete on every page and omitted when empty, same_profile, or not found.',
+    ),
+  pedigree_collapse: z
+    .literal(true)
+    .optional()
+    .describe(
+      'True when any shared visible ancestor across all pages has more than one published descent line from profile a or profile b.',
+    ),
   searched_a: z.int().nonnegative().optional().describe('Visible ancestors searched from a.'),
   searched_b: z.int().nonnegative().optional().describe('Visible ancestors searched from b.'),
   open_end_count_a: z
@@ -157,7 +237,11 @@ export const findCommonAncestorsOutput = z.object({
 
 type Ancestor = z.infer<typeof ancestor>;
 type DescentStep = z.infer<typeof descentStep>;
+type LinkQualification = z.infer<typeof linkQualificationSchema>;
 type NearestAncestor = z.infer<typeof nearestAncestor>;
+type Relationship = z.infer<typeof relationshipSchema>;
+type RelationshipKind = z.infer<typeof relationshipKindSchema>;
+type RelationshipSharing = z.infer<typeof relationshipSharingSchema>;
 type Walk = NonNullable<Awaited<ReturnType<typeof walkPedigree>>>;
 
 interface WalkNode {
@@ -203,7 +287,11 @@ function buildWalkGraph(walk: Walk): WalkGraph {
   }
   const childrenOf = new Map<number, number[]>();
   for (const node of nodes.values()) {
-    for (const parentId of [node.father_id, node.mother_id]) {
+    const parentIds =
+      node.father_id !== undefined && node.father_id === node.mother_id
+        ? [node.father_id]
+        : [node.father_id, node.mother_id];
+    for (const parentId of parentIds) {
       if (parentId === undefined || !nodes.has(parentId)) continue;
       const list = childrenOf.get(parentId);
       if (list) list.push(node.id);
@@ -211,6 +299,443 @@ function buildWalkGraph(walk: Walk): WalkGraph {
     }
   }
   return { rootId: walk.root.id, nodes, childrenOf };
+}
+
+/** Assign each node its Tarjan strongly connected component ID (iterative, stack-safe). */
+function computeSccs(adj: Map<number, number[]>): Map<number, number> {
+  const index = new Map<number, number>();
+  const lowlink = new Map<number, number>();
+  const onStack = new Set<number>();
+  const tarjanStack: number[] = [];
+  const sccOf = new Map<number, number>();
+  let nextIndex = 0;
+  let nextScc = 0;
+
+  for (const start of adj.keys()) {
+    if (index.has(start)) continue;
+    const frames: { node: number; neighbors: number[]; edgeIdx: number }[] = [
+      { node: start, neighbors: adj.get(start) ?? [], edgeIdx: 0 },
+    ];
+    index.set(start, nextIndex);
+    lowlink.set(start, nextIndex);
+    nextIndex++;
+    tarjanStack.push(start);
+    onStack.add(start);
+
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      if (!frame) break;
+      const { node, neighbors } = frame;
+      if (frame.edgeIdx < neighbors.length) {
+        const next = neighbors[frame.edgeIdx++];
+        if (next === undefined) continue;
+        if (!index.has(next)) {
+          index.set(next, nextIndex);
+          lowlink.set(next, nextIndex);
+          nextIndex++;
+          tarjanStack.push(next);
+          onStack.add(next);
+          frames.push({ node: next, neighbors: adj.get(next) ?? [], edgeIdx: 0 });
+        } else if (onStack.has(next)) {
+          lowlink.set(node, Math.min(lowlink.get(node) ?? nextIndex, index.get(next) ?? nextIndex));
+        }
+      } else {
+        frames.pop();
+        const nodeLow = lowlink.get(node) ?? 0;
+        const callerFrame = frames[frames.length - 1];
+        if (callerFrame) {
+          lowlink.set(
+            callerFrame.node,
+            Math.min(lowlink.get(callerFrame.node) ?? nodeLow, nodeLow),
+          );
+        }
+        if (nodeLow === index.get(node)) {
+          const sccId = nextScc++;
+          while (true) {
+            const member = tarjanStack.pop();
+            if (member === undefined) break;
+            onStack.delete(member);
+            sccOf.set(member, sccId);
+            if (member === node) break;
+          }
+        }
+      }
+    }
+  }
+  return sccOf;
+}
+
+/**
+ * Count distinct published descent lines of length `0..generations` from `graph.rootId` to each
+ * node via bounded-depth layered DP, dropping cycle-participating edges and duplicate parent slots.
+ */
+function countDescentLines(graph: WalkGraph, generations: number): Map<number, number> {
+  const rawAdj = new Map<number, number[]>();
+  for (const node of graph.nodes.values()) {
+    const parents: number[] = [];
+    if (
+      node.father_id !== undefined &&
+      node.father_id !== node.id &&
+      graph.nodes.has(node.father_id)
+    )
+      parents.push(node.father_id);
+    if (
+      node.mother_id !== undefined &&
+      node.mother_id !== node.id &&
+      node.mother_id !== node.father_id &&
+      graph.nodes.has(node.mother_id)
+    )
+      parents.push(node.mother_id);
+    rawAdj.set(node.id, parents);
+  }
+  const sccOf = computeSccs(rawAdj);
+  const dagAdj = new Map<number, number[]>();
+  for (const [id, parents] of rawAdj) {
+    const myScc = sccOf.get(id);
+    const acyclic = parents.filter((parentId) => sccOf.get(parentId) !== myScc);
+    if (acyclic.length) dagAdj.set(id, acyclic);
+  }
+
+  const total = new Map<number, number>([[graph.rootId, 1]]);
+  let layer = new Map<number, number>([[graph.rootId, 1]]);
+  for (let step = 0; step < generations && layer.size > 0; step++) {
+    const nextLayer = new Map<number, number>();
+    for (const [id, ways] of layer) {
+      for (const parentId of dagAdj.get(id) ?? []) {
+        nextLayer.set(
+          parentId,
+          Math.min(Number.MAX_SAFE_INTEGER, (nextLayer.get(parentId) ?? 0) + ways),
+        );
+      }
+    }
+    for (const [id, ways] of nextLayer) {
+      total.set(id, Math.min(Number.MAX_SAFE_INTEGER, (total.get(id) ?? 0) + ways));
+    }
+    layer = nextLayer;
+  }
+  return total;
+}
+
+function shortestDistancesFromRoot(graph: WalkGraph, generations: number): Map<number, number> {
+  const dist = new Map<number, number>([[graph.rootId, 0]]);
+  const queue = [graph.rootId];
+  for (const id of queue) {
+    const d = dist.get(id);
+    if (d === undefined || d >= generations) continue;
+    const node = graph.nodes.get(id);
+    if (!node) continue;
+    for (const parentId of [node.father_id, node.mother_id]) {
+      if (parentId === undefined || !graph.nodes.has(parentId) || dist.has(parentId)) continue;
+      dist.set(parentId, d + 1);
+      queue.push(parentId);
+    }
+  }
+  return dist;
+}
+
+function addQualification(target: Set<LinkQualification>, status: ParentStatus | undefined): void {
+  if (status === 'non_biological' || status === 'uncertain') target.add(status);
+}
+
+/** Collect `non_biological` / `uncertain` statuses along every shortest path from root to target. */
+function shortestPathQualifications(
+  graph: WalkGraph,
+  distFromRoot: Map<number, number>,
+  targetId: number,
+  depth: number,
+): Set<LinkQualification> {
+  const quals = new Set<LinkQualification>();
+  if (depth === 0 || distFromRoot.get(targetId) !== depth) return quals;
+  const visited = new Set<number>([targetId]);
+  const queue = [targetId];
+  for (const nodeId of queue) {
+    const d = distFromRoot.get(nodeId);
+    if (d === undefined || d === 0) continue;
+    for (const childId of graph.childrenOf.get(nodeId) ?? []) {
+      if (distFromRoot.get(childId) !== d - 1) continue;
+      const child = graph.nodes.get(childId);
+      if (!child) continue;
+      if (child.father_id === nodeId) addQualification(quals, child.father_status);
+      if (child.mother_id === nodeId) addQualification(quals, child.mother_status);
+      if (!visited.has(childId)) {
+        visited.add(childId);
+        queue.push(childId);
+      }
+    }
+  }
+  return quals;
+}
+
+function ordinal(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1:
+      return `${n}st`;
+    case 2:
+      return `${n}nd`;
+    case 3:
+      return `${n}rd`;
+    default:
+      return `${n}th`;
+  }
+}
+
+const cousinDegrees = [
+  '',
+  'first',
+  'second',
+  'third',
+  'fourth',
+  'fifth',
+  'sixth',
+  'seventh',
+  'eighth',
+  'ninth',
+  'tenth',
+] as const;
+
+function relationshipLabel(
+  kind: RelationshipKind,
+  m: number,
+  n: number,
+  sharing: RelationshipSharing | undefined,
+): string {
+  if (kind === 'direct_ancestor') {
+    const dist = Math.max(m, n);
+    if (dist === 1) return 'parent';
+    if (dist === 2) return 'grandparent';
+    if (dist === 3) return 'great-grandparent';
+    return `${ordinal(dist - 2)} great-grandparent`;
+  }
+  if (kind === 'sibling') {
+    if (sharing === 'full') return 'full siblings';
+    if (sharing === 'half') return 'half siblings';
+    return 'siblings';
+  }
+  if (kind === 'avuncular') {
+    const dist = Math.max(m, n);
+    const base =
+      dist === 2
+        ? 'aunt or uncle'
+        : dist === 3
+          ? 'great-aunt or great-uncle'
+          : `${ordinal(dist - 2)} great-aunt or great-uncle`;
+    return sharing === 'half' ? `half ${base}` : base;
+  }
+  const degree = Math.min(m, n) - 1;
+  const removed = Math.abs(m - n);
+  const degreeText = cousinDegrees[degree] || ordinal(degree);
+  const removedText =
+    removed === 0
+      ? ''
+      : removed === 1
+        ? ' once removed'
+        : removed === 2
+          ? ' twice removed'
+          : ` ${removed} times removed`;
+  const base = `${degreeText} cousins${removedText}`;
+  return sharing === 'half' ? `half ${base}` : base;
+}
+
+function collateralKind(m: number, n: number): Exclude<RelationshipKind, 'direct_ancestor'> {
+  if (m === 1 && n === 1) return 'sibling';
+  if (m === 1 || n === 1) return 'avuncular';
+  return 'cousin';
+}
+
+function otherParentSlot(child: WalkNode, sharedId: number): number | undefined {
+  if (child.father_id === sharedId && child.mother_id === sharedId) return undefined;
+  return child.father_id === sharedId ? child.mother_id : child.father_id;
+}
+
+function orderedQualifications(
+  quals: Set<LinkQualification>,
+): [LinkQualification, ...LinkQualification[]] | undefined {
+  const ordered: LinkQualification[] = [];
+  if (quals.has('non_biological')) ordered.push('non_biological');
+  if (quals.has('uncertain')) ordered.push('uncertain');
+  const first = ordered[0];
+  return first !== undefined ? [first, ...ordered.slice(1)] : undefined;
+}
+
+/**
+ * Derive gender-neutral kinship relationships from `nearest` by grouping shared parents per tied
+ * child pair `(childA, childB)` at `(m - 1, n - 1)`.
+ */
+function deriveRelationships(
+  nearest: NearestAncestor[],
+  graphA: WalkGraph,
+  graphB: WalkGraph,
+  generations: number,
+): [Relationship, ...Relationship[]] | undefined {
+  if (!nearest.length) return undefined;
+  const distA = shortestDistancesFromRoot(graphA, generations);
+  const distB = shortestDistancesFromRoot(graphB, generations);
+
+  interface DraftRelationship {
+    ancestorIds: [number, ...number[]];
+    kind: RelationshipKind;
+    m: number;
+    n: number;
+    quals: Set<LinkQualification>;
+    sharing?: RelationshipSharing | undefined;
+  }
+
+  const drafts = new Map<string, DraftRelationship>();
+  const recordDraft = (draft: DraftRelationship) => {
+    const key = `${draft.kind}:${draft.m}:${draft.n}:${draft.sharing ?? ''}:${draft.ancestorIds.join(',')}`;
+    const existing = drafts.get(key);
+    if (existing) {
+      for (const q of draft.quals) existing.quals.add(q);
+    } else {
+      drafts.set(key, draft);
+    }
+  };
+
+  interface ChildPairBucket {
+    ancestorIds: Set<number>;
+    cA: WalkNode;
+    cB: WalkNode;
+    m: number;
+    n: number;
+  }
+  const childPairBuckets = new Map<string, ChildPairBucket>();
+
+  for (const row of nearest) {
+    const m = row.generations_from_a;
+    const n = row.generations_from_b;
+    if (m === 0 || n === 0) {
+      const quals = new Set<LinkQualification>();
+      if (m > 0) {
+        if (distA.get(row.id) === m) {
+          for (const q of shortestPathQualifications(graphA, distA, row.id, m)) quals.add(q);
+        } else {
+          for (const step of row.line_from_a ?? []) addQualification(quals, step.link_status);
+        }
+      }
+      if (n > 0) {
+        if (distB.get(row.id) === n) {
+          for (const q of shortestPathQualifications(graphB, distB, row.id, n)) quals.add(q);
+        } else {
+          for (const step of row.line_from_b ?? []) addQualification(quals, step.link_status);
+        }
+      }
+      recordDraft({ kind: 'direct_ancestor', m, n, ancestorIds: [row.id], quals });
+      continue;
+    }
+
+    const childrenA =
+      distA.get(row.id) === m
+        ? (graphA.childrenOf.get(row.id) ?? []).filter((id) => distA.get(id) === m - 1)
+        : [];
+    const childrenB =
+      distB.get(row.id) === n
+        ? (graphB.childrenOf.get(row.id) ?? []).filter((id) => distB.get(id) === n - 1)
+        : [];
+    if (!childrenA.length || !childrenB.length) {
+      const quals = new Set<LinkQualification>();
+      for (const step of row.line_from_a ?? []) addQualification(quals, step.link_status);
+      for (const step of row.line_from_b ?? []) addQualification(quals, step.link_status);
+      recordDraft({
+        kind: collateralKind(m, n),
+        m,
+        n,
+        ancestorIds: [row.id],
+        sharing: 'undetermined',
+        quals,
+      });
+      continue;
+    }
+
+    for (const cAId of childrenA) {
+      const cA = graphA.nodes.get(cAId);
+      if (!cA) continue;
+      for (const cBId of childrenB) {
+        const cB = graphB.nodes.get(cBId);
+        if (!cB) continue;
+        const pairKey = `${m}:${n}:${cAId}:${cBId}`;
+        const existing = childPairBuckets.get(pairKey);
+        if (existing) existing.ancestorIds.add(row.id);
+        else
+          childPairBuckets.set(pairKey, {
+            m,
+            n,
+            cA,
+            cB,
+            ancestorIds: new Set([row.id]),
+          });
+      }
+    }
+  }
+
+  for (const { m, n, cA, cB, ancestorIds } of childPairBuckets.values()) {
+    const sorted = [...ancestorIds].sort((left, right) => left - right);
+    const firstId = sorted[0];
+    if (firstId === undefined) continue;
+    const ids: [number, ...number[]] = [firstId, ...sorted.slice(1)];
+    let sharing: RelationshipSharing;
+    if (ids.length >= 2) {
+      sharing = 'full';
+    } else {
+      const otherA = otherParentSlot(cA, firstId);
+      const otherB = otherParentSlot(cB, firstId);
+      sharing =
+        otherA !== undefined && otherB !== undefined && otherA !== otherB ? 'half' : 'undetermined';
+    }
+    const quals = new Set<LinkQualification>();
+    for (const q of shortestPathQualifications(graphA, distA, cA.id, m - 1)) quals.add(q);
+    for (const q of shortestPathQualifications(graphB, distB, cB.id, n - 1)) quals.add(q);
+    for (const ancId of ids) {
+      if (cA.father_id === ancId) addQualification(quals, cA.father_status);
+      if (cA.mother_id === ancId) addQualification(quals, cA.mother_status);
+      if (cB.father_id === ancId) addQualification(quals, cB.father_status);
+      if (cB.mother_id === ancId) addQualification(quals, cB.mother_status);
+    }
+    recordDraft({
+      kind: collateralKind(m, n),
+      m,
+      n,
+      ancestorIds: ids,
+      sharing,
+      quals,
+    });
+  }
+
+  const relationships = [...drafts.values()]
+    .map((draft): Relationship => {
+      const linkQualifications = orderedQualifications(draft.quals);
+      const direction =
+        draft.m < draft.n
+          ? ('a_to_b' as const)
+          : draft.n < draft.m
+            ? ('b_to_a' as const)
+            : undefined;
+      return {
+        label: relationshipLabel(draft.kind, draft.m, draft.n, draft.sharing),
+        kind: draft.kind,
+        generations_from_a: draft.m,
+        generations_from_b: draft.n,
+        ancestor_ids: draft.ancestorIds,
+        ...(direction !== undefined && { direction }),
+        ...(draft.kind === 'cousin' && {
+          degree: Math.min(draft.m, draft.n) - 1,
+          removed: Math.abs(draft.m - draft.n),
+        }),
+        ...(draft.sharing !== undefined && { sharing: draft.sharing }),
+        ...(linkQualifications !== undefined && { link_qualifications: linkQualifications }),
+      };
+    })
+    .sort(
+      (left, right) =>
+        (left.ancestor_ids[0] ?? 0) - (right.ancestor_ids[0] ?? 0) ||
+        left.generations_from_a - right.generations_from_a ||
+        left.generations_from_b - right.generations_from_b ||
+        left.ancestor_ids.length - right.ancestor_ids.length,
+    );
+
+  const first = relationships[0];
+  return first !== undefined ? [first, ...relationships.slice(1)] : undefined;
 }
 
 /**
@@ -329,7 +854,22 @@ export async function findCommonAncestors(
   if (!a || !b) return { source, found: false, guidance: missingRootGuidance };
 
   const sameProfile = a.root.id === b.root.id;
-  const common = sameProfile ? [] : intersect(a, b);
+  const rawCommon = sameProfile ? [] : intersect(a, b);
+  const graphA = rawCommon.length ? buildWalkGraph(a) : undefined;
+  const graphB = rawCommon.length ? buildWalkGraph(b) : undefined;
+  const linesA = graphA ? countDescentLines(graphA, input.generations) : undefined;
+  const linesB = graphB ? countDescentLines(graphB, input.generations) : undefined;
+  let pedigreeCollapse = false;
+  const common: Ancestor[] = rawCommon.map((row) => {
+    const countA = linesA?.get(row.id) ?? 0;
+    const countB = linesB?.get(row.id) ?? 0;
+    if (countA > 1 || countB > 1) pedigreeCollapse = true;
+    return {
+      ...row,
+      ...(countA > 1 && { lines_from_a: countA }),
+      ...(countB > 1 && { lines_from_b: countB }),
+    };
+  });
   const minimum = common[0];
   const pageLimitValue = Math.min(input.limit, commonPageMaximum);
   const page = common.slice(input.offset, input.offset + pageLimitValue);
@@ -344,8 +884,6 @@ export async function findCommonAncestors(
     );
   let missingLine = false;
   const nearestTies = minimum ? common.filter((row) => distance(row) === distance(minimum)) : [];
-  const graphA = nearestTies.length ? buildWalkGraph(a) : undefined;
-  const graphB = nearestTies.length ? buildWalkGraph(b) : undefined;
   const nearest: NearestAncestor[] =
     graphA && graphB
       ? nearestTies.map((row) => {
@@ -359,6 +897,8 @@ export async function findCommonAncestors(
           };
         })
       : [];
+  const relationships =
+    graphA && graphB ? deriveRelationships(nearest, graphA, graphB, input.generations) : undefined;
   if (missingLine)
     notices.push(
       'One or more lines of descent could not be shown because the connecting parent links are not publishable at that distance.',
@@ -377,6 +917,8 @@ export async function findCommonAncestors(
     next_offset: hasMore ? next : undefined,
     common: page,
     nearest,
+    relationships,
+    pedigree_collapse: pedigreeCollapse || undefined,
     searched_a: a.people.length,
     searched_b: b.people.length,
     open_end_count_a: a.openEnds.length,

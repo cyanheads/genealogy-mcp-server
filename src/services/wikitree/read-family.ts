@@ -6,6 +6,7 @@ import {
   isVisible,
   parseWikiTree,
   profileFields,
+  publicTreePrivacy,
   rawProfileSchema,
   sourceId,
   summarize,
@@ -172,7 +173,11 @@ export async function readFamily(key: string, withholdLiving: boolean, signal: A
       : row.IsLiving == null && row.Id
         ? verified.get(row.Id)
         : undefined;
-    if (!profile || profile.Id === root.Id || (withholdLiving && (profile.Privacy ?? 0) < 50))
+    if (
+      !profile ||
+      profile.Id === root.Id ||
+      (withholdLiving && (profile.Privacy ?? 0) < publicTreePrivacy)
+    )
       continue;
     const existing = relatives.get(profile.Id);
     if (existing) existing.roles.add(role);

@@ -9,7 +9,7 @@ import {
   getProfilesInput,
   getProfilesOutput,
 } from '../../../services/wikitree/get-profiles.js';
-import { wikiTreeDeadline } from '../../../services/wikitree/wiki-request.js';
+import { withWikiTreeDeadline } from '../../../services/wikitree/wiki-request.js';
 
 /** Read WikiTree Profiles. */
 export const getProfilesTool = tool('genealogy_get_profiles', {
@@ -18,6 +18,14 @@ export const getProfilesTool = tool('genealogy_get_profiles', {
     'Read up to 100 WikiTree profiles in request order, with optional biographies or categories. Use genealogy_search_profiles to find profile IDs or locate an unresolved profile. Cite the linked WikiTree profile when using its contributor research.',
   annotations: readOnly,
   errors: [
+    {
+      reason: 'upstream_timeout',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'WikiTree did not finish within the 45-second call deadline.',
+      recovery: unavailableHint,
+      retryable: true,
+      thrownBy: 'service',
+    },
     {
       reason: 'retry_deadline_exceeded',
       code: JsonRpcErrorCode.Timeout,
@@ -45,6 +53,7 @@ export const getProfilesTool = tool('genealogy_get_profiles', {
   ],
   input: getProfilesInput,
   output: getProfilesOutput,
-  handler: (input, ctx) => getProfiles(input, wikiTreeDeadline(ctx.signal)),
+  handler: (input, ctx) =>
+    withWikiTreeDeadline(ctx.signal, (deadline) => getProfiles(input, deadline)),
   format: formatData,
 });

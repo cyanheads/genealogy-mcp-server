@@ -10,7 +10,7 @@ import {
   searchProfilesInput,
   searchProfilesOutput,
 } from '../../../services/wikitree/search-profiles.js';
-import { wikiTreeDeadline } from '../../../services/wikitree/wiki-request.js';
+import { withWikiTreeDeadline } from '../../../services/wikitree/wiki-request.js';
 
 /** Search WikiTree Profiles. */
 export const searchProfilesTool = tool('genealogy_search_profiles', {
@@ -34,6 +34,14 @@ export const searchProfilesTool = tool('genealogy_search_profiles', {
       recovery:
         'Remove birth_date or use a date before 1940. death_date and the other filters still narrow the search.',
       retryable: false,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_timeout',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'WikiTree did not finish within the 45-second call deadline.',
+      recovery: unavailableHint,
+      retryable: true,
       thrownBy: 'service',
     },
     {
@@ -63,6 +71,7 @@ export const searchProfilesTool = tool('genealogy_search_profiles', {
   ],
   input: searchProfilesInput,
   output: searchProfilesOutput,
-  handler: (input, ctx) => searchProfiles(input, wikiTreeDeadline(ctx.signal)),
+  handler: (input, ctx) =>
+    withWikiTreeDeadline(ctx.signal, (deadline) => searchProfiles(input, deadline)),
   format: formatData,
 });
