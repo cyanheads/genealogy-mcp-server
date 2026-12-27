@@ -1,23 +1,35 @@
 /** @fileoverview Dispatch one deep search after validating the chosen source's filter contract. */
 import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
-import { searchMirror } from '../mirror/mirror-service.js';
-import { mirrorSources } from '../mirror/mirror-sources.js';
-import { protectedSource } from '../mirror/project-row.js';
-import { archiveSource, searchArchiveRecords } from '../open-archives/search-records.js';
-import { indexes, resolveNycPlace, socrataSources } from '../socrata/indexes.js';
-import { searchIndex } from '../socrata/search-index.js';
+import { resolveNycPlace } from '../socrata/indexes.js';
 import { searchProfilesInput } from '../wikitree/search-profiles.js';
+import { recordProviders } from './record-providers.js';
 import type { RecordQuery, SourceDescriptor } from './records.js';
 
-export const recordSources = [archiveSource, ...socrataSources, ...mirrorSources];
-const historicalSources = new Set([
-  ...indexes.filter((index) => index.protectedEvent).map((index) => index.id),
-  ...mirrorSources.map((source) => source.id).filter(protectedSource),
-]);
+const registry = new Map(
+  recordProviders.flatMap((provider) =>
+    provider.sources.map((source) => [source.descriptor.id, { ...source, provider }] as const),
+  ),
+);
+
+/** Every record source's coverage entry, in listing and search order. */
+export const recordSources = [...registry.values()].map((source) => source.descriptor);
+
+/** The search rules registered for a record source. Throws for a source no provider registered. */
+export function recordSource(id: string) {
+  const source = registry.get(id);
+  if (!source) throw new Error(`Record source ${id} is not registered.`);
+  return source;
+}
+
+/** The publication or update date a live source states, or undefined when it states none. */
+export async function recordAsOf(id: string, signal: AbortSignal): Promise<string | undefined> {
+  return await recordSource(id).provider.asOf?.(id, signal);
+}
+
 /** The latest year visible under the active historical privacy policy. */
 export function historicalYearTo(source: SourceDescriptor) {
-  return historicalSources.has(source.id) && getServerConfig().withholdLiving
+  return registry.get(source.id)?.historical && getServerConfig().withholdLiving
     ? new Date().getUTCFullYear() - 101
     : undefined;
 }
@@ -57,55 +69,73 @@ export function recordYearExclusion(source: SourceDescriptor, range: YearRange) 
   return;
 }
 
-const sourceOwnStateTails = new Map<string, readonly string[]>([
-  ['ct_deaths', ['CT', 'CONNECTICUT']],
-  ['ct_marriages', ['CT', 'CONNECTICUT']],
-  ['ct_divorces', ['CT', 'CONNECTICUT']],
-  ['ny_deaths_pre1957', ['NY', 'NEW YORK']],
-  ['mn_deaths', ['MN', 'MINNESOTA']],
-  ['ne_deaths', ['NE', 'NEBRASKA']],
-  ['vt_deaths', ['VT', 'VERMONT']],
-  ['oh_births', ['OH', 'OHIO']],
-  ['sd_births', ['SD', 'SOUTH DAKOTA']],
+/** Uppercase, unaccented country names a caller can append to a place or give alone, by ISO code. */
+const countryNames = new Map<string, readonly string[]>([
+  ['AU', ['AUSTRALIA']],
+  ['BE', ['BELGIUM', 'BELGIQUE', 'BELGIE']],
+  ['CA', ['CANADA']],
+  ['ES', ['SPAIN', 'ESPANA', 'ESPANYA']],
+  ['SE', ['SWEDEN', 'SVERIGE']],
+  ['US', ['US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA']],
 ]);
 
-function stripStateTail(place: string, tails: readonly string[]): string {
-  const trimmed = place.trim();
-  const comma = trimmed.lastIndexOf(',');
-  if (comma <= 0) return trimmed;
-  const prefix = trimmed.slice(0, comma).trim();
-  const suffix = trimmed
-    .slice(comma + 1)
+/** Marks are dropped before NFD as well as after, which keeps the fold linear in the caller's text. */
+const foldPlaceName = (name: string) =>
+  name
+    .replace(/\p{M}/gu, '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replaceAll('.', '')
     .trim()
     .toUpperCase();
-  if (prefix && tails.includes(suffix)) return prefix;
-  return trimmed;
+
+/**
+ * Drop trailing names of the source's own region and country, so `Hartford, CT, USA` becomes
+ * `Hartford`. Returns undefined when nothing else is left and the place means the whole source.
+ */
+function withoutOwnRegion(id: string, place: string): string | undefined {
+  const { descriptor, region = [], regionIsPlace } = recordSource(id);
+  const [country] = descriptor.country;
+  const own = new Set([
+    ...region,
+    ...((descriptor.country.length === 1 && country && countryNames.get(country)) || []),
+  ]);
+  const parts = place
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  let kept = parts.length;
+  while (kept > (regionIsPlace ? 1 : 0) && own.has(foldPlaceName(parts[kept - 1] ?? ''))) kept--;
+  if (kept === parts.length) return place.trim();
+  return kept ? parts.slice(0, kept).join(', ') : undefined;
 }
 
-export const allNycBoroughsNotice =
+const allNycBoroughsNotice =
   'New York City covers all five boroughs, so the search ran without a borough filter.';
 
-export type ResolvedRecordPlace = {
-  allNycBoroughs?: true;
-  place: string | undefined;
-};
+/** A place as the source should receive it. `notice` is set when the place covers the whole source. */
+export type ResolvedRecordPlace = { place: string } | { place: undefined; notice: string };
 
 /** Resolve an accepted place to its effective query value, or return undefined if unsupported. */
 export function resolveRecordPlace(
   source: SourceDescriptor,
   place: string,
 ): ResolvedRecordPlace | undefined {
+  const own = withoutOwnRegion(source.id, place);
+  if (own === undefined)
+    return {
+      place: undefined,
+      notice: `${place.trim()} covers every ${source.id} record, so the search ran without a place filter.`,
+    };
   if (source.place_values) {
-    const resolved = resolveNycPlace(place);
+    const resolved = resolveNycPlace(own);
     if (!resolved) return undefined;
     return resolved.kind === 'all_boroughs'
-      ? { place: undefined, allNycBoroughs: true }
+      ? { place: undefined, notice: allNycBoroughsNotice }
       : { place: resolved.county };
   }
-  const tails = sourceOwnStateTails.get(source.id);
-  return { place: tails ? stripStateTail(place, tails) : place };
+  return { place: own };
 }
-const descriptorById = new Map(recordSources.map((source) => [source.id, source]));
 export const profileSource: SourceDescriptor = {
   id: 'wikitree',
   kind: 'shared tree profiles',
@@ -119,50 +149,18 @@ export const profileSource: SourceDescriptor = {
   description:
     'Worldwide shared family tree. Parent links and biographies reflect contributor research.',
 };
-/**
- * Rows per page for every record source. A full page stays near 1 MB of `content[]` text, the
- * larger MCP result surface. Open Archives returns at most 100 rows, well under that, so its cap is
- * the upstream maximum. Socrata indexes and the mirror have no practical maximum, so each cap is the
- * row count whose page measures about 1 MB; a mirror cap is 1 MiB divided by the measured
- * `content[]` bytes per row, rounded down to the hundred, wherever 2,000 rows would outweigh the
- * largest live page.
- */
-const pageLimits = new Map<string, number>([
-  ['openarchieven', 100],
-  ['va_gravesites', 1200],
-  ['ny_deaths', 1500],
-  ['nyc_deaths', 1500],
-  ['ct_deaths', 2000],
-  ['ct_marriages', 1700],
-  ['nyc_births', 1600],
-  ['nyc_marriages', 1600],
-  ['ct_divorces', 1500],
-  ['va_birls', 1000],
-  ['ny_deaths_pre1957', 1300],
-  ['nj_deaths', 1300],
-  ['mn_deaths', 900],
-  ['hi_deaths', 1500],
-  ['ne_deaths', 1500],
-  ['vt_deaths', 1400],
-  ['oh_births', 1300],
-  ['mo_births', 2000],
-  ['sd_births', 1100],
-  ['hi_marriages', 1600],
-  ['mo_deaths', 2000],
-]);
-/** The page cap of a record source. Throws for a source missing from the table above. */
+/** The page cap of a record source. Throws for a source no provider registered. */
 export function recordLimit(s: SourceDescriptor) {
-  const cap = pageLimits.get(s.id);
-  if (cap === undefined) throw new Error(`No page limit is defined for record source ${s.id}.`);
-  return cap;
+  return recordSource(s.id).pageLimit;
 }
 export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
-  const source = descriptorById.get(q.source);
-  if (!source)
+  const registered = registry.get(q.source);
+  if (!registered)
     throw invalidParams(
       'Unknown record source. Consult genealogy_list_reference with topic=sources.',
       { reason: 'unsupported_filter' },
     );
+  const source = registered.descriptor;
   const allowed = new Set(['source', 'limit', 'offset', ...source.filters]);
   for (const [key, v] of Object.entries(q))
     if (v !== undefined && !allowed.has(key))
@@ -171,13 +169,17 @@ export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
         { reason: 'unsupported_filter', field: key },
       );
   const resolvedPlace = q.place === undefined ? undefined : resolveRecordPlace(source, q.place);
-  if (!q.query && !q.first_name && !q.last_name) {
+  if (!q.query && !q.first_name && !q.last_name && !q.voyage_id) {
     if (!q.certificate_number)
-      throw invalidParams('Supply a name or an Open Archives query.', { reason: 'name_required' });
+      throw invalidParams(
+        source.filters.includes('voyage_id')
+          ? 'Supply a name or a voyage_id.'
+          : 'Supply a name or an Open Archives query.',
+        { reason: 'name_required' },
+      );
     if (
       !q.place ||
-      !resolvedPlace ||
-      resolvedPlace.allNycBoroughs ||
+      resolvedPlace?.place === undefined ||
       q.year_from === undefined ||
       q.year_from !== q.year_to
     )
@@ -218,12 +220,9 @@ export async function searchRecords(q: RecordQuery, signal: AbortSignal) {
   const cap = recordLimit(source);
   const input = { ...q, place: resolvedPlace?.place, limit: Math.min(q.limit, cap) };
   const scoped = AbortSignal.any([signal, AbortSignal.timeout(48_000)]);
-  const page = await (source.id === 'openarchieven'
-    ? searchArchiveRecords(input, scoped)
-    : source.access === 'mirror'
-      ? searchMirror(input, scoped)
-      : searchIndex(input, scoped, cutoff));
-  if (resolvedPlace?.allNycBoroughs) page.notices = [allNycBoroughsNotice, ...(page.notices ?? [])];
+  const page = await registered.provider.search(input, scoped, cutoff);
+  if (resolvedPlace && 'notice' in resolvedPlace)
+    page.notices = [resolvedPlace.notice, ...(page.notices ?? [])];
   if (!page.total && (input.place || input.event_place) && source.place_filter)
     page.notices = [...(page.notices ?? []), `Place matched against ${source.place_filter}.`];
   if (!page.total && outsideYears(input, source.year_from, source.year_to))

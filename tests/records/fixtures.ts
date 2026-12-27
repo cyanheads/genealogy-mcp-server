@@ -1,6 +1,8 @@
 /** @fileoverview Provider-boundary fixtures and records contract assertions. */
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { expect, vi } from 'vitest';
+import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 
 type Result = {
   content: { type: string; text?: string | undefined }[];
@@ -28,6 +30,13 @@ export function expectParity(result: Result) {
   expect(JSON.parse(markdown?.[2] ?? '')).toEqual(
     JSON.parse(JSON.stringify(result.structuredContent)),
   );
+}
+
+/** Search through the tool and return its page, after checking that both result surfaces agree. */
+export async function search(input: Record<string, unknown> & { source: string }) {
+  const result = await runToolContract(searchRecordsTool, input);
+  expectParity(result);
+  return searchRecordsTool.output.parse(result.structuredContent);
 }
 
 export function expectInvalid(result: Result, message: string, reason?: string) {

@@ -1,22 +1,29 @@
-/** @fileoverview Read an Open Archives record by its ID or canonical URL. */
+/** @fileoverview Read one full archival record by its ID or canonical URL. */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { historicalYearTo } from '../../../services/genealogy/search-records.js';
 import { formatData, readOnly } from '../../../services/genealogy/tool-fields.js';
 import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
 import { archiveCodeRecovery } from '../../../services/open-archives/client.js';
 import { readArchiveRecord } from '../../../services/open-archives/read-record.js';
+import {
+  readRegisterRecord,
+  registerId,
+} from '../../../services/riksarkivet/read-register-entry.js';
+import { seBirths } from '../../../services/riksarkivet/registers.js';
+
 export const getRecordTool = tool('genealogy_get_record', {
-  title: 'Read Open Archives Record',
+  title: 'Read Archival Record',
   description:
-    'Read an Open Archives record by its ID or canonical URL. Returns its source citation, scan links, people, events and relationships. Obtain an ID with genealogy_search_records.',
+    'Read a full record from Open Archives or the Swedish birth and marriage registers by its ID or canonical URL. Returns its source citation, scan links, people, events and relationships. Obtain an ID with genealogy_search_records.',
   annotations: readOnly,
   errors: [
     {
       reason: 'invalid_identifier',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'record_id is not a valid archive_code:identifier key or Open Archives record URL.',
+      when: 'record_id is not a valid Open Archives or Riksarkivet identifier or record URL.',
       recovery:
-        'Copy record_id or the canonical record URL from a genealogy_search_records openarchieven result.',
+        'Copy record_id or the canonical record URL from a genealogy_search_records result on openarchieven, se_births or se_marriages.',
       retryable: false,
       thrownBy: 'service',
     },
@@ -30,7 +37,7 @@ export const getRecordTool = tool('genealogy_get_record', {
     {
       reason: 'retry_deadline_exceeded',
       code: JsonRpcErrorCode.Timeout,
-      when: 'Open Archives did not answer within the upstream retry deadline.',
+      when: 'The archive did not answer within the upstream retry deadline.',
       recovery: unavailableHint,
       retryable: true,
       thrownBy: 'service',
@@ -38,7 +45,7 @@ export const getRecordTool = tool('genealogy_get_record', {
     {
       reason: 'upstream_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'Open Archives returned a transient server error or network failure.',
+      when: 'The archive returned a transient server error or network failure.',
       recovery: unavailableHint,
       retryable: true,
       thrownBy: 'service',
@@ -46,7 +53,7 @@ export const getRecordTool = tool('genealogy_get_record', {
     {
       reason: 'rate_limited',
       code: JsonRpcErrorCode.RateLimited,
-      when: 'Open Archives rate-limited the request.',
+      when: 'The archive rate-limited the request.',
       recovery: rateLimitedHint,
       retryable: true,
       thrownBy: 'service',
@@ -58,7 +65,7 @@ export const getRecordTool = tool('genealogy_get_record', {
       .trim()
       .min(1)
       .describe(
-        'archive_code:identifier or an Open Archives HTTPS record URL, including a language suffix (/nl, /en, /de, or /fr). The archive code is case-insensitive.',
+        'archive_code:identifier or an Open Archives HTTPS record URL, including a language suffix (/nl, /en, /de, or /fr), with a case-insensitive archive code. For the Swedish registers, riksarkivet:ID or a https://data.riksarkivet.se/register/ URL, with a case-sensitive ID.',
       ),
   }),
   output: z.object({
@@ -90,6 +97,11 @@ export const getRecordTool = tool('genealogy_get_record', {
     url: z.string().optional().describe('Public record URL.'),
     guidance: z.string().optional().describe('How to recover from a missing record.'),
   }),
-  handler: (input, ctx) => readArchiveRecord(input.record_id, ctx.signal),
+  handler: ({ record_id }, ctx) => {
+    const register = registerId(record_id);
+    return register === undefined
+      ? readArchiveRecord(record_id, ctx.signal)
+      : readRegisterRecord(register, historicalYearTo(seBirths.descriptor), ctx.signal);
+  },
   format: formatData,
 });

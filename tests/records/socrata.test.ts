@@ -2,7 +2,7 @@
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
-import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.js';
+import { expectInvalid, expectParity, mockFetch, resultText, search } from './fixtures.js';
 
 beforeEach(() => {
   vi.stubEnv('MCP_TRANSPORT_TYPE', 'stdio');
@@ -127,6 +127,29 @@ it('requires a name or scoped certificate before searching a valid year window',
 
 const resourceCalls = (fetch: ReturnType<typeof mockFetch>) =>
   fetch.mock.calls.filter(([url]) => !url.pathname.startsWith('/api/views/'));
+
+it.each([
+  ["O'Fixture", '%O%F%I%X%T%U%R%E%'],
+  ['St. Fixture', '%S%T%F%I%X%T%U%R%E%'],
+  ['Fixtüré', '%F%I%X%T%U%R%E%'],
+  ['Fix\\_%ture', '%F%I%X%T%U%R%E%'],
+])(
+  'tests the letters of %s in order before folding the surname column (#49)',
+  async (last_name, pattern) => {
+    const fetch = mockFetch((url) =>
+      url.pathname.startsWith('/api/views/')
+        ? new Response(null, { status: 404 })
+        : [{ matches: '0' }],
+    );
+    const result = await runToolContract(searchRecordsTool, { source: 'ct_marriages', last_name });
+    expectParity(result);
+    const where = resourceCalls(fetch)[0]?.[0].searchParams.get('$where') ?? '';
+    for (const column of ['bride_surname', 'groom_surname'])
+      expect(where).toContain(
+        `(unaccent(upper(trim(${column}))) like '${pattern}' AND replace(replace(`,
+      );
+  },
+);
 
 it('compares the literal given-name term and trims padded index name fields', async () => {
   const fetch = mockFetch((url) => {
@@ -358,14 +381,14 @@ it('counts only unambiguous terminal divorce years across upstream pages', async
     if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     expect(url.pathname).toBe('/resource/nec2-j5qx.json');
     expect(url.searchParams.get('$where')).toContain("between '1880' and '1920'");
-    expect(url.searchParams.get('$limit')).toBe('1000');
+    expect(url.searchParams.get('$limit')).toBe('5000');
     const valid = { wife_former_name: 'Fixture', date_of_divorce: ' 03/04/1900 ' };
     if (url.searchParams.get('$offset') === '0')
       return [
         valid,
-        ...Array.from({ length: 999 }, () => ({ ...valid, date_of_divorce: '1899 or 1900' })),
+        ...Array.from({ length: 4999 }, () => ({ ...valid, date_of_divorce: '1899 or 1900' })),
       ];
-    expect(url.searchParams.get('$offset')).toBe('1000');
+    expect(url.searchParams.get('$offset')).toBe('5000');
     return [
       { ...valid, date_of_divorce: '1903' },
       { ...valid, date_of_divorce: '1904 uncertain' },
@@ -984,4 +1007,27 @@ it('assigns distinct reasons to cross-field validation errors and marks retry de
       },
     },
   });
+});
+
+it('keeps the surname of a person called Null', async () => {
+  mockFetch((url) =>
+    url.searchParams.get('$select')?.startsWith('count(')
+      ? [{ matches: '1' }]
+      : url.pathname.startsWith('/resource/')
+        ? [
+            {
+              d_first_name: 'Delano',
+              d_mid_name: '-',
+              d_last_name: 'Null',
+              relationship: 'Veteran (Self)',
+              v_last_name: 'Null',
+              rank: 'N/A',
+            },
+          ]
+        : { rowsUpdatedAt: 1_700_000_000 },
+  );
+  const { records } = await search({ source: 'va_gravesites', last_name: 'Null' });
+  expect(records[0]?.persons).toEqual([{ name: 'Delano Null', role: 'decedent' }]);
+  expect(records[0]?.details).toMatchObject({ v_last_name: 'Null' });
+  expect(records[0]?.details).not.toHaveProperty('rank');
 });

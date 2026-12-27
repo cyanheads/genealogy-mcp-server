@@ -420,7 +420,28 @@ it.each([
   },
 );
 
-it('stops the record searches still running when WikiTree fails the call', async () => {
+it.each<[string, () => Response, string]>([
+  ['rejects the request', () => new Response('Rejected', { status: 403 }), 'upstream_rejected'],
+  ['answers with a web page', () => new Response('<html></html>'), 'invalid_response'],
+  ['changes its layout', () => Response.json([{ profiles: [] }]), 'invalid_response'],
+])('keeps the record sources when WikiTree %s', async (_case, reply, reason) => {
+  mockFetch((url) =>
+    url.origin === 'https://api.wikitree.com'
+      ? reply()
+      : { response: { number_found: 0, docs: [] } },
+  );
+  const result = await runToolContract(findPersonTool, {
+    first_name: 'Ada',
+    last_name: 'Fixture',
+    country: 'NL',
+  });
+  expectParity(result);
+  const { profiles, records } = findPersonTool.output.parse(result.structuredContent);
+  expect(profiles).toMatchObject({ source: 'wikitree', status: 'unavailable', reason });
+  expect(records.find((entry) => entry.source === 'openarchieven')).toMatchObject({ status: 'ok' });
+});
+
+it('stops the record searches still running when WikiTree refuses the name', async () => {
   let recordSignal: AbortSignal | undefined;
   let recordStarted = () => {};
   const started = new Promise<void>((resolve) => {
@@ -428,7 +449,9 @@ it('stops the record searches still running when WikiTree fails the call', async
   });
   vi.stubGlobal('fetch', (url: URL, options: RequestInit) => {
     if (url.origin === 'https://api.wikitree.com')
-      return started.then(() => new Response('Rejected', { status: 400 }));
+      return started.then(() =>
+        Response.json([{ status: 'You must provide something to search with.' }]),
+      );
     recordSignal = options.signal ?? undefined;
     recordStarted();
     return new Promise((_resolve, reject) => {
@@ -444,7 +467,7 @@ it('stops the record searches still running when WikiTree fails the call', async
   });
   expect(result).toMatchObject({
     isError: true,
-    structuredContent: { error: { data: { reason: 'upstream_rejected' } } },
+    structuredContent: { error: { data: { reason: 'search_name_required' } } },
   });
   expect(recordSignal?.aborted).toBe(true);
 });
@@ -924,9 +947,33 @@ it.each([
         ]),
       });
       expect(resultText(result)).toContain('verified indexed event-year bounds');
-      expect(fetch.mock.calls.every(([url]) => url.pathname.startsWith('/api/views/'))).toBe(true);
+      expect(
+        fetch.mock.calls.every(([url]) =>
+          /^\/api\/(?:views|explore\/v2\.1\/catalog\/datasets)\//u.test(url.pathname),
+        ),
+      ).toBe(true);
     } else {
       expect(fetch).not.toHaveBeenCalled();
     }
   },
 );
+
+it('skips the sources that need a letter in each name or place and still searches the others', async () => {
+  mockFetch((url) => {
+    if (url.origin === 'https://api.wikitree.com')
+      return [{ status: 0, start: 0, limit: 5, total: 0, matches: [] }];
+    if (url.hostname === 'api.openarchieven.nl') return { response: { number_found: 0, docs: [] } };
+    return url.searchParams.get('$select')?.startsWith('count(') ? [{ matches: '0' }] : [];
+  });
+  const result = await runToolContract(findPersonTool, { first_name: '*', last_name: 'Fixture' });
+  expectParity(result);
+  const { records } = findPersonTool.output.parse(result.structuredContent);
+  const status = (source: string) => records.find((entry) => entry.source === source);
+  expect(status('openarchieven')).toMatchObject({ status: 'ok' });
+  expect(status('ct_deaths')).toMatchObject({ status: 'ok' });
+  expect(status('vic_probate')).toMatchObject({
+    status: 'skipped',
+    reason: 'empty_term',
+    notices: [expect.stringContaining('letter or digit')],
+  });
+});

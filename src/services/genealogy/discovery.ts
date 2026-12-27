@@ -1,11 +1,12 @@
 /** @fileoverview Attribute each independent search and preserve partial availability. */
+import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { birthDateRestricted, searchProfiles } from '../wikitree/search-profiles.js';
 import { wikiTreeDeadline } from '../wikitree/wiki-request.js';
 import type { RecordQuery, SourceDescriptor } from './records.js';
 import {
-  allNycBoroughsNotice,
   historicalYearTo,
+  recordSource,
   recordSources,
   recordYearExclusion,
   resolveRecordPlace,
@@ -23,6 +24,10 @@ export interface PersonQuery {
 }
 /** Matches per source when the caller sets no limit. */
 export const perSourceDefault = 5;
+/** Record sources whose birth-year filter discovery applies to an approximate birth year. */
+export const birthYearSources = recordSources
+  .filter((s) => s.filters.includes('birth_year_from') && !recordSource(s.id).sparseBirthYears)
+  .map((s) => s.id);
 /** Matches per source in one discovery call. Each source's own search tool pages past it. */
 export const perSourceMaximum = 10;
 const yearTolerance = 2;
@@ -33,6 +38,26 @@ const wikiTreeDeclines = new Map([
     'WikiTree searches birth years before 1940 only. Search it with genealogy_search_profiles without birth_date, narrowing by death_date or birth_location.',
   ],
 ]);
+/** Some sources match whole words, so a lone `*`, `?` or `-` gives them nothing to look for. */
+const recordDeclines = new Map([
+  [
+    'empty_term',
+    'This source needs at least one letter or digit in each name and place, so it was not searched.',
+  ],
+]);
+
+/**
+ * Why a source's response could not be used, or undefined for an error the caller or this server
+ * caused. A source that rejects the request or changes its layout must not hide the others.
+ */
+function unusableResponse(e: unknown): string | undefined {
+  if (e instanceof z.ZodError) return 'invalid_response';
+  if (!(e instanceof McpError)) return;
+  const reason = typeof e.data?.reason === 'string' ? e.data.reason : undefined;
+  if (e.code === JsonRpcErrorCode.InvalidParams)
+    return reason === 'upstream_rejected' ? reason : undefined;
+  return reason ?? 'invalid_response';
+}
 
 /**
  * Run one source's search, reporting an outage as unavailable. `declines` maps the input-error
@@ -73,10 +98,13 @@ async function available<T>(
         status: 'unavailable' as const,
         reason: typeof e.data?.reason === 'string' ? e.data.reason : 'upstream_unavailable',
       };
+    const reason = unusableResponse(e);
+    if (reason) return { source, status: 'unavailable' as const, reason };
     throw e;
   }
 }
 function recordLookup(q: PersonQuery, s: SourceDescriptor, limit: number): RecordQuery {
+  const { window, sparseBirthYears } = recordSource(s.id);
   const query: RecordQuery = {
     source: s.id,
     first_name: q.first_name,
@@ -85,22 +113,26 @@ function recordLookup(q: PersonQuery, s: SourceDescriptor, limit: number): Recor
     offset: 0,
   };
   if (q.place && s.filters.includes('place')) query.place = q.place;
-  if (q.birth_year !== undefined && s.filters.includes('birth_year_from')) {
+  if (q.birth_year !== undefined && s.filters.includes('birth_year_from') && !sparseBirthYears) {
     query.birth_year_from = Math.max(1, q.birth_year - yearTolerance);
     query.birth_year_to = Math.min(9999, q.birth_year + yearTolerance);
   }
-  if (s.id === 'openarchieven') {
-    query.country = q.country;
+  if (s.filters.includes('country')) query.country = q.country;
+  if (window === 'lifetime') {
     if (q.birth_year !== undefined) query.year_from = Math.max(1, q.birth_year - yearTolerance);
     if (q.death_year !== undefined) query.year_to = Math.min(9999, q.death_year + yearTolerance);
-  } else if (s.kind === 'birth') {
+  } else if (window === 'birth') {
     if (q.birth_year !== undefined) {
       query.year_from = Math.max(1, q.birth_year - yearTolerance);
       query.year_to = Math.min(9999, q.birth_year + yearTolerance);
     } else if (q.death_year !== undefined) {
       query.year_to = Math.min(9999, q.death_year + yearTolerance);
     }
-  } else if (s.kind === 'death' || s.kind === 'burial') {
+  } else if (window === 'estate') {
+    if (q.death_year !== undefined) query.year_from = Math.max(1, q.death_year - yearTolerance);
+    else if (q.birth_year !== undefined)
+      query.year_from = Math.max(1, q.birth_year - yearTolerance);
+  } else if (window === 'death') {
     if (q.death_year !== undefined) {
       query.year_from = Math.max(1, q.death_year - yearTolerance);
       query.year_to = Math.min(9999, q.death_year + yearTolerance);
@@ -189,19 +221,20 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
         year_to: input.year_to ?? q.death_year,
       });
       if (exclusion) return { source: s.id, status: 'skipped' as const, reason: exclusion.reason };
-      let allNycBoroughs = false;
+      let placeNotice: string | undefined;
       if (input.place !== undefined) {
         const resolved = resolveRecordPlace(s, input.place);
         if (resolved === undefined)
           return { source: s.id, status: 'skipped' as const, reason: 'unsupported_place' };
-        allNycBoroughs = Boolean(resolved.allNycBoroughs);
+        if ('notice' in resolved) placeNotice = resolved.notice;
         input.place = resolved.place;
       }
       const { year_from: requestedStart, year_to: requestedEnd } = input;
-      const isEventIndex = s.kind === 'birth' || s.kind === 'death' || s.kind === 'burial';
-      if (isEventIndex && requestedStart !== undefined && s.searchable_year_from !== undefined)
+      // Marriage searches keep their own start, set from the earliest marriage age and verified coverage.
+      const clampsToCoverage = recordSource(s.id).window !== 'marriage';
+      if (clampsToCoverage && requestedStart !== undefined && s.searchable_year_from !== undefined)
         input.year_from = Math.max(requestedStart, s.searchable_year_from);
-      if (isEventIndex && requestedEnd !== undefined && s.searchable_year_to !== undefined)
+      if (clampsToCoverage && requestedEnd !== undefined && s.searchable_year_to !== undefined)
         input.year_to = Math.min(requestedEnd, s.searchable_year_to);
       const cutoff = historicalYearTo(s);
       if (cutoff !== undefined) input.year_to = Math.min(input.year_to ?? cutoff, cutoff);
@@ -211,7 +244,7 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
         input.year_from > input.year_to
       )
         return { source: s.id, status: 'skipped' as const, reason: 'empty_event_window' };
-      return available(s.id, signal, async () => {
+      const search = async () => {
         const r = await searchRecords(input, signal);
         return {
           rows: r.records,
@@ -221,12 +254,13 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
           as_of: r.as_of,
           applied_filters: input,
           notices: [
-            ...(allNycBoroughs ? [allNycBoroughsNotice] : []),
+            ...(placeNotice ? [placeNotice] : []),
             ...(r.notices ?? []),
             ...(q.place && !s.filters.includes('place') ? ['This index has no place filter.'] : []),
           ],
         };
-      });
+      };
+      return available(s.id, signal, search, recordDeclines);
     }),
   );
   try {

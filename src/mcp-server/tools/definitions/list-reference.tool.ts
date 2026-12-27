@@ -3,8 +3,11 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../../config/server-config.js';
 import { perSourceDefault, perSourceMaximum } from '../../../services/genealogy/discovery.js';
+import { recordProviders } from '../../../services/genealogy/record-providers.js';
+import type { SourceDescriptor } from '../../../services/genealogy/records.js';
 import {
   profileSource,
+  recordAsOf,
   recordLimit,
   recordSources,
   recordYearCoverage,
@@ -13,7 +16,6 @@ import { formatData, optionalText, readOnly } from '../../../services/genealogy/
 import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
 import { mirrorStatus } from '../../../services/mirror/mirror-service.js';
 import { archiveReference, relations } from '../../../services/open-archives/reference.js';
-import { socrataAsOf } from '../../../services/socrata/search-index.js';
 import {
   commonPageDefault,
   commonPageMaximum,
@@ -31,6 +33,20 @@ const folded = (text: string) =>
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
     .replace(/ß/gu, 'ss');
+
+const countryNames = new Intl.DisplayNames(['en'], { type: 'region' });
+
+/** The sources of the country a filter names by code or English name, or else those whose text contains it. */
+function matchingSources(sources: readonly SourceDescriptor[], filter: string) {
+  const needle = folded(filter);
+  const inCountry = sources.filter((s) =>
+    s.country.some((code) => [code, countryNames.of(code) ?? ''].map(folded).includes(needle)),
+  );
+  if (inCountry.length) return inCountry;
+  return sources.filter((s) =>
+    [s.id, s.kind, s.publisher, s.description].some((text) => folded(text).includes(needle)),
+  );
+}
 
 const topics = [
   'sources',
@@ -57,7 +73,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
         'Use sources for coverage, supported filters and availability, limits for pagination, or another topic for its accepted values and conventions.',
       ),
     filter: optionalText.describe(
-      'Text to find, ignoring case and accents, in source IDs, kinds, countries (whole code), publishers, and descriptions (topic=sources), archive codes and names (topic=archives), or source type values and English labels (topic=source_types). Other topics reject it.',
+      'Text to find, ignoring case and accents, in source IDs, kinds, publishers, and descriptions (topic=sources, where a country code or name lists that country’s sources instead), archive codes and names (topic=archives), or source type values and English labels (topic=source_types). Other topics reject it.',
     ),
   }),
   output: z.object({
@@ -154,27 +170,18 @@ export const listReferenceTool = tool('genealogy_list_reference', {
         data: relations,
         notices: [
           'These Dutch roles have known aliases. Other Dutch roles can be searched using their exact spelling and capitalization.',
+          'The Swedish birth register (se_births) takes child, father or mother instead.',
         ],
       };
     if (topic === 'sources') {
       const allSources = [profileSource, ...recordSources];
-      const needle = filter === undefined ? undefined : folded(filter);
-      const matched =
-        needle === undefined
-          ? allSources
-          : allSources.filter(
-              (s) =>
-                s.country.some((code) => folded(code) === needle) ||
-                [s.id, s.kind, s.publisher, s.description].some((text) =>
-                  folded(text).includes(needle),
-                ),
-            );
+      const matched = filter === undefined ? allSources : matchingSources(allSources, filter);
       const data = await Promise.all(
         matched.map(async (s) => {
           const status = s.access === 'mirror' ? mirrorStatus(s.id) : undefined;
           const liveAsOf =
-            s.access === 'live' && s.metadata_url
-              ? await socrataAsOf(s.id, ctx.signal).catch(() => undefined)
+            s.access === 'live'
+              ? await recordAsOf(s.id, ctx.signal).catch(() => undefined)
               : undefined;
           return {
             ...s,
@@ -190,9 +197,9 @@ export const listReferenceTool = tool('genealogy_list_reference', {
         topic,
         data,
         notices: [
-          'WikiTree covers a worldwide shared tree. Documentary records cover participating archives and selected US indexes. A missing match cannot exclude a record elsewhere.',
+          'WikiTree covers a worldwide shared tree. Documentary records cover participating archives and selected indexes from the countries listed. A missing match cannot exclude a record elsewhere.',
           'year_from and year_to summarize catalogue coverage, with published_year_to retaining the original end when privacy lowers year_to. searchable_year_from and searchable_year_to identify verified indexed event-year bounds where available. privacy_year_to is the policy cutoff.',
-          ...(needle !== undefined && !data.length
+          ...(filter !== undefined && !data.length
             ? [
                 `No source matches the filter text. Omit filter to list all ${allSources.length} sources.`,
               ]
@@ -217,6 +224,9 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               identifiers:
                 'Copy archive_code:identifier or the Open Archives record URL from a search row. Archive codes are case-insensitive. Record URLs can include a /nl, /en, /de or /fr suffix. For transcriptions, copy the opaque page ID.',
             },
+            ...recordProviders.flatMap(({ provider, identifiers }) =>
+              identifiers ? [{ source: provider, identifiers }] : [],
+            ),
             {
               source: 'indexes',
               identifiers:
@@ -239,7 +249,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
             {
               withhold_living: config.withholdLiving,
               meaning:
-                'Anonymous provider visibility still applies. The protected policy withholds living people and uncertain identities on WikiTree and newer marriage, birth or divorce index entries.',
+                'Anonymous provider visibility still applies. The protected policy withholds living people and uncertain identities on WikiTree, and index entries from the last 100 years about people who may be living, such as births, marriages, divorces, prisoners and wards. privacy_year_to in topic=sources gives each source’s latest visible year.',
             },
           ],
         };
@@ -287,16 +297,9 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               transcriptions:
                 'Quote a phrase, use * and ? as wildcards, or supply words that must all occur. Curly quotes are normalized, and hyphenated or punctuation-joined words are searched as phrases (search the joined spelling directly if printed without a separator). Send query="*" with archive_code, archive_number, and inventory_number to list every page of an inventory in page order.',
             },
-            {
-              source: 'socrata',
-              names:
-                'Case-insensitive name matching. Surnames ignore accents, apostrophes, hyphens, periods, commas, spaces, and trailing suffixes (Jr, Sr, II, III, IV) after a space. Given names fold accents and curly quotes and match exactly or at the start of the field followed by a space. A marriage or divorce matches both fields on one party.',
-            },
-            {
-              source: 'mirror',
-              names:
-                'Case- and accent-insensitive whole-word name search within the same party, also matching multi-part surnames joined without punctuation or spaces once built at the current index version. Place filters apply only where indexed.',
-            },
+            ...recordProviders.flatMap(({ provider, nameSyntax }) =>
+              nameSyntax ? [{ source: provider, names: nameSyntax }] : [],
+            ),
           ],
         };
       case 'limits':

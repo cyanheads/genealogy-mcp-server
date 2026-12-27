@@ -1,35 +1,15 @@
-/** @fileoverview Fixed portal, column and coverage mappings for the eight government indexes. */
+/** @fileoverview Every Socrata record source, and the caller-facing entry built from each definition. */
 import type { SourceDescriptor } from '../genealogy/records.js';
+import { readTerminalYear } from '../genealogy/source-date.js';
+import { burialIndexes } from './burial-indexes.js';
+import { cataloniaIndexes } from './catalonia-indexes.js';
+import { countyIndexes } from './county-indexes.js';
+import type { Index } from './index-definition.js';
+import { novaScotiaIndexes } from './nova-scotia-indexes.js';
+import { cell, type Row } from './socrata-row.js';
 
-export interface Party {
-  first: string;
-  last: string;
-  middle?: string;
-  role: string;
-  suffix?: string;
-}
-export interface Index {
-  birthDate?: string;
-  catalogueYears?: [number, number];
-  dataset: string;
-  date: string;
-  description: string;
-  detail: string[];
-  id: string;
-  kind: string;
-  numericYear?: true;
-  nycVital?: true;
-  observedRows: number;
-  parties: Party[];
-  placeFilter?: string;
-  places: string[];
-  portal: string;
-  protectedEvent?: true;
-  publisher: string;
-  searchableYears?: [number, number];
-  year: string;
-}
 const nyc = {
+  country: 'US',
   nycVital: true,
   portal: 'data.cityofnewyork.us',
   publisher: 'NYC Department of Records and Information Services',
@@ -71,12 +51,6 @@ export function resolveNycPlace(place: string): NycPlaceResolution | undefined {
   return undefined;
 }
 
-/** Resolve a documented NYC borough or county spelling to its index value. */
-export function nycCounty(place: string) {
-  const resolved = resolveNycPlace(place);
-  return resolved?.kind === 'county' ? resolved.county : undefined;
-}
-
 const nycPlaceValues = [
   'Bronx',
   'Bronx County',
@@ -92,6 +66,8 @@ const nycPlaceValues = [
   'Staten Island',
 ];
 const ct = {
+  country: 'US',
+  region: ['CT', 'CONNECTICUT'],
   portal: 'data.ct.gov',
   publisher: 'Connecticut State Library and State Vital Records Office',
   placeFilter: 'event town (optional trailing CT or Connecticut)',
@@ -102,6 +78,8 @@ export const indexes: Index[] = [
   {
     id: 'va_gravesites',
     observedRows: 8423164,
+    country: 'US',
+    pageLimit: 1200,
     portal: 'data.va.gov',
     dataset: '3u66-fxug',
     publisher: 'National Cemetery Administration',
@@ -142,6 +120,8 @@ export const indexes: Index[] = [
   {
     id: 'ny_deaths',
     observedRows: 1628499,
+    country: 'US',
+    pageLimit: 1500,
     portal: 'health.data.ny.gov',
     dataset: 'vafa-pf2s',
     publisher: 'New York State Department of Health',
@@ -161,6 +141,7 @@ export const indexes: Index[] = [
     ...nyc,
     id: 'nyc_deaths',
     observedRows: 3725986,
+    pageLimit: 1500,
     dataset: '797j-9xvg',
     kind: 'death',
     description: 'New York City index to digitized death certificates.',
@@ -172,6 +153,7 @@ export const indexes: Index[] = [
     ...ct,
     id: 'ct_deaths',
     observedRows: 2280965,
+    pageLimit: 2000,
     dataset: 'psf6-3vsu',
     kind: 'death',
     description: 'Connecticut statewide death index.',
@@ -187,6 +169,7 @@ export const indexes: Index[] = [
     ...ct,
     id: 'ct_marriages',
     observedRows: 3322380,
+    pageLimit: 1700,
     dataset: 'fy7b-hj53',
     kind: 'marriage',
     description: 'Connecticut marriages indexed by either party.',
@@ -205,6 +188,7 @@ export const indexes: Index[] = [
     ...nyc,
     id: 'nyc_births',
     observedRows: 2614956,
+    pageLimit: 1600,
     dataset: '5gq7-rgmv',
     kind: 'birth',
     description: 'New York City index to historical birth certificates.',
@@ -214,6 +198,7 @@ export const indexes: Index[] = [
     ...nyc,
     id: 'nyc_marriages',
     observedRows: 5301431,
+    pageLimit: 1600,
     dataset: 'j62e-7maa',
     kind: 'marriage',
     description: 'New York City marriage certificate index, one party per row.',
@@ -224,6 +209,7 @@ export const indexes: Index[] = [
     ...ct,
     id: 'ct_divorces',
     observedRows: 64149,
+    pageLimit: 1500,
     dataset: 'nec2-j5qx',
     publisher: 'Connecticut State Library',
     kind: 'divorce',
@@ -236,21 +222,31 @@ export const indexes: Index[] = [
     ],
     date: 'date_of_divorce',
     year: suffixYear('date_of_divorce'),
+    rowYears: true,
+    readDate: (row: Row) => {
+      const raw = cell(row, 'date_of_divorce');
+      return raw === undefined ? undefined : readTerminalYear(raw);
+    },
     places: ['town'],
     detail: ['marriage_date', 'court', 'volume', 'page', 'link', 'notes_location'],
     protectedEvent: true,
   },
+  ...countyIndexes,
+  ...novaScotiaIndexes,
+  ...burialIndexes,
+  ...cataloniaIndexes,
 ];
 
 export function datasetMetadataUrl(index: Index) {
   return `https://${index.portal}/api/views/${index.dataset}.json`;
 }
-export const socrataSources: SourceDescriptor[] = indexes.map((index) => {
+/** The caller-facing coverage entry of a dataset. */
+export function sourceDescriptor(index: Index): SourceDescriptor {
   const years = index.catalogueYears ?? index.searchableYears;
   return {
     id: index.id,
     kind: index.kind,
-    country: ['US'],
+    country: [index.country],
     ...(years && { year_from: years[0], year_to: years[1] }),
     ...(index.searchableYears && {
       searchable_year_from: index.searchableYears[0],
@@ -258,7 +254,7 @@ export const socrataSources: SourceDescriptor[] = indexes.map((index) => {
     }),
     publisher: index.publisher,
     source_rows: index.observedRows,
-    count_date: '2026-12-01',
+    count_date: index.countDate ?? '2026-12-01',
     metadata_url: datasetMetadataUrl(index),
     url: `https://${index.portal}/d/${index.dataset}`,
     access: 'live',
@@ -267,12 +263,13 @@ export const socrataSources: SourceDescriptor[] = indexes.map((index) => {
       'last_name',
       'year_from',
       'year_to',
-      ...(index.birthDate ? ['birth_year_from', 'birth_year_to'] : []),
+      ...(index.birthDate || index.age ? ['birth_year_from', 'birth_year_to'] : []),
       ...(index.places.length ? ['place'] : []),
+      ...(index.birthPlaces ? ['birth_place'] : []),
       ...(index.nycVital ? ['certificate_number', 'soundex'] : []),
     ],
     ...(index.placeFilter && { place_filter: index.placeFilter }),
     ...(index.nycVital && { place_values: nycPlaceValues }),
     description: index.description,
   };
-});
+}

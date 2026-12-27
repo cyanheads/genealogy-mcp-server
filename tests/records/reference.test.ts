@@ -27,6 +27,41 @@ const liveCaps = {
   nyc_births: 1600,
   nyc_marriages: 1600,
   ct_divorces: 1500,
+  ct_library_index: 1100,
+  santa_clara_inquests: 1400,
+  santa_clara_naturalizations: 1500,
+  santa_clara_probate: 1000,
+  santa_clara_wills: 1900,
+  macoupin_births: 1800,
+  macoupin_marriages: 1700,
+  macoupin_deaths: 1900,
+  ns_births: 1400,
+  ns_marriages: 1100,
+  ns_deaths: 900,
+  calgary_burials: 1400,
+  winnipeg_burials: 1400,
+  canberra_burials: 1400,
+  act_deaths: 1600,
+  es_catalonia_trials: 700,
+  se_births: 1000,
+  se_marriages: 1000,
+  vic_probate: 1000,
+  vic_inquests: 1000,
+  vic_arrivals: 1100,
+  vic_assisted_immigrants: 1300,
+  vic_departures: 1200,
+  vic_prisoners: 1200,
+  vic_wards: 1100,
+  vic_teachers: 1400,
+  qld_immigration: 1300,
+  qld_deaths: 1300,
+  qld_wills: 1500,
+  qld_inquests: 1600,
+  qld_naturalizations: 1400,
+  be_seneffe_births: 1900,
+  be_seneffe_deaths: 1900,
+  be_seneffe_marriages: 1600,
+  be_namur_burials: 1300,
 };
 const mirrorCaps = {
   va_birls: 1000,
@@ -41,6 +76,12 @@ const mirrorCaps = {
   sd_births: 1100,
   hi_marriages: 1600,
   mo_deaths: 2000,
+  se_deaths: 800,
+  se_seafarers: 700,
+  se_soldiers: 800,
+  african_names: 1200,
+  nsw_estates: 1100,
+  nsw_convicts: 1100,
 };
 
 async function limitRows() {
@@ -411,16 +452,33 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
   });
   expect(fetch.mock.calls.map(([u]) => u.pathname)).toEqual(['/api/views/797j-9xvg.json']);
 
-  // Whole-code country match ('BE' matches openarchieven; 'NL' matches openarchieven; 'U' does not match US country code).
-  const be = await runToolContract(tool, { topic: 'sources', filter: 'be' });
-  expectParity(be);
-  expect((be.structuredContent as { data: { id: string }[] }).data.map((s) => s.id)).toContain(
-    'openarchieven',
-  );
+  // A country code or name lists that country's sources only, never the text that contains it.
+  const namur = 'be_namur_burials';
+  const seneffe = ['be_seneffe_births', 'be_seneffe_deaths', 'be_seneffe_marriages'];
+  const sweden = ['se_births', 'se_marriages', 'se_deaths', 'se_seafarers', 'se_soldiers'];
+  for (const [filter, ids] of [
+    ['be', ['openarchieven', ...seneffe, namur]],
+    ['Sweden', sweden],
+    ['SE', sweden],
+    ['spain', ['es_catalonia_trials']],
+  ] as const) {
+    const result = await runToolContract(tool, { topic: 'sources', filter });
+    expectParity(result);
+    expect((result.structuredContent as { data: { id: string }[] }).data.map((s) => s.id)).toEqual(
+      ids,
+    );
+  }
   const burials = await runToolContract(tool, { topic: 'sources', filter: 'BURIAL' });
   expectParity(burials);
   expect((burials.structuredContent as { data: { id: string }[] }).data.map((s) => s.id)).toEqual([
     'va_gravesites',
+    'ns_deaths',
+    'calgary_burials',
+    'winnipeg_burials',
+    'canberra_burials',
+    'qld_deaths',
+    'be_namur_burials',
+    'se_deaths',
   ]);
   const ct = await runToolContract(tool, { topic: 'sources', filter: 'Connecticut' });
   expectParity(ct);
@@ -428,6 +486,7 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
     'ct_deaths',
     'ct_marriages',
     'ct_divorces',
+    'ct_library_index',
   ]);
 
   // No match returns empty data, keeps both coverage notices, adds empty-filter notice, and fetches nothing.
@@ -439,7 +498,7 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
     notices: [
       expect.stringContaining('WikiTree covers a worldwide shared tree.'),
       expect.stringContaining('year_from and year_to summarize catalogue coverage'),
-      'No source matches the filter text. Omit filter to list all 22 sources.',
+      'No source matches the filter text. Omit filter to list all 63 sources.',
     ],
   });
   expect(fetch.mock.calls.length).toBe(callsBeforeMiss);

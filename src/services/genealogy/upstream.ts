@@ -7,12 +7,20 @@ import {
 } from '@cyanheads/mcp-ts-core/errors';
 import { type Pacer, withRetry } from '@cyanheads/mcp-ts-core/utils';
 
-/** Error details may carry a delay or an HTTP date supplied by the provider. */
-function retryAdvice(value: string | null): string | undefined {
+/**
+ * A `Retry-After` header, delay or HTTP date, as the whole seconds `withRetry` and the error text
+ * read from `data.retryAfter`. A date rounds up so a retry never lands early, and a past one is 0.
+ * Any other text is dropped, so arbitrary header content never reaches an error.
+ */
+function retryAdvice(value: string | null): number | undefined {
   if (value === null) return undefined;
-  if (/^\d+$/.test(value)) return Number.isSafeInteger(Number(value)) ? value : undefined;
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value);
+    return Number.isSafeInteger(seconds) ? seconds : undefined;
+  }
   const date = new Date(value);
-  return Number.isFinite(date.getTime()) && date.toUTCString() === value ? value : undefined;
+  if (!Number.isFinite(date.getTime()) || date.toUTCString() !== value) return undefined;
+  return Math.max(0, Math.ceil((date.getTime() - Date.now()) / 1000));
 }
 
 export const unavailableHint = 'The source did not answer. Retry in a minute.';

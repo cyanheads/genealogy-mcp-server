@@ -3,14 +3,33 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '../../config/server-config.js';
-import type {
-  GenealogyDate,
-  GenealogyRecord,
-  RecordPage,
-  RecordQuery,
-} from '../genealogy/records.js';
+import { datasetDate } from '../genealogy/dataset-date.js';
+import { commaParts, foldWords, matchesWholeName } from '../genealogy/name-folding.js';
+import {
+  birthYearRange,
+  cutoffNotice,
+  estimatedBirthNotice,
+  recordedBirthNotice,
+  toRecordPage,
+  undatedNotice,
+  yearRangeText,
+} from '../genealogy/record-page.js';
+import type { GenealogyRecord, RecordPage, RecordQuery } from '../genealogy/records.js';
+import { overlapsYears, type ReadDate, readColumnDate } from '../genealogy/source-date.js';
 import { requestJson } from '../genealogy/upstream.js';
-import { datasetMetadataUrl, type Index, indexes } from './indexes.js';
+import { detailField, type Index, type Party, type WholeName } from './index-definition.js';
+import { datasetMetadataUrl, indexes } from './indexes.js';
+import { cell, type Row, rowSchema, surnameCell } from './socrata-row.js';
+import {
+  birthDateYearPredicate,
+  containsWords,
+  literal,
+  matches,
+  matchesGivenName,
+  matchesSurname,
+  startsWithSurname,
+  startsWithWords,
+} from './soql.js';
 import { usStateCodes } from './us-state-codes.js';
 
 const pacers = new Map(
@@ -19,75 +38,24 @@ const pacers = new Map(
     createPacer({ name: portal, maxConcurrent: 3, minStartGapMs: 50, maxQueueDepth: 100 }),
   ]),
 );
-const metadataTtlMs = 86_400_000;
-const metadataTimeoutMs = 3_000;
-const metadataCache = new Map<string, { fetched: number; asOf: string }>();
-const metadataInFlight = new Map<string, Promise<string | undefined>>();
 const metadataSchema = z.object({ rowsUpdatedAt: z.number().finite().positive() });
 
-const rowSchema = z.array(
-  z.record(
-    z.string(),
-    z.union([z.string(), z.object({ url: z.string(), description: z.string().optional() })]),
-  ),
-);
 const countSchema = z.tuple([z.object({ matches: z.string().regex(/^\d+$/) })]);
-type Row = z.infer<typeof rowSchema>[number];
-const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** Rows read per request when a source's rows are filtered here. */
+const scanPage = 5000;
 
-/**
- * Read `rowsUpdatedAt` from a Socrata view metadata URL, cached 24h per dataset. Runs outside the
- * search pacer with its own 3s timeout and no retry, coalescing concurrent reads without letting
- * one caller's abort fail another. Never caches failures.
- */
-export async function datasetAsOf(index: Index, signal: AbortSignal): Promise<string | undefined> {
-  signal.throwIfAborted();
-  const cached = metadataCache.get(index.id);
-  if (cached && Date.now() - cached.fetched < metadataTtlMs) return cached.asOf;
-  let pending = metadataInFlight.get(index.id);
-  if (!pending) {
-    pending = (async () => {
-      try {
-        const res = await fetch(new URL(datasetMetadataUrl(index)), {
-          signal: AbortSignal.timeout(metadataTimeoutMs),
-          redirect: 'manual',
-          headers: {
-            Accept: 'application/json',
-            'User-Agent':
-              'genealogy-mcp-server (https://github.com/cyanheads/genealogy-mcp-server)',
-          },
-        });
-        if (!res.ok) {
-          await res.body?.cancel();
-          return cached?.asOf;
-        }
-        const parsed = metadataSchema.safeParse(await res.json());
-        if (!parsed.success) return cached?.asOf;
-        const asOf = new Date(parsed.data.rowsUpdatedAt * 1000).toISOString().slice(0, 10);
-        metadataCache.set(index.id, { fetched: Date.now(), asOf });
-        return asOf;
-      } catch {
-        return cached?.asOf;
-      } finally {
-        metadataInFlight.delete(index.id);
-      }
-    })();
-    metadataInFlight.set(index.id, pending);
-  }
-  return await new Promise<string | undefined>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    pending.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
-  });
+/** The day a dataset's rows last changed, from its view metadata. */
+function datasetAsOf(index: Index, signal: AbortSignal) {
+  return datasetDate(
+    datasetMetadataUrl(index),
+    (body) => {
+      const parsed = metadataSchema.safeParse(body);
+      return parsed.success
+        ? new Date(parsed.data.rowsUpdatedAt * 1000).toISOString().slice(0, 10)
+        : undefined;
+    },
+    signal,
+  );
 }
 
 /** Resolve the live or cached `as_of` date for a Socrata source ID. */
@@ -96,113 +64,57 @@ export function socrataAsOf(sourceId: string, signal: AbortSignal): Promise<stri
   return index ? datasetAsOf(index, signal) : Promise.resolve(undefined);
 }
 
-function cell(row: Row, column: string): string | undefined {
-  const value = row[column];
-  return typeof value === 'string' ? value.trim() || undefined : value?.url;
-}
-function literal(value: string) {
-  return `'${value.replaceAll("'", "''")}'`;
-}
-function matches(column: string, value: string) {
-  return `upper(${column}) = ${literal(value.trim().toUpperCase())}`;
-}
-const nonNfdLatin: ReadonlyArray<readonly [RegExp, string]> = [
-  [/Ø/gu, 'O'],
-  [/ø/gu, 'o'],
-  [/Ł/gu, 'L'],
-  [/ł/gu, 'l'],
-  [/[ĐÐ]/gu, 'D'],
-  [/[đð]/gu, 'd'],
-  [/Æ/gu, 'AE'],
-  [/æ/gu, 'ae'],
-  [/Œ/gu, 'OE'],
-  [/œ/gu, 'oe'],
-  [/Þ/gu, 'TH'],
-  [/þ/gu, 'th'],
-  [/ß/gu, 'ss'],
-];
-function foldLatin(value: string): string {
-  let out = value;
-  for (const [pattern, replacement] of nonNfdLatin) out = out.replace(pattern, replacement);
-  return out.normalize('NFD').replace(/\p{M}/gu, '').toUpperCase();
-}
-function foldSurname(value: string): string {
-  return foldLatin(value).replace(/['’`\-.,\s]/gu, '');
-}
-const surnameSuffixes = ['JR', 'SR', 'II', 'III', 'IV'] as const;
-const suffixPatterns = ['% JR', '% JR.', '% SR', '% SR.', '% II', '% III', '% IV'] as const;
+const historicalYears = 101;
+/** The latest birth year of people the historical privacy policy lets this server name. */
+const latestVisibleBirth = () => new Date().getUTCFullYear() - historicalYears;
 
-function foldSurnameColumn(column: string) {
-  return `replace(replace(replace(replace(replace(replace(replace(unaccent(upper(${column})),'''',''),'’',''),'\`',''),'-',''),'.',''),',',''),' ','')`;
-}
-
-function matchesSurname(column: string, surname: string) {
-  const trimmed = surname.trim();
-  const folded = foldSurname(trimmed);
-  if (!folded) return matches(column, trimmed);
-  const fCol = foldSurnameColumn(column);
-  const targets = [folded, ...surnameSuffixes.map((s) => `${folded}${s}`)].map(literal).join(', ');
-  const suffixEnds = suffixPatterns
-    .map((pat) => `upper(${column}) like ${literal(pat)}`)
-    .join(' OR ');
-  const base = `(${fCol} in (${targets}) AND (${fCol} = ${literal(folded)} OR ${suffixEnds}))`;
-  const rawUpper = trimmed.toUpperCase();
-  if (rawUpper !== foldLatin(trimmed))
-    return `(${base} OR upper(${column}) = ${literal(rawUpper)})`;
-  return base;
-}
-
-function givenNameClause(normalized: string, value: string) {
-  const term = literal(`${value} `);
-  // SoQL starts_with treats percent and underscore in its argument as wildcards.
-  return `(${normalized} = ${literal(value)} OR substring(${normalized},1,length(${term})) = ${term})`;
-}
-
-function matchesGivenName(column: string, name: string) {
-  const trimmed = name.trim();
-  const folded = foldLatin(trimmed.replace(/[’‘]/gu, "'"));
-  const rawUpper = trimmed.toUpperCase();
-  const normalized = `upper(trim(${column}))`;
-  const primary = givenNameClause(normalized, folded);
-  if (rawUpper !== folded) return `(${primary} OR ${givenNameClause(normalized, rawUpper)})`;
-  return primary;
-}
-
-function fourDigitYearPredicate(expr: string, lo: string, hi: string) {
-  const digits = [1, 2, 3, 4]
-    .map((n) => `substring(${expr},${n},1) between '0' and '9'`)
-    .join(' AND ');
-  return `(${expr} between ${literal(lo)} and ${literal(hi)} AND ${digits})`;
-}
-
-function birthDateYearPredicate(column: string, lo: string, hi: string) {
-  const trimmed = `trim(${column})`;
-  return `((length(${trimmed}) = 10 AND ${fourDigitYearPredicate(`substring(${trimmed},7,4)`, lo, hi)}) OR (length(${trimmed}) = 7 AND ${fourDigitYearPredicate(`substring(${trimmed},4,4)`, lo, hi)}) OR (length(${trimmed}) = 4 AND ${fourDigitYearPredicate(trimmed, lo, hi)}))`;
-}
-function dateValue(index: Index, row: Row): GenealogyDate | undefined {
+/** Event date of a row with the years it can stand for. */
+function rowDate(index: Index, row: Row): ReadDate | undefined {
+  if (index.readDate) return index.readDate(row);
   const raw = cell(row, index.date);
-  if (!raw) return undefined;
-  const yearMatch =
-    index.date === 'year' || /^\d{4}(?:-|$)/u.test(raw)
-      ? /^(\d{4})(?:-|$)/u.exec(raw)
-      : /(\d{4})$/u.exec(raw);
-  const year = yearMatch && Number(yearMatch[1]) > 0 ? Number(yearMatch[1]) : undefined;
-  const iso = /^\d{4}-(\d{2})-(\d{2})/u.exec(raw);
-  const us = /^(\d{1,2})\/(\d{1,2})\/\d{4}$/u.exec(raw);
-  const monthRaw = iso?.[1] ?? us?.[1] ?? cell(row, 'month');
-  const dayRaw = iso?.[2] ?? us?.[2] ?? cell(row, 'day');
-  const month = monthRaw
-    ? Number(monthRaw) || months.indexOf(monthRaw.toLowerCase().slice(0, 3)) + 1
-    : undefined;
-  const day = dayRaw ? Number(dayRaw) : undefined;
-  return {
-    raw: index.date === 'year' ? [raw, monthRaw, dayRaw].filter(Boolean).join(' ') : raw,
-    year,
-    month: month && month <= 12 ? month : undefined,
-    day: day && day <= 31 ? day : undefined,
-  };
+  if (raw === undefined) return;
+  const date = readColumnDate(raw, {
+    yearOnly: index.date === 'year',
+    month: cell(row, 'month'),
+    day: cell(row, 'day'),
+  });
+  return { date, ...(date.year !== undefined && { years: [date.year, date.year] as const }) };
 }
+
+/** The birth years a row's age at its event allows. */
+function birthYears(index: Index, row: Row) {
+  const age = index.age?.read(row);
+  const year = index.age?.year(row);
+  return age === undefined || year === undefined ? undefined : birthYearRange(year, age);
+}
+
+function personName(row: Row, party: Party | WholeName) {
+  if ('name' in party) return cell(row, party.name);
+  const part = (column: string | undefined) => (column ? cell(row, column) : undefined);
+  return (
+    [part(party.first), part(party.middle), surnameCell(row, party.last), part(party.suffix)]
+      .filter(Boolean)
+      .join(' ') || undefined
+  );
+}
+
+/** A parent or witness the source names only as unknown says nothing, so it is left out. */
+const unstatedName = /^(?:(?:unknown|not stated|not known|not recorded) ?)+$/iu;
+
+/** A parent or spouse can outlive the person by many years, so a recent death can name a living one. */
+const checksKin = (index: Index, protectedMode: boolean) =>
+  protectedMode && index.kind === 'death' && index.relatives !== undefined;
+/** The fewest years by which a parent is older than a child, and the youngest age of a spouse. */
+const youngestKin = 12;
+
 function normalize(index: Index, row: Row, protectedMode: boolean): GenealogyRecord {
+  const eventDate = rowDate(index, row)?.date;
+  const born = birthYears(index, row);
+  const died = eventDate?.year ?? Infinity;
+  const bornBefore = (year: number) =>
+    !checksKin(index, protectedMode) || year - youngestKin <= latestVisibleBirth();
+  const showsSpouse = bornBefore(died);
+  const showsParents = bornBefore(born?.[1] ?? died);
   const details: GenealogyRecord['details'] = {
     publisher: index.publisher,
     dataset: index.dataset,
@@ -211,27 +123,39 @@ function normalize(index: Index, row: Row, protectedMode: boolean): GenealogyRec
       transformation: 'Fields projected and normalized from the published NYC index.',
     }),
   };
-  for (const column of index.detail) {
+  for (const entry of index.detail) {
+    const { column, key, rewrite } = detailField(entry);
     if (protectedMode && column.startsWith('v_') && cell(row, 'relationship') !== 'Veteran (Self)')
       continue;
+    if (key === 'spouse' && !showsSpouse) continue;
     const value = row[column];
-    if (typeof value === 'string') details[column] = value;
-    else if (value)
-      details[column] = value.description
+    if (typeof value === 'string') {
+      const stated = (column.endsWith('last_name') ? surnameCell : cell)(row, column);
+      const shown = stated === undefined ? undefined : rewrite ? rewrite(value) : value;
+      if (shown !== undefined) details[key] = shown;
+    } else if (value)
+      details[key] = value.description
         ? { url: value.url, description: value.description }
         : { url: value.url };
   }
-  const persons = index.parties.flatMap((party) => {
-    const name = [party.first, party.middle, party.last, party.suffix]
-      .flatMap((col) => (col ? (cell(row, col) ?? []) : []))
-      .join(' ');
-    return name ? [{ name, role: party.role }] : [];
-  });
+  if (born) details.estimated_birth_year = yearRangeText(born);
+  const persons = [
+    ...index.parties.flatMap((party) => {
+      const name = personName(row, party);
+      return name ? [{ name, role: party.role }] : [];
+    }),
+    ...((showsParents && index.relatives) || []).flatMap((relative) => {
+      const name = personName(row, relative);
+      return name && !unstatedName.test(name) ? [{ name, role: relative.role }] : [];
+    }),
+  ];
   return {
     record_type: index.kind,
     persons,
-    event_date: dateValue(index, row),
-    event_place: index.places.flatMap((col) => cell(row, col) ?? []).join(', ') || undefined,
+    event_date: eventDate,
+    event_place:
+      (index.eventPlaces ?? index.places).flatMap((col) => cell(row, col) ?? []).join(', ') ||
+      undefined,
     details,
     url: `https://${index.portal}/d/${index.dataset}`,
   };
@@ -243,69 +167,148 @@ function read(index: Index, params: Record<string, string>, signal: AbortSignal)
   if (!pacer) throw new Error('Missing Socrata portal pacer.');
   return requestJson(url, pacer, signal, index.portal);
 }
-function predicate(
-  index: Index,
-  input: RecordQuery,
-  lower: number | undefined,
-  upper: number | undefined,
-) {
-  const parts: string[] = [];
-  if (input.first_name || input.last_name) {
+
+function partyPredicate(index: Index, party: Party | WholeName, input: RecordQuery) {
+  const { first_name: first, last_name: last } = input;
+  // One column holds both names, so the portal narrows the rows and matchesWholeName decides.
+  if ('name' in party)
+    return [
+      last && startsWithSurname(party.name, last),
+      first && containsWords([party.name], [first]),
+    ];
+  if (party.wholeWords)
+    return [
+      first && startsWithWords(party.first, first),
+      last &&
+        `(${matchesSurname(`trim(${party.last})`, last)} OR ${containsWords([party.last], [last])})`,
+    ];
+  return [
+    first && matchesGivenName(party.first, first),
     // NYC publishes unpadded surnames; folding handles apostrophes, spaces, punctuation, accents, and suffixes.
-    const parties = index.parties.map((p) =>
-      [
-        input.first_name && matchesGivenName(p.first, input.first_name),
-        input.last_name &&
-          matchesSurname(index.nycVital ? p.last : `trim(${p.last})`, input.last_name),
-      ]
-        .filter(Boolean)
-        .join(' AND '),
+    last && matchesSurname(index.nycVital ? party.last : `trim(${party.last})`, last),
+  ];
+}
+
+/** VA gravesites also takes a state name for its USPS code, and `city, state`. */
+function gravesitePlace(place: string) {
+  const parts = usStateCodes.get(place.toUpperCase()) ?? place;
+  const places = [matches('city', place), matches('state', parts)];
+  const comma = place.lastIndexOf(',');
+  const city = place.slice(0, comma).trim();
+  const state = place.slice(comma + 1).trim();
+  if (comma > 0 && city && state)
+    places.push(
+      `(${matches('city', city)} AND ${matches('state', usStateCodes.get(state.toUpperCase()) ?? state)})`,
+    );
+  return places;
+}
+
+function placePredicate(index: Index, place: string) {
+  const trimmed = place.trim();
+  if (index.placeMatch === 'words') {
+    return commaParts(trimmed)
+      .map((part) => {
+        const value = part.trim();
+        const variants = (index.placeVariants?.(value) ?? []).filter((v) => foldWords(v));
+        return containsWords(index.places, [value, ...variants]);
+      })
+      .join(' AND ');
+  }
+  const places =
+    index.id === 'va_gravesites'
+      ? gravesitePlace(trimmed)
+      : index.places.map((column) => matches(column, trimmed));
+  return `(${places.join(' OR ')})`;
+}
+
+function yearPredicate(index: Index, lower: number | undefined, upper: number | undefined) {
+  if (!index.year || (lower === undefined && upper === undefined)) return [];
+  const lo = String(lower ?? 1).padStart(4, '0');
+  const hi = String(upper ?? 9999).padStart(4, '0');
+  if (index.numericYear) return [`${index.year} between ${lo} and ${hi}`];
+  return [
+    `${index.year} between ${literal(lo)} and ${literal(hi)}`,
+    ...[1, 2, 3, 4].map((n) => `substring(${index.year},${n},1) between '0' and '9'`),
+  ];
+}
+
+/** Names, place and fixed filters, which the portal applies for every source. */
+function rowPredicate(index: Index, input: RecordQuery) {
+  const parts: string[] = [];
+  if (index.fixedFilter) parts.push(index.fixedFilter);
+  if (input.first_name || input.last_name) {
+    const parties = index.parties.map((party) =>
+      partyPredicate(index, party, input).filter(Boolean).join(' AND '),
     );
     parts.push(`(${parties.map((p) => `(${p})`).join(' OR ')})`);
   }
   if (input.certificate_number) parts.push(`number = ${literal(input.certificate_number)}`);
   if (input.soundex) parts.push(matches('soundex', input.soundex));
-  const place = input.place;
-  if (place) {
-    const trimmed = place.trim();
-    const stateCode =
-      index.id === 'va_gravesites' ? usStateCodes.get(trimmed.toUpperCase()) : undefined;
-    const places = index.places.map((col) =>
-      matches(col, col === 'state' ? (stateCode ?? trimmed) : trimmed),
-    );
-    if (index.id === 'va_gravesites') {
-      const comma = trimmed.lastIndexOf(',');
-      if (comma > 0) {
-        const cityPart = trimmed.slice(0, comma).trim();
-        const tailPart = trimmed.slice(comma + 1).trim();
-        if (cityPart && tailPart) {
-          const tailState = usStateCodes.get(tailPart.toUpperCase()) ?? tailPart;
-          places.push(`(${matches('city', cityPart)} AND ${matches('state', tailState)})`);
-        }
-      }
-    }
-    parts.push(`(${places.join(' OR ')})`);
-  }
-  if (lower !== undefined || upper !== undefined) {
-    const lo = String(lower ?? 1).padStart(4, '0'),
-      hi = String(upper ?? 9999).padStart(4, '0');
+  if (input.place) parts.push(placePredicate(index, input.place));
+  if (input.birth_place && index.birthPlaces)
     parts.push(
-      `${index.year} between ${index.numericYear ? lo : literal(lo)} and ${index.numericYear ? hi : literal(hi)}`,
+      ...input.birth_place
+        .split(',')
+        .filter((part) => foldWords(part))
+        .map((part) => containsWords(index.birthPlaces ?? [], [part])),
     );
-    if (!index.numericYear)
-      for (let n = 1; n <= 4; n++)
-        parts.push(`substring(${index.year},${n},1) between '0' and '9'`);
-  }
-  if (
-    index.birthDate &&
-    (input.birth_year_from !== undefined || input.birth_year_to !== undefined)
-  ) {
-    const bLo = String(input.birth_year_from ?? 1).padStart(4, '0');
-    const bHi = String(input.birth_year_to ?? 9999).padStart(4, '0');
-    parts.push(birthDateYearPredicate(index.birthDate, bLo, bHi));
-  }
-  return parts.join(' AND ');
+  return parts;
 }
+
+/** Birth-year filters the portal can apply, from a recorded birth date or an age at the event. */
+function birthPredicate(index: Index, input: RecordQuery, latest: number | undefined) {
+  const { birth_year_from: from, birth_year_to: to } = input;
+  const parts: string[] = [];
+  if (index.birthDate && (from !== undefined || to !== undefined))
+    parts.push(
+      birthDateYearPredicate(
+        index.birthDate,
+        String(from ?? 1).padStart(4, '0'),
+        String(to ?? 9999).padStart(4, '0'),
+      ),
+    );
+  const sql = index.age?.sql;
+  if (sql) {
+    const born = `${sql.year} - ${sql.age}`;
+    if (from !== undefined) parts.push(`${born} >= ${from}`);
+    if (to !== undefined) parts.push(`${born} <= ${to + 1}`);
+    if (latest !== undefined) parts.push(`${born} <= ${latest}`);
+  }
+  return parts;
+}
+
+/** Years and names a row must match when the portal cannot apply them. */
+interface RowFilter {
+  birth: { from: number | undefined; to: number | undefined };
+  cutoff: number | undefined;
+  from: number | undefined;
+  latestBirth: number | undefined;
+  to: number | undefined;
+}
+
+function matchesNames(index: Index, row: Row, input: RecordQuery) {
+  return index.parties.some((party) => {
+    if (!('name' in party)) return true;
+    const name = cell(row, party.name);
+    return name !== undefined && matchesWholeName(name, input);
+  });
+}
+
+/** Whether a row matches the years asked for, or `undated` when only a missing date rules it out. */
+function matchesYears(index: Index, row: Row, filter: RowFilter): boolean | 'undated' {
+  const { from, to } = filter.birth;
+  if (index.age && (from !== undefined || to !== undefined || filter.latestBirth !== undefined)) {
+    const born = birthYears(index, row);
+    if (!born) return false;
+    if (!overlapsYears(born, from, to)) return false;
+    if (born[1] > (filter.latestBirth ?? Infinity)) return false;
+  }
+  if (filter.from === undefined && filter.to === undefined) return true;
+  const years = rowDate(index, row)?.years;
+  if (!years) return 'undated';
+  return overlapsYears(years, filter.from, filter.to) && years[1] <= (filter.cutoff ?? Infinity);
+}
+
 /** Names, place and page size arrive validated against this index's descriptor by the shared record search. */
 export async function searchIndex(
   input: RecordQuery,
@@ -315,20 +318,51 @@ export async function searchIndex(
   const index = indexes.find((i) => i.id === input.source);
   if (!index) throw invalidParams('Unknown government record index.');
   const protectedMode = getServerConfig().withholdLiving;
+  const latestBirth = protectedMode && index.withholdByBirth ? latestVisibleBirth() : undefined;
   const upper = cutoff === undefined ? input.year_to : Math.min(input.year_to ?? cutoff, cutoff);
+  // Raised to the first year of the records, so a year typed as `47` can't pass for one before the cutoff.
+  const lower =
+    input.year_from === undefined && upper === undefined
+      ? undefined
+      : Math.max(input.year_from ?? 0, index.firstYear ?? 0) || undefined;
+  const byBirth = input.birth_year_from !== undefined || input.birth_year_to !== undefined;
   const limit = input.limit;
   const notices: string[] = [];
-  if (cutoff !== undefined)
-    notices.push(`Historical privacy filtering includes known event years through ${cutoff}.`);
-  if (index.birthDate && (input.birth_year_from !== undefined || input.birth_year_to !== undefined))
-    notices.push('Birth-year filtering excludes index rows without a recorded birth year.');
-  const where = predicate(index, input, input.year_from, upper);
-  const columns = new Set(
-    index.parties.flatMap((p) =>
-      [p.first, p.middle, p.last, p.suffix].filter((c): c is string => Boolean(c)),
+  if (cutoff !== undefined) notices.push(cutoffNotice(cutoff));
+  if (latestBirth !== undefined)
+    notices.push(
+      `Historical privacy filtering includes people born by ${latestBirth}, estimated from their age. Entries without an age are withheld.`,
+    );
+  if (protectedMode && index.withholdRow)
+    notices.push('Historical privacy filtering leaves out entries that may name a living person.');
+  if (checksKin(index, protectedMode))
+    notices.push(
+      `Historical privacy filtering leaves out parents and spouses who may have been born after ${latestVisibleBirth()}.`,
+    );
+  if (byBirth && index.birthDate) notices.push(recordedBirthNotice);
+  if (byBirth && index.age) notices.push(estimatedBirthNotice);
+  const filtersRows =
+    index.parties.some((party) => 'name' in party) ||
+    (index.rowYears && (lower !== undefined || upper !== undefined)) ||
+    (index.age && !index.age.sql && (byBirth || latestBirth !== undefined)) ||
+    (protectedMode && index.withholdRow !== undefined);
+  const where = [
+    ...rowPredicate(index, input),
+    ...yearPredicate(index, lower, upper),
+    ...birthPredicate(index, input, latestBirth),
+  ].join(' AND ');
+  const columns = new Set<string>([
+    ...[...index.parties, ...(index.relatives ?? [])].flatMap((party) =>
+      'name' in party
+        ? [party.name]
+        : [party.first, party.middle, party.last, party.suffix].filter((c) => c !== undefined),
     ),
-  );
-  for (const c of [index.date, ...index.places, ...index.detail]) columns.add(c);
+    index.date,
+    ...(index.dateColumns ?? []),
+    ...index.places,
+    ...(index.birthPlaces ?? []),
+    ...index.detail.map((entry) => detailField(entry).column),
+  ]);
   // Read dataset metadata alongside search on its own timeout and outside the search pacer.
   const asOfPromise = datasetAsOf(index, signal).catch(() => undefined);
   // A failed read ends the search, so it also stops the concurrent read instead of leaving it retrying.
@@ -346,23 +380,31 @@ export async function searchIndex(
       },
       reads,
     ).then((x) => rowSchema.parse(x));
-  let total: number;
-  let rows: Row[];
-  if (index.id === 'ct_divorces' && (input.year_from !== undefined || upper !== undefined)) {
-    // Free-text dates can contain several competing years. Count and page only unambiguous rows.
-    rows = [];
-    total = 0;
-    for (let upstreamOffset = 0; ; upstreamOffset += 1000) {
-      const batch = await page(upstreamOffset, 1000);
+  let total = 0;
+  let rows: Row[] = [];
+  if (filtersRows) {
+    const filter: RowFilter = {
+      from: lower,
+      to: upper,
+      cutoff,
+      latestBirth,
+      birth: { from: input.birth_year_from, to: input.birth_year_to },
+    };
+    let undated = 0;
+    for (let at = 0; ; at += scanPage) {
+      const batch = await page(at, scanPage);
       for (const row of batch) {
-        const date = cell(row, index.date);
-        const years = date?.match(/\b\d{4}\b/gu) ?? [];
-        if (years.length !== 1 || !years[0] || !date?.endsWith(years[0])) continue;
+        if (!matchesNames(index, row, input)) continue;
+        if (protectedMode && index.withholdRow?.(row, latestVisibleBirth())) continue;
+        const outcome = matchesYears(index, row, filter);
+        if (outcome === 'undated') undated++;
+        if (outcome !== true) continue;
         if (total >= input.offset && rows.length < limit) rows.push(row);
         total++;
       }
-      if (batch.length < 1000) break;
+      if (batch.length < scanPage) break;
     }
+    if (undated && !index.protectedEvent) notices.push(undatedNotice(undated));
   } else {
     const [counts, results] = await Promise.all([
       read(index, { $select: 'count(*) as matches', $where: where }, reads),
@@ -373,24 +415,10 @@ export async function searchIndex(
       throw serializationError('Index count exceeds the supported integer range.');
     rows = results;
   }
-  const asOf = await asOfPromise;
-  if (!rows.length)
-    notices.push(
-      total
-        ? 'Offset is past the last visible match. Restart at offset 0.'
-        : 'No matching entries in this index. Try a wider year range or fewer name or place filters.',
-    );
-  const next = input.offset + rows.length;
-  const hasMore = rows.length > 0 && next < total;
-  return {
-    source: index.id,
-    offset: input.offset,
-    limit,
-    ...(asOf !== undefined && { as_of: asOf }),
+  return toRecordPage(input, {
     total,
     records: rows.map((row) => normalize(index, row, protectedMode)),
-    has_more: hasMore,
-    next_offset: hasMore ? next : undefined,
+    asOf: await asOfPromise,
     notices,
-  };
+  });
 }

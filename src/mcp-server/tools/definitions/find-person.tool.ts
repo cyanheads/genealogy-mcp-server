@@ -2,6 +2,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
+  birthYearSources,
   discover,
   perSourceDefault,
   perSourceMaximum,
@@ -47,7 +48,7 @@ const outcome = z
 export const findPersonTool = tool('genealogy_find_person', {
   title: 'Find Person Across Sources',
   description:
-    'Find candidate matches across WikiTree, Open Archives, and US indexes with at least one given name or surname. Returns up to limit matches per eligible source. To continue a source, pass its applied_filters with next_offset as offset to genealogy_search_profiles for WikiTree or genealogy_search_records for a record index. Matches across sources can refer to different people.',
+    'Find candidate matches across WikiTree, Open Archives, and record indexes from the US, Canada, Australia, Sweden, Belgium, Spain and the slave trade with at least one given name or surname. Returns up to limit matches per eligible source. To continue a source, pass its applied_filters with next_offset as offset to genealogy_search_profiles for WikiTree or genealogy_search_records for a record index. Matches across sources can refer to different people.',
   annotations: readOnly,
   errors: [
     {
@@ -71,13 +72,13 @@ export const findPersonTool = tool('genealogy_find_person', {
     first_name: optionalText.describe('Given name.'),
     last_name: optionalText.describe('Family name.'),
     birth_year: year.describe(
-      'Approximate birth year. Birth indexes search within two years. Death and burial indexes start two years earlier when death_year is omitted, and indexes that publish birth dates (va_gravesites, va_birls, nj_deaths, mn_deaths) also filter birth year within two years. Open Archives starts two years earlier. Marriage and divorce indexes start 12 years after the earliest plausible birth year (birth_year minus 2), or at a later verified coverage start.',
+      `Approximate birth year. Birth indexes search within two years. Death, burial, probate and estate indexes start two years earlier when death_year is omitted, and indexes with birth years (${birthYearSources.join(', ')}) also filter birth year within two years. Open Archives and arrival, service and court records start two years earlier. Marriage and divorce indexes start 12 years after the earliest plausible birth year (birth_year minus 2), or at a later verified coverage start.`,
     ),
     death_year: year.describe(
-      'Approximate death year. Death and burial indexes search within two years. Birth indexes search through two years later when birth_year is omitted. Open Archives searches through two years later.',
+      'Approximate death year. Death and burial indexes search within two years. Probate and estate indexes start two years earlier and stay open afterwards. Birth indexes search through two years later when birth_year is omitted. Open Archives and arrival, service and court records search through two years later.',
     ),
     place: optionalText.describe(
-      'Birthplace on WikiTree, event place on supporting record sources. US indexes accept trailing state names or USPS codes, and New York City searches all five NYC boroughs. Open Archives matches place names as spelled and capitalized by the holding archive.',
+      'Birthplace on WikiTree, event place on supporting record sources. Trailing state, province or country names are accepted, and New York City searches all five boroughs. Set country as well to skip sources elsewhere. Open Archives matches place names as spelled and capitalized by the holding archive.',
     ),
     country: blankAsUnset(
       z
