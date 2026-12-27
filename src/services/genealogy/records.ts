@@ -70,10 +70,12 @@ export type RecordQuery = {
   place?: string | undefined;
   query?: string | undefined;
   relation_type?: string | undefined;
+  ship?: string | undefined;
   sort?: number | undefined;
   soundex?: string | undefined;
   source: string;
   source_type?: string | undefined;
+  voyage_id?: string | undefined;
   year_from?: number | undefined;
   year_to?: number | undefined;
 };
@@ -97,4 +99,79 @@ export interface SourceDescriptor {
   url: string;
   year_from?: number;
   year_to?: number;
+}
+
+/**
+ * When a source's events fall in a person's life, which decides the event years genealogy_find_person
+ * searches for an approximate birth or death year.
+ *
+ * - `birth`: the event is the birth.
+ * - `death`: the event is the death or burial.
+ * - `marriage`: the event is a marriage or divorce, from age 12 to death.
+ * - `lifetime`: the event can fall anywhere in the person's life, such as an arrival or a court case.
+ * - `estate`: the event follows the death by an unknown time, such as a grant of probate.
+ */
+type EventWindow = 'birth' | 'death' | 'marriage' | 'lifetime' | 'estate';
+
+const windowByKind = new Map<string, EventWindow>([
+  ['birth', 'birth'],
+  ['death', 'death'],
+  ['burial', 'death'],
+  ['marriage', 'marriage'],
+  ['divorce', 'marriage'],
+]);
+
+/** The event window of a vital record kind. Throws for a kind whose source must state its own. */
+export function vitalWindow(kind: string): EventWindow {
+  const window = windowByKind.get(kind);
+  if (!window) throw new Error(`Record kind ${kind} needs an explicit event window.`);
+  return window;
+}
+
+/** One searchable source with the rules the shared search and discovery apply to it. */
+export interface RecordSource {
+  descriptor: SourceDescriptor;
+  /**
+   * Set when event years newer than 100 years are withheld under the historical privacy policy, as
+   * for births and marriages. The provider receives the cutoff and also drops rows with no known year.
+   */
+  historical?: boolean | undefined;
+  /**
+   * Rows per page. A full page stays near 1 MB of `content[]` text, the larger MCP result surface: use
+   * 1 MiB divided by the measured `content[]` bytes per row, rounded down to the hundred and never
+   * above 2,000, or the upstream maximum when that is lower.
+   */
+  pageLimit: number;
+  /**
+   * Uppercase, unaccented names of the state, province, or city the source covers. A caller can append
+   * them to a place (`Hartford, CT`). Given alone they mean the whole source, so no place filter runs.
+   * The source's country is recognized without listing it.
+   */
+  region?: readonly string[] | undefined;
+  /** Set when the source indexes the region's own name as a place, so the name alone still filters. */
+  regionIsPlace?: boolean | undefined;
+  /**
+   * Set when too few rows carry a birth year for genealogy_find_person to filter on one. A caller can
+   * still filter with birth_year_from and birth_year_to.
+   */
+  sparseBirthYears?: boolean | undefined;
+  window: EventWindow;
+}
+
+/** A client that answers searches for one or more sources behind the same upstream. */
+export interface RecordProvider {
+  /** Publication or update date of a source, when the upstream states one cheaply. Never throws for an outage. */
+  asOf?(sourceId: string, signal: AbortSignal): Promise<string | undefined>;
+  /** How callers obtain identifiers from these sources, for genealogy_list_reference topic=identifiers. */
+  identifiers?: string;
+  /** Name-matching rules for genealogy_list_reference topic=search_syntax. */
+  nameSyntax?: string;
+  /** Provider name used in reference topics. */
+  provider: string;
+  /**
+   * Search one of this provider's sources. Filters arrive validated against the source's descriptor,
+   * `place` resolved and `limit` capped. `cutoff` is the latest visible event year of a historical source.
+   */
+  search(input: RecordQuery, signal: AbortSignal, cutoff: number | undefined): Promise<RecordPage>;
+  sources: readonly RecordSource[];
 }

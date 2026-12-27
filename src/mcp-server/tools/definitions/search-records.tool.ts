@@ -13,10 +13,16 @@ import {
   year,
 } from '../../../services/genealogy/tool-fields.js';
 import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
+
+const birthYearSources = recordSources
+  .filter((s) => s.filters.includes('birth_year_from'))
+  .map((s) => s.id)
+  .join(', ');
+
 export const searchRecordsTool = tool('genealogy_search_records', {
   title: 'Search Documentary Records',
   description:
-    'Search one source for documentary records by person and event year. Use genealogy_list_reference with topic=sources (and filter set to the source ID) to check a source’s filters, places, and years. Use next_offset to continue or pass an Open Archives record ID to genealogy_get_record.',
+    'Search one source for documentary records by person and event year. Use genealogy_list_reference with topic=sources (and filter set to the source ID) to check a source’s filters, places, and years. Use next_offset to continue, or pass a record_id from openarchieven, se_births or se_marriages to genealogy_get_record.',
   annotations: readOnly,
   input: z.object({
     source: z
@@ -33,25 +39,31 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     year_from: year.describe('Earliest event year, inclusive.'),
     year_to: year.describe('Latest event year, inclusive.'),
     birth_year_from: year.describe(
-      'Earliest decedent birth year, inclusive, supported on va_gravesites, va_birls, nj_deaths, and mn_deaths. Excludes rows without a recorded birth year.',
+      `Earliest birth year, inclusive, supported on ${birthYearSources}. Excludes rows without a known birth year.`,
     ),
     birth_year_to: year.describe(
-      'Latest decedent birth year, inclusive, supported on va_gravesites, va_birls, nj_deaths, and mn_deaths. Excludes rows without a recorded birth year.',
+      `Latest birth year, inclusive, supported on ${birthYearSources}. Excludes rows without a known birth year.`,
     ),
     place: optionalText.describe(
-      'Source-specific place. VA gravesites accepts cemetery city, state/district/territory, or city, state. Connecticut, NYC, and US mirror indexes accept trailing state names or USPS codes, and New York City searches all five NYC boroughs. Open Archives matches place names as spelled and capitalized by the holding archive.',
+      'Place, matched against what the source records: an event town on most, a cemetery on the city burial registers, a home or birth parish on Swedish registers, a residence on vic_probate and nsw_estates. genealogy_list_reference with topic=sources says which, in place_filter or the description. Trailing state, province or country names are accepted. VA gravesites also takes a state alone, and New York City searches all five boroughs. se_births and se_marriages need å, ä and ö, Belgian sources the French spelling, and Open Archives the holding archive’s spelling and capitalization.',
+    ),
+    ship: optionalText.describe(
+      'Ship name, on the arrival, seafarer, convict and slave ship sources whose filters include it.',
+    ),
+    voyage_id: optionalText.describe(
+      'SlaveVoyages voyage number, on african_names. Lists everyone recorded from that voyage and needs no name.',
     ),
     query: optionalText.describe('Open Archives name expression, in place of separate names.'),
     archive_code: optionalText.describe('Case-insensitive Open Archives holding archive code.'),
     source_type: optionalText.describe('Open Archives source type in Dutch or English.'),
     relation_type: optionalText.describe(
-      'Exact Dutch Open Archives role or a known English alias. Consult genealogy_list_reference with topic=relation_types for examples.',
+      'Role of the named person. On Open Archives, an exact Dutch role or a known English alias from genealogy_list_reference with topic=relation_types. On se_births, child (the default), father or mother.',
     ),
     event_place: optionalText.describe(
       'Open Archives event place, an alternative to place. Matches the exact place spelling and capitalization recorded by the holding archive.',
     ),
     birth_place: optionalText.describe(
-      'Open Archives birthplace. Matches the exact place spelling and capitalization recorded by the holding archive.',
+      'Birthplace, on openarchieven, santa_clara_inquests and be_namur_burials. Open Archives matches the exact spelling and capitalization recorded by the holding archive. The others match whole words of a town, state or country.',
     ),
     country: optionalText.describe('Open Archives country code.'),
     sort: blankAsUnset(
@@ -71,9 +83,9 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     {
       reason: 'name_required',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'No name, Open Archives query, or NYC certificate number is supplied.',
+      when: 'No name, Open Archives query, voyage_id, or NYC certificate number is supplied.',
       recovery:
-        'Provide first_name or last_name, an Open Archives query, or an NYC certificate_number with borough and single year.',
+        'Provide first_name or last_name, an Open Archives query, a voyage_id on african_names, or an NYC certificate_number with borough and single year.',
       retryable: false,
       thrownBy: 'service',
     },
