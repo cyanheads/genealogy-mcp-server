@@ -30,7 +30,7 @@ beforeEach(async () => {
   vi.stubEnv('MCP_TRANSPORT_TYPE', 'stdio');
   vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', undefined);
   restoreSignatures = installFixtureSignatures();
-  fixtureArchive();
+  fixtureArchive('oh_births');
 });
 
 afterEach(async () => {

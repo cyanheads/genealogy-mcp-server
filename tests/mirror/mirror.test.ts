@@ -12,8 +12,11 @@ import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-r
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 import { SourceIdentityError } from '../../src/services/mirror/download.js';
 import { buildMirror, verifyMirror } from '../../src/services/mirror/mirror-build.js';
-import { openImmutableDatabase } from '../../src/services/mirror/mirror-query-worker.js';
-import { readMirrorRows } from '../../src/services/mirror/mirror-reader.js';
+import {
+  executeSearchQuery,
+  openImmutableDatabase,
+} from '../../src/services/mirror/mirror-query-worker.js';
+import * as reader from '../../src/services/mirror/mirror-reader.js';
 import { getMirrorRecord } from '../../src/services/mirror/mirror-service.js';
 import {
   mirrorRoot,
@@ -39,6 +42,9 @@ let directory: string;
 let restoreSignatures: () => unknown;
 const signal = () => new AbortController().signal;
 const ohio = { source: 'oh_births', last_name: "O'North" };
+/** Runs the worker's query in this process. The other tests here and reader.test.ts start the real subprocess. */
+const queryInProcess = () =>
+  vi.spyOn(reader, 'readMirrorRows').mockImplementation(async (query) => executeSearchQuery(query));
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'genealogy-mirror-test-'));
@@ -51,6 +57,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   restoreSignatures();
   vi.useRealTimers();
   vi.unstubAllEnvs();
@@ -83,7 +90,11 @@ it.each([
 it('publishes all stores and applies FTS, policy, exact count and stable pagination before formatting', async () => {
   const archive = fixtureArchive();
   const manifest = await buildMirror('refresh', signal());
-  expect(Object.keys(manifest.sources)).toHaveLength(37);
+  expect(Object.keys(manifest.sources)).toHaveLength(39);
+  expect(manifest.sources.us_army_enlistments).toMatchObject({
+    cutoff: 1926,
+    fileCounts: [{ input: 8, accepted: 3, excluded: 5 }],
+  });
   expect(manifest.sources.oh_births).toMatchObject({
     total: 10,
     fileCounts: expect.arrayContaining([{ input: 10, accepted: 7, excluded: 3 }]),
@@ -110,7 +121,10 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
     for (const marker of omittedMarkers) expect(persisted.includes(marker)).toBe(false);
   }
 
-  const references = await runToolContract(listReferenceTool, { topic: 'sources' });
+  const references = await runToolContract(listReferenceTool, {
+    topic: 'sources',
+    filter: 'oh_births',
+  });
   expectParity(references);
   expect(references.structuredContent).toMatchObject({
     data: expect.arrayContaining([
@@ -238,7 +252,7 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
 }, 30_000);
 
 it('serves local opt-out only over stdio and marks provisional Missouri rows', async () => {
-  fixtureArchive();
+  fixtureArchive('oh_births', 'mo_births', 'mo_deaths');
   vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'false');
   await buildMirror('refresh', signal());
   const local = await runToolContract(searchRecordsTool, { ...ohio, first_name: 'OH HIDDEN' });
@@ -270,7 +284,7 @@ it('serves local opt-out only over stdio and marks provisional Missouri rows', a
 }, 30_000);
 
 it('resumes an interrupted first generation and atomically replaces it only after identity checks', async () => {
-  const archive = fixtureArchive();
+  const archive = fixtureArchive('va_birls');
   const [main, update] = archive.files.filter((file) => file.source === 'va_birls');
   if (!main || !update) throw new Error('Synthetic BIRLS files missing');
   const controller = new AbortController();
@@ -323,7 +337,7 @@ it('resumes an interrupted first generation and atomically replaces it only afte
 }, 15_000);
 
 it('verifies a reviewed heading even when a UTF-8 BOM precedes the first quoted column', async () => {
-  const archive = fixtureArchive();
+  const archive = fixtureArchive('va_birls');
   const main = archive.files.find((file) => file.layout === 'birls_main');
   if (!main) throw new Error('Synthetic BIRLS main file missing');
   archive.bytes.set(
@@ -347,7 +361,8 @@ it('verifies a reviewed heading even when a UTF-8 BOM precedes the first quoted 
 }, 15_000);
 
 it('matches joined and split surnames, strips trailing state on mirror places, filters birth years, and upgrades v1 manifests (#34, #35, #45)', async () => {
-  const archive = fixtureArchive();
+  queryInProcess();
+  const archive = fixtureArchive('oh_births', 'ny_deaths_pre1957', 'mn_deaths', 'va_birls');
   const manifest = await buildMirror('refresh', signal());
   expect(manifest.sources.oh_births?.nameIndexVersion).toBe(2);
 
@@ -456,7 +471,7 @@ it('matches joined and split surnames, strips trailing state on mirror places, f
 }, 20_000);
 
 it('keeps published sources searchable when one is missing, and builds only that one (#80)', async () => {
-  const archive = fixtureArchive();
+  const archive = fixtureArchive('oh_births', 'vt_deaths', 'ne_deaths');
   const original = await buildMirror('refresh', signal());
   const generation = readJson(join(mirrorRoot(), 'active.json'));
   if (typeof generation !== 'string') throw new Error('Missing published generation');
@@ -487,7 +502,7 @@ it('keeps published sources searchable when one is missing, and builds only that
 }, 15_000);
 
 it('rebuilds only the source whose store file is gone (#80)', async () => {
-  const archive = fixtureArchive();
+  const archive = fixtureArchive('oh_births', 'ne_deaths', 'mn_deaths');
   const original = await buildMirror('refresh', signal());
   const lost = original.sources.ne_deaths;
   if (!lost) throw new Error('Synthetic Nebraska source missing');
@@ -501,7 +516,8 @@ it('rebuilds only the source whose store file is gone (#80)', async () => {
 }, 15_000);
 
 it('searches the Swedish registers by either spelling, by county and by ship (#64, #65)', async () => {
-  fixtureArchive();
+  queryInProcess();
+  fixtureArchive('se_deaths', 'se_seafarers', 'se_soldiers');
   await buildMirror('refresh', signal());
   const search = async (input: { source: string } & Record<string, unknown>) => {
     const result = await runToolContract(searchRecordsTool, input);
@@ -575,7 +591,8 @@ it('searches the Swedish registers by either spelling, by county and by ship (#6
 }, 20_000);
 
 it('searches African names by sound and by voyage, with exact spellings first (#69)', async () => {
-  fixtureArchive();
+  queryInProcess();
+  fixtureArchive('african_names');
   await buildMirror('refresh', signal());
   const search = async (input: Record<string, unknown>) => {
     const result = await runToolContract(searchRecordsTool, { source: 'african_names', ...input });
@@ -624,7 +641,8 @@ it('searches African names by sound and by voyage, with exact spellings first (#
 }, 20_000);
 
 it('searches the New South Wales indexes and discloses the surnames they lack (#74)', async () => {
-  fixtureArchive();
+  queryInProcess();
+  fixtureArchive('nsw_estates', 'nsw_convicts');
   await buildMirror('refresh', signal());
   const search = async (input: Record<string, unknown> & { source: string }) => {
     const result = await runToolContract(searchRecordsTool, input);
@@ -667,7 +685,7 @@ it('searches the New South Wales indexes and discloses the surnames they lack (#
 }, 20_000);
 
 it('attaches details.publisher to mirrored search results on existing snapshots without rebuild (#87)', async () => {
-  fixtureArchive();
+  fixtureArchive('nsw_estates');
   await buildMirror('refresh', signal());
   const result = await runToolContract(searchRecordsTool, {
     source: 'nsw_estates',
@@ -833,7 +851,7 @@ it('keeps 0.4.2 snapshots readable with accurate hi_marriages privacy_year_to 19
 }, 20_000);
 
 it('attaches details.publisher on mirrored outcomes in genealogy_find_person (#87)', async () => {
-  fixtureArchive();
+  fixtureArchive('nsw_estates');
   await buildMirror('refresh', signal());
   const discovery = await runToolContract(findPersonTool, {
     last_name: 'Smith',
@@ -860,6 +878,7 @@ it('attaches details.publisher on mirrored outcomes in genealogy_find_person (#8
 }, 15_000);
 
 it('supports Wave 3 core primitives: manifest_id tokens, same-party FTS isolation, case_records lookup, and source hooks (#60, #66, #68, #70, #71)', async () => {
+  queryInProcess();
   // 1. manifest_id tokens stay distinct from voyage_id and plain place tokens.
   const manifestHex = manifestTokens('M-1042');
   expect(manifestHex.every((token) => token.startsWith('m'))).toBe(true);
@@ -985,7 +1004,7 @@ it('supports Wave 3 core primitives: manifest_id tokens, same-party FTS isolatio
   // Same-party hits: Izaak + Delport matches, Maria + Botha matches.
   expect(
     (
-      await readMirrorRows(
+      await reader.readMirrorRows(
         { path: dbPath, partyMatch: `${f('Izaak')} AND ${l('Delport')}`, limit: 10, offset: 0 },
         signal(),
       )
@@ -993,7 +1012,7 @@ it('supports Wave 3 core primitives: manifest_id tokens, same-party FTS isolatio
   ).toBe(1);
   expect(
     (
-      await readMirrorRows(
+      await reader.readMirrorRows(
         { path: dbPath, partyMatch: `${f('Maria')} AND ${l('Botha')}`, limit: 10, offset: 0 },
         signal(),
       )
@@ -1002,14 +1021,14 @@ it('supports Wave 3 core primitives: manifest_id tokens, same-party FTS isolatio
   // Cross-party miss: Izaak (party 1) + Botha (party 2) MUST NOT match!
   expect(
     (
-      await readMirrorRows(
+      await reader.readMirrorRows(
         { path: dbPath, partyMatch: `${f('Izaak')} AND ${l('Botha')}`, limit: 10, offset: 0 },
         signal(),
       )
     ).total,
   ).toBe(0);
   // Duplicate-party dedup: two Jan Bothas in row 2 returns total 1, 1 row.
-  const dedup = await readMirrorRows(
+  const dedup = await reader.readMirrorRows(
     { path: dbPath, partyMatch: `${f('Jan')} AND ${l('Botha')}`, limit: 10, offset: 0 },
     signal(),
   );
@@ -1018,7 +1037,7 @@ it('supports Wave 3 core primitives: manifest_id tokens, same-party FTS isolatio
   // Combined partyMatch + place/manifest_id + year + birthYear + offset past end.
   expect(
     (
-      await readMirrorRows(
+      await reader.readMirrorRows(
         {
           path: dbPath,
           partyMatch: `${f('Izaak')} AND ${l('Delport')}`,
@@ -1036,7 +1055,7 @@ it('supports Wave 3 core primitives: manifest_id tokens, same-party FTS isolatio
   ).toBe(1);
   expect(
     (
-      await readMirrorRows(
+      await reader.readMirrorRows(
         {
           path: dbPath,
           partyMatch: `${f('Izaak')} AND ${l('Delport')}`,
@@ -1048,14 +1067,14 @@ it('supports Wave 3 core primitives: manifest_id tokens, same-party FTS isolatio
       )
     ).total,
   ).toBe(0);
-  const pastEnd = await readMirrorRows(
+  const pastEnd = await reader.readMirrorRows(
     { path: dbPath, partyMatch: `${f('Willem')} AND ${l('Nel')}`, limit: 1, offset: 2 },
     signal(),
   );
   expect(pastEnd).toEqual({ total: 1, rows: [] });
 
   // 3. `getMirrorRecord` through published snapshot: hit, miss, disabled, not_ready, plus `extraNotices` hook.
-  fixtureArchive();
+  fixtureArchive('vt_deaths');
   registerSourceHook('vt_deaths', {
     caseRecords: true,
     afterSync: async (s) => {

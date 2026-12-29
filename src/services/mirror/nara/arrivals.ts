@@ -15,6 +15,7 @@ import { present, wordsIndex } from '../row-reader.js';
 import { zipMember } from '../zip-member.js';
 import {
   loadNaraReferenceTables,
+  type NaraCodeTables,
   type NaraReferenceTables,
   naraAccession,
   naraBaseUrl,
@@ -27,10 +28,12 @@ import {
 
 export type NaraSourceId = 'us_german_arrivals' | 'us_italian_arrivals' | 'us_russian_arrivals';
 
-const naraPublisher =
+/** Credit shared by the Center for Immigration Research collections. */
+export const naraPublisher =
   'U.S. National Archives (NARA) / Balch Institute, Temple University Center for Immigration Research';
 
-const naraFilters = [
+/** Name, year, residence and ship filters for CIR arrival indexes. */
+export const naraFilters = [
   'first_name',
   'last_name',
   'year_from',
@@ -58,6 +61,7 @@ const naraPassengerColumns = new Set([
 
 interface NaraGroupConfig {
   catalogNaid: string;
+  country: 'DE' | 'IT' | 'RU';
   description: string;
   folder: 'GerAm' | 'ItAm' | 'RusAm';
   id: NaraSourceId;
@@ -79,6 +83,7 @@ interface NaraGroupConfig {
 const naraGroups: readonly [NaraGroupConfig, NaraGroupConfig, NaraGroupConfig] = [
   {
     id: 'us_german_arrivals',
+    country: 'DE',
     catalogNaid: '1746067',
     folder: 'GerAm',
     yearFrom: 1850,
@@ -100,6 +105,7 @@ const naraGroups: readonly [NaraGroupConfig, NaraGroupConfig, NaraGroupConfig] =
   },
   {
     id: 'us_italian_arrivals',
+    country: 'IT',
     catalogNaid: '1746097',
     folder: 'ItAm',
     yearFrom: 1855,
@@ -121,6 +127,7 @@ const naraGroups: readonly [NaraGroupConfig, NaraGroupConfig, NaraGroupConfig] =
   },
   {
     id: 'us_russian_arrivals',
+    country: 'RU',
     catalogNaid: '1746337',
     folder: 'RusAm',
     yearFrom: 1834,
@@ -148,7 +155,7 @@ const catalogUrl = (naid: string) => `https://catalog.archives.gov/id/${naid}`;
 export const naraSources: readonly SourceDescriptor[] = naraGroups.map((group) => ({
   id: group.id,
   kind: 'passenger arrival',
-  country: ['US'],
+  country: ['US', group.country],
   year_from: group.yearFrom,
   year_to: group.yearTo,
   publisher: naraPublisher,
@@ -174,6 +181,19 @@ export const naraFiles: readonly MirrorFile[] = naraGroups.map((group) => ({
   members: [group.passengerMember],
 }));
 
+/** Common CIR code archive published alongside the German arrivals. */
+export const cirCodes = (source: string): MirrorFile => ({
+  source,
+  item: `${naraBaseUrl}GerAm/`,
+  page: catalogUrl('1746067'),
+  name: 'G_R_It_GenEdoc.zip',
+  date: '2024-02-09',
+  bytes: 166_113,
+  md5: '819ce1df4c24a0365a5ab0350e4c634c',
+  layout: 'nara_genedoc',
+  members: naraGenEdocMembers,
+});
+
 function buildAuxiliaryFiles(group: NaraGroupConfig): readonly MirrorFile[] {
   const gerAmItem = `${naraBaseUrl}GerAm/`;
   const gerAmPage = catalogUrl('1746067');
@@ -188,17 +208,7 @@ function buildAuxiliaryFiles(group: NaraGroupConfig): readonly MirrorFile[] {
       md5: '517ee43d72c9b89c1f1be6543400832e',
       layout: 'nara_manifest',
     },
-    {
-      source: group.id,
-      item: gerAmItem,
-      page: gerAmPage,
-      name: 'G_R_It_GenEdoc.zip',
-      date: '2024-02-09',
-      bytes: 166_113,
-      md5: '819ce1df4c24a0365a5ab0350e4c634c',
-      layout: 'nara_genedoc',
-      members: naraGenEdocMembers,
-    },
+    cirCodes(group.id),
     {
       source: group.id,
       item: `${naraBaseUrl}${group.folder}/`,
@@ -381,17 +391,40 @@ export function projectNaraRow(
   tables: NaraReferenceTables,
   catalogNaid: string,
 ): ProjectedRow | undefined {
+  const mid = (values.MID ?? '').trim();
+  const manifest = mid ? tables.manifests.get(mid) : undefined;
+  return passengerRecord(values, tables, {
+    catalogNaid,
+    mid,
+    villages: tables.villages,
+    ship: cleanText(manifest?.ship),
+    arrivalDate: manifest?.arrDate ? parseNaraArrivalDate(manifest.arrDate) : undefined,
+    arrivalPort: mid ? resolveArrivalPort(mid, tables.arrivalPorts) : undefined,
+    embarkationPort: decodeCode(manifest?.port, tables.embarkationPorts),
+    accession: naraAccession,
+  });
+}
+
+/** Project a passenger after resolving the collection’s manifest, dates and ports. */
+export function passengerRecord(
+  values: Record<string, string>,
+  tables: NaraCodeTables,
+  journey: {
+    ship: string;
+    mid: string;
+    arrivalDate: GenealogyDate | undefined;
+    arrivalPort: string | undefined;
+    embarkationPort: string;
+    accession: string;
+    catalogNaid: string;
+    villages?: ReadonlyMap<string, string>;
+  },
+): ProjectedRow | undefined {
   const last = cleanText(values.LN);
   const first = cleanText(values.FN);
   if (!first && !last) return undefined;
-
   const name = [first, last].filter(Boolean).join(' ');
-  const mid = (values.MID ?? '').trim();
-  const manifest = mid ? tables.manifests.get(mid) : undefined;
-  const ship = cleanText(manifest?.ship);
-  const arrivalDate = manifest?.arrDate ? parseNaraArrivalDate(manifest.arrDate) : undefined;
-  const arrivalPort = mid ? resolveArrivalPort(mid, tables.arrivalPorts) : undefined;
-  const embarkationPort = decodeCode(manifest?.port, tables.embarkationPorts);
+  const { ship, mid, arrivalDate, arrivalPort, embarkationPort, accession, catalogNaid } = journey;
 
   const { age, birthDate } = parseNaraAge(values.AGE, arrivalDate);
   const sex = cleanText(values.SEX);
@@ -400,7 +433,7 @@ export function projectNaraRow(
   const country = decodeCode(values.COUNTRY, tables.countries);
   const lastResidence = cleanText(values.LRES);
   const canonicalResidence = lastResidence
-    ? tables.villages.get(lastResidence.toUpperCase())
+    ? journey.villages?.get(lastResidence.toUpperCase())
     : undefined;
   const destination = cleanText(values.DEST);
   const passage = decodePassage(values.PASG, tables.transit, tables.travel);
@@ -444,7 +477,7 @@ export function projectNaraRow(
         ship,
         embarkation_port: embarkationPort,
         manifest_id: mid,
-        accession: naraAccession,
+        accession,
         catalog_naid: catalogNaid,
       }),
     },

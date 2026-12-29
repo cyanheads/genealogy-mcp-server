@@ -8,8 +8,10 @@ import { registerCsvDialect } from './csv-rows.js';
 import { enslavedHook } from './enslaved/source.js';
 import { deWw1Dialects, deWw1Hook, deWw1Reader } from './germany/ww1-casualties.js';
 import { registerSeveralPlaces, registerSourceHook } from './mirror-snapshot.js';
+import { armyHook, armySource } from './nara/army.js';
 import { naraHooks, naraSeveralPlaces } from './nara/arrivals.js';
 import { naraCsvDialect } from './nara/code-tables.js';
+import { irishHook, irishSource } from './nara/irish.js';
 import { registerProtectedSource, registerRowReader } from './project-row.js';
 import { roWarDeadHook } from './romania/war-dead.js';
 import { basqueHook } from './spain/basque-civil-war.js';
@@ -41,6 +43,8 @@ export function ensureMirrorSourcesRegistered(): void {
   // Source store, sync, verification, query, and notice hooks.
   registerSourceHook('de_ww1_casualties', deWw1Hook);
   for (const [id, hook] of naraHooks) registerSourceHook(id, hook);
+  registerSourceHook(irishSource.id, irishHook);
+  registerSourceHook(armySource.id, armyHook);
   registerSourceHook('es_basque_civil_war', basqueHook);
   registerSourceHook('se_medelstad_court', medelstadHook);
   registerSourceHook('se_vastra_harad_court', vastraHaradHook);
@@ -71,10 +75,13 @@ export function ensureMirrorSourcesRegistered(): void {
 
   // Build-time privacy cutoff (enslaved_org keeps `historical: false` like se_seafarers).
   registerProtectedSource('enslaved_org');
+  registerProtectedSource(armySource.id);
 
   // Sources indexing multiple distinct places per row (comma-split place matching).
   registerSeveralPlaces('de_ww1_casualties');
   for (const id of naraSeveralPlaces) registerSeveralPlaces(id);
+  registerSeveralPlaces(armySource.id);
+  registerSeveralPlaces(irishSource.id);
   registerSeveralPlaces('es_basque_civil_war');
   registerSeveralPlaces('se_medelstad_court');
   registerSeveralPlaces('se_vastra_harad_court');

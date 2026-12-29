@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { internalError, invalidParams, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
 import { foldLatin } from '../genealogy/name-folding.js';
+import { undatedNotice } from '../genealogy/record-page.js';
 import { type RecordPage, type RecordQuery, recordSchema } from '../genealogy/records.js';
 import type { MirrorQuery } from './mirror-query-worker.js';
 import { readMirrorCaseRecord, readMirrorRows, reserveMirrorReader } from './mirror-reader.js';
@@ -212,14 +213,13 @@ export async function searchMirror(input: RecordQuery, signal: AbortSignal): Pro
   }
   const hook = getSourceHook(descriptor.id);
   const dbPath = join(root, entry.storage, `${descriptor.id}.sqlite`);
-  let total: number;
-  let rows: Awaited<ReturnType<typeof readMirrorRows>>['rows'];
+  let page: Awaited<ReturnType<typeof readMirrorRows>>;
   let leading: string | undefined;
   let widened = false;
 
   if (hook?.buildQuery) {
     const customQuery: MirrorQuery = hook.buildQuery(input, dbPath);
-    ({ total, rows } = await readMirrorRows(customQuery, signal, hook.workerPath));
+    page = await readMirrorRows(customQuery, signal, hook.workerPath);
   } else {
     const search = buildSearch(input, hook?.multiParty ?? false);
     leading = search.leading;
@@ -233,21 +233,18 @@ export async function searchMirror(input: RecordQuery, signal: AbortSignal): Pro
       birthYearFrom: input.birth_year_from,
       birthYearTo: input.birth_year_to,
     };
-    ({ total, rows } = await readMirrorRows(
+    page = await readMirrorRows(
       { ...baseQuery, match: search.match, partyMatch: search.partyMatch },
       signal,
       hook?.workerPath,
-    ));
-    widened = total === 0 && search.wider !== undefined;
+    );
+    widened = page.total === 0 && search.wider !== undefined;
     if (widened) {
-      ({ total, rows } = await readMirrorRows(
-        { ...baseQuery, match: search.wider },
-        signal,
-        hook?.workerPath,
-      ));
+      page = await readMirrorRows({ ...baseQuery, match: search.wider }, signal, hook?.workerPath);
     }
   }
 
+  const { total, rows, undated } = page;
   let provisional = false;
   const records = rows.map((row) => {
     const record = recordSchema.parse(JSON.parse(row.body));
@@ -279,6 +276,7 @@ export async function searchMirror(input: RecordQuery, signal: AbortSignal): Pro
   const has_more = next < total;
   const gap = knownGap(input);
   const notices = gap ? [gap] : [];
+  if (undated) notices.push(undatedNotice(undated));
   if (input.birth_year_from !== undefined || input.birth_year_to !== undefined)
     notices.push('Birth-year filtering excludes index rows without a recorded birth year.');
   if (provisional)

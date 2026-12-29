@@ -130,6 +130,7 @@ export function installFixtureSignatures() {
     if (columns) Reflect.set(layoutSignatures, layout, hash('sha256', JSON.stringify(columns)));
   }
 
+  const originalSources = [...mirrorSources];
   const originalFiles = [...mirrorFiles];
   const filtered = mirrorFiles.filter((file) => file.source !== 'ro_war_dead');
   filtered.push(romaniaFixtureFile);
@@ -143,6 +144,7 @@ export function installFixtureSignatures() {
 
   return () => {
     Object.assign(layoutSignatures, originalSignatures);
+    mirrorSources.splice(0, mirrorSources.length, ...originalSources);
     mirrorFiles.splice(0, mirrorFiles.length, ...originalFiles);
     registerSourceHook('ro_war_dead', originalRomaniaHook);
   };
@@ -206,7 +208,7 @@ export function zip(members: Record<string, Uint8Array>) {
 }
 
 /** Build a valid single-member deflated ZIP archive with exact IEEE CRC-32 for `streamSingleZipMember`. */
-function singleMemberZip(memberName: string, uncompressed: Buffer): Buffer {
+export function singleMemberZip(memberName: string, uncompressed: Buffer): Buffer {
   const compressed = deflateRawSync(uncompressed);
   const checksum = crc32(uncompressed) >>> 0;
   const nameBuf = Buffer.from(memberName, 'utf8');
@@ -344,10 +346,19 @@ function buildNaraGenEdocZip(): Buffer {
     'CIR0603.AGECOD.csv': cp1252Lines(['"AGE","TIP"', '"800","UNKNOWN"']),
     'CIR0603.CTYCOD.csv': cp1252Lines(['CODE,COUNTRY', '001,ITALY', '014,GERMANY', '015,RUSSIA']),
     'CIR0603.LITCOD.csv': cp1252Lines(['Litr_CODE,LITERACY', 'Y,READ & WRITE']),
-    'CIR0603.OCCCOD.csv': cp1252Lines(['CODE,OCC', 'FMR,FARMER']),
+    'CIR0603.OCCCOD.csv': cp1252Lines([
+      'CODE,OCC',
+      'FMR,FARMER',
+      'CHND,CHILD MAID',
+      'PLGM,PLOUGH MAKER',
+    ]),
     'CIR0603.PRTCOD.csv': cp1252Lines(['PORT,MID_MIN,MID_MAX', 'BOSTON,00012000,00014999']),
     'CIR0603.PTOCOD.csv': cp1252Lines(['CODE,PORT', '902,"HAMBURG, CHERBOURG & SOUTHAMPTON"']),
-    'CIR0603.TRNCOD.csv': cp1252Lines(['CODE,NAME', 'S,Staying in the USA']),
+    'CIR0603.TRNCOD.csv': cp1252Lines([
+      'CODE,NAME',
+      'S,Staying in the USA',
+      'T,Returning to country of origin',
+    ]),
     'CIR0603.TRVCOD.csv': cp1252Lines(['CODE,NAME', '13,Steerage']),
   });
 }
@@ -994,6 +1005,38 @@ function publisherZip(files: readonly MirrorFile[]) {
   if (first.layout === 'de_ww1_casualties') return buildDeWw1FixtureZip();
   if (first.layout === 'nara_genedoc') return buildNaraGenEdocZip();
   if (first.layout === 'nara_passenger') return buildNaraPassengerZip(first);
+  if (first.layout === 'nara_irish')
+    return singleMemberZip(
+      'RG200.FAMIR.Y4651.txt',
+      cp1252Lines([
+        'KELLY               WMARY                 34 F W         U  3 U                   USA                 S13    4     2483  5 22 1847',
+        'CASEY               SJAMES                 4 M CH        U  3 U                   USA                 S13    4     2483  5 25 1848',
+        'MCIVER              DELLEN               900 F FMLA      U  3 U                   USA                 S13    4      771  1 15 1846',
+        'MCIVER              SJOHN                901 M INF       U  3 U                   USA                 S13    4      771  1 15 1846',
+        'MCIVER              RPHILIP              800 M XXX       U  3 U                   USA                 S13    4      771  1 15 1846',
+        'MCIVER               ALICE               912 F INF       U  3 U                   USA                 S13    4      771  1 15 1846',
+        'BURKE                THOMAS              040 M FMR       U003 U                   USA                 S13  059 00003420 01-16-1848',
+        'HEARN                JOHN                 50 M MCHT      U117 U                   USA                 S13  122     1019  6  4 1846',
+        'KIRBY                SIMON                28 M CHND      U  3 U                   USA                 T13    4      906  5  4 1846',
+        'MORATY               MATHEW              144 M PLGM      U  3 U                   USA                 S13    4      906  5  4 1846',
+        'KELLY                JAMES                36 M FEFNDR    U  3 U                   USA                 S09    4      906  5  4 1846',
+        'NOLAN                ANN                  30 F CRR       U  3 U                   USA                 S13    4      906  5  4 1846',
+      ]),
+    );
+  if (first.layout === 'nara_army')
+    return singleMemberZip(
+      'ASNEF.FIN.DAT',
+      cp1252Lines([
+        '12102964VONNEGUT KURT JR        510972348051142P5T 8   43  40330512216992674163300901.83 ',
+        'ONE OR MORE CARDS WERE UNREADABLE AT THIS LOCATION.'.padEnd(89),
+        '12102964DE LA CRUZ DOY L        510975124220142PVT 8AC 20 5   05222150026701366 01822.39 ',
+        'A-206026SMITHY KATHRYN M        230272364180643AUX 8WAC50 5   02304112259000009 00031.3  ',
+        '15086342WITHHELD ARMY           510975124220145PVT 8AC 20 5   05226150026701366 01822.39 ',
+        'L+000001HOBBY OVETA C            52253490150542D-  AWAC99 9     999 99999989999 00011.1  ',
+        '06145932DESARRO JOSEPH          150070888020939        00 0    1500 00000000001 00251.25 ',
+        '13083774RUTLEDGE JAMES H        320213150150243PVT 8NO 02 5   5 000 09920001403 01231.123',
+      ]),
+    );
   if (first.layout === 'se_medelstad_court') return buildMedelstadZip();
   if (first.layout === 'se_vastra_harad_court') return buildVastraHaradZip();
   if (first.layout.startsWith('za_cape_')) return buildCapeColonyZip();
@@ -1011,6 +1054,10 @@ function publisherZip(files: readonly MirrorFile[]) {
 }
 
 export const omittedMarkers = [
+  'WITHHELD ARMY',
+  'HOBBY OVETA',
+  'DESARRO JOSEPH',
+  'RUTLEDGE JAMES',
   'BIRLS-HIDDEN-MAIN',
   'BIRLS-HIDDEN-UPDATE',
   'MN-HIDDEN',
@@ -1148,6 +1195,19 @@ function defaultFileBody(file: MirrorFile): string | Buffer {
       ]);
     case 'nara_village':
       return cp1252Lines(['VIL,CODE,P', 'HAMBURG,AAAA,']);
+    case 'nara_irish_country':
+      return cp1252Lines(['003 IRELAND', '117 GREAT BRITAIN']);
+    case 'nara_irish_port':
+      return cp1252Lines(['004 LIVERPOOL', '059 DUBLIN', '122 PORT AU PRINCE, HAITI', '230 HAITI']);
+    case 'nara_irish_manifest':
+      return cp1252Lines([
+        '00002483 ADAM WRIGHT          006 05-22-1847 122 ',
+        '00002483 Unknown              004 05-25-1848 294 ',
+        '00003420 MARIANNA             059 01-16-1849 174 ',
+        '00001019 HAYTI                230 06-04-1846 002 ',
+        '00000771 EXAMPLE              004 01-15-1846 004 ',
+        '00000906 EXAMPLE              004 05-04-1846 004 ',
+      ]);
     case 'es_basque_civil_war':
       return JSON.stringify([
         {
@@ -1191,8 +1251,19 @@ function defaultFileBody(file: MirrorFile): string | Buffer {
   }
 }
 
-/** Expose controlled changes at the HTTP boundary without touching the checked-in inventory. */
-export function fixtureArchive() {
+/** Supply synthetic HTTP responses. Only publication tests need to build the entire catalog. */
+export function fixtureArchive(...ids: string[]) {
+  if (ids.length) {
+    const selected = new Set(ids);
+    const sources = mirrorSources.filter(({ id }) => selected.has(id));
+    if (sources.length !== selected.size) throw new Error(`Unknown fixture source among ${ids}`);
+    mirrorSources.splice(0, mirrorSources.length, ...sources);
+    mirrorFiles.splice(
+      0,
+      mirrorFiles.length,
+      ...mirrorFiles.filter(({ source }) => selected.has(source)),
+    );
+  }
   const auxFiles = mirrorSources.flatMap(
     ({ id }) => getSourceHook(id)?.auxiliaryFiles?.(undefined) ?? [],
   );

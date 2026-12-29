@@ -8,8 +8,10 @@ import { capeColonyFiles, capeColonySources } from './cape-colony/sources.js';
 import { bindLayoutSignatures } from './csv-rows.js';
 import { enslavedFiles, enslavedSource } from './enslaved/source.js';
 import { deWw1Files, deWw1Layouts, deWw1Source } from './germany/ww1-casualties.js';
+import { armyFile, armySource } from './nara/army.js';
 import { naraFiles, naraSources } from './nara/arrivals.js';
 import { naraLayoutSignatures } from './nara/code-tables.js';
+import { irishFile, irishSource } from './nara/irish.js';
 import { isPublisherItem } from './publisher-files.js';
 import { roWarDeadFiles, roWarDeadLayoutSignature, roWarDeadSource } from './romania/manifest.js';
 import { basqueFiles, basqueLayoutSignature, basqueSource } from './spain/basque-civil-war.js';
@@ -77,7 +79,15 @@ export const layoutSignatures = {
 bindLayoutSignatures(layoutSignatures);
 
 export type Layout = keyof typeof layoutSignatures;
-export type MirrorLayout = Layout | 'enslaved_org' | 'us_ssdi';
+export type MirrorLayout =
+  | Layout
+  | 'enslaved_org'
+  | 'us_ssdi'
+  | 'nara_irish'
+  | 'nara_irish_manifest'
+  | 'nara_irish_country'
+  | 'nara_irish_port'
+  | 'nara_army';
 
 export interface MirrorFile {
   bytes: number;
@@ -606,6 +616,8 @@ export const mirrorFiles: MirrorFile[] = [
   ]),
   ...deWw1Files,
   ...naraFiles,
+  irishFile,
+  armyFile,
   ...basqueFiles,
   ...medelstadFiles,
   ...vastraHaradFiles,
@@ -1206,6 +1218,8 @@ export const mirrorSources: SourceDescriptor[] = [
   },
   deWw1Source,
   ...naraSources,
+  irishSource,
+  armySource,
   basqueSource,
   medelstadSource,
   vastraHaradSource,

@@ -63,6 +63,14 @@ const traits = new Map<string, MirrorTraits>([
   ],
   ['de_ww1_casualties', deWw1Traits],
   ...naraTraits,
+  [
+    'us_irish_famine_arrivals',
+    { pageLimit: 700, group: 'migration', window: 'lifetime', historical: false },
+  ],
+  [
+    'us_army_enlistments',
+    { pageLimit: 700, group: 'military', window: 'lifetime', historical: false },
+  ],
   ['es_basque_civil_war', basqueTraits],
   ['se_medelstad_court', medelstadTraits],
   ['se_vastra_harad_court', vastraHaradTraits],
@@ -90,6 +98,6 @@ export const mirrorProvider: RecordProvider = {
   identifiers:
     'Copy record_id (se_medelstad_court:<Loepnr> or se_vastra_harad_court:<Paragraf.Id>) from a se_medelstad_court or se_vastra_harad_court search row and pass it to genealogy_get_record to read the full multi-person court case.',
   nameSyntax:
-    "Case- and accent-insensitive whole-word name search within the same party (including German ß/ss, Basque/Spanish, and Romanian ă/â/î/ș/ț/ş/ţ folding), also matching multi-part surnames joined without punctuation or spaces once built at the current index version (on us_ssdi, O'Brien matches both O'BRIEN and OBRIEN, while joined OBrien matches stored OBRIEN only). Multi-party sources (za_cape_opgaaf, za_cape_emancipation, za_cape_voortrekker_marriages, za_cape_runaways) require first_name and last_name to match the same person. Place filters apply only where indexed (comma-separated parts match independently on multi-place sources; on us_ssdi, place matches the pre-June-25-2011 SSN issuing state or territory). On mn_deaths, last_name also matches the decedent’s maiden name. On de_ww1_casualties, names and places also match inline {korr.: ...} corrections; on es_basque_civil_war, compound surnames and bracketed variants are indexed; on se_deaths, se_soldiers, se_medelstad_court and se_ostersund_prison a surname matches recorded spellings or aliases; and on nsw_estates and nsw_convicts a name also matches aliases in the remarks. On us_german_arrivals, us_italian_arrivals and us_russian_arrivals, manifest_id lists everyone on one ship manifest without a name. On za_cape_emancipation, za_cape_runaways and enslaved_org, single-word names match both first_name and last_name. On african_names, where people have one name, a name also matches spellings that sound like it, listed after the exact ones, and when nothing sounds alike it matches on consonants alone and says so.",
+    "Case- and accent-insensitive whole-word name search within the same party (including German ß/ss, Basque/Spanish, and Romanian ă/â/î/ș/ț/ş/ţ folding), also matching multi-part surnames joined without punctuation or spaces once built at the current index version (on us_ssdi, O'Brien matches both O'BRIEN and OBRIEN, while joined OBrien matches stored OBRIEN only). Multi-party sources (za_cape_opgaaf, za_cape_emancipation, za_cape_voortrekker_marriages, za_cape_runaways) require first_name and last_name to match the same person. Place filters apply only where indexed (comma-separated parts match independently on multi-place sources; on us_ssdi, place matches the pre-June-25-2011 SSN issuing state or territory). On mn_deaths, last_name also matches the decedent’s maiden name. On de_ww1_casualties, names and places also match inline {korr.: ...} corrections; on es_basque_civil_war, compound surnames and bracketed variants are indexed; on se_deaths, se_soldiers, se_medelstad_court and se_ostersund_prison a surname matches recorded spellings or aliases; and on nsw_estates and nsw_convicts a name also matches aliases in the remarks. On us_german_arrivals, us_italian_arrivals, us_russian_arrivals and us_irish_famine_arrivals, manifest_id lists passengers without requiring a name. Check arrival dates on the Irish index, where some identifiers span two voyages. On us_army_enlistments, names are recorded surname first, with initials and sometimes a suffix. On za_cape_emancipation, za_cape_runaways and enslaved_org, single-word names match both first_name and last_name. On african_names, where people have one name, a name also matches spellings that sound like it, listed after the exact ones, and when nothing sounds alike it matches on consonants alone and says so.",
   search: (input, signal) => searchMirror(input, signal),
 };

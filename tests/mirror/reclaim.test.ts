@@ -28,7 +28,7 @@ beforeEach(async () => {
 it.each(['finishes', 'exits abruptly'])(
   'reclaims a retired generation after a pinned reader %s',
   async (exit) => {
-    const archive = fixtureArchive();
+    const archive = fixtureArchive('va_birls');
     const signal = AbortSignal.timeout(15_000);
     const original = await buildMirror('refresh', signal);
     const updatedFile = archive.files.find(({ layout }) => layout === 'birls_update');
@@ -122,7 +122,7 @@ it.each(['finishes', 'exits abruptly'])(
 );
 
 it('keeps resumable staging files during a no-op refresh', async () => {
-  const archive = fixtureArchive();
+  const archive = fixtureArchive('va_birls');
   const signal = new AbortController().signal;
   const original = await buildMirror('refresh', signal);
   const updatedFile = archive.files.find(({ layout }) => layout === 'birls_update');
@@ -160,7 +160,7 @@ afterEach(async () => {
 });
 
 it('removes the replaced source store and retains reused stores from the same generation', async () => {
-  const archive = fixtureArchive();
+  const archive = fixtureArchive('va_birls', 'ny_deaths_pre1957');
   const signal = new AbortController().signal;
   const original = await buildMirror('refresh', signal);
   const updatedFile = archive.files.find(({ layout }) => layout === 'birls_update');

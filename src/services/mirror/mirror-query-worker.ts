@@ -54,6 +54,8 @@ export interface MirrorSearchRow {
 export interface MirrorSearchResult {
   rows: MirrorSearchRow[];
   total: number;
+  /** Matching rows excluded only because the event year is missing. */
+  undated?: number | undefined;
 }
 
 export type MirrorRecordResult = { body: string; found: true } | { found: false };
@@ -82,33 +84,43 @@ export function executeSearchQuery({
   birthYearTo,
 }: MirrorQuery): MirrorSearchResult {
   using db = openImmutableDatabase(path);
-  const hasRecordFilters =
-    yearFrom !== undefined ||
-    yearTo !== undefined ||
-    birthYearFrom !== undefined ||
-    birthYearTo !== undefined;
+  const filterArgs: SQLInputValue[] = [];
+  const years: string[] = [];
+  if (yearFrom !== undefined) {
+    years.push('records.year >= ?');
+    filterArgs.push(yearFrom);
+  }
+  if (yearTo !== undefined) {
+    years.push('records.year <= ?');
+    filterArgs.push(yearTo);
+  }
+  const byYear = years.length > 0;
+  const clauses = byYear ? [`(records.year IS NULL OR (${years.join(' AND ')}))`] : [];
+  if (birthYearFrom !== undefined) {
+    clauses.push("json_extract(records.body, '$.details.birth_date.year') >= ?");
+    filterArgs.push(birthYearFrom);
+  }
+  if (birthYearTo !== undefined) {
+    clauses.push("json_extract(records.body, '$.details.birth_date.year') <= ?");
+    filterArgs.push(birthYearTo);
+  }
+  const filtered = clauses.length > 0;
+  const where = clauses.join(' AND ');
+  const onlyDated = byYear ? ' AND records.year IS NOT NULL' : '';
 
-  const appendRecordFilters = (args: SQLInputValue[]): string => {
-    const clauses: string[] = [];
-    if (yearFrom !== undefined) {
-      clauses.push('records.year >= ?');
-      args.push(yearFrom);
-    }
-    if (yearTo !== undefined) {
-      clauses.push('records.year <= ?');
-      args.push(yearTo);
-    }
-    if (birthYearFrom !== undefined) {
-      clauses.push("json_extract(records.body, '$.details.birth_date.year') >= ?");
-      args.push(birthYearFrom);
-    }
-    if (birthYearTo !== undefined) {
-      clauses.push("json_extract(records.body, '$.details.birth_date.year') <= ?");
-      args.push(birthYearTo);
-    }
-    return clauses.join(' AND ');
-  };
-
+  // Count both populations in the same FTS scan, after applying any independent birth-year bounds.
+  function count(from: string, args: SQLInputValue[], cte = '') {
+    const fields = byYear
+      ? 'COUNT(records.year) AS total, COUNT(*) - COUNT(records.year) AS undated'
+      : 'COUNT(*) AS total';
+    const row = db.prepare(`${cte} SELECT ${fields} ${from}`).get(...args);
+    if (typeof row?.total !== 'number' || (byYear && typeof row.undated !== 'number'))
+      throw new Error('Mirror count did not return a number.');
+    return {
+      total: row.total,
+      ...(typeof row.undated === 'number' && row.undated > 0 && { undated: row.undated }),
+    };
+  }
   if (partyMatch !== undefined) {
     const args: SQLInputValue[] = [partyMatch];
     let cte =
@@ -118,15 +130,14 @@ export function executeSearchQuery({
       args.push(match);
     }
     cte += ')';
-    const recordClause = hasRecordFilters ? appendRecordFilters(args) : '';
-    const from = hasRecordFilters
-      ? `FROM matched JOIN records ON records.rowid = matched.id WHERE ${recordClause}`
+    args.push(...filterArgs);
+    const counted = filtered
+      ? `FROM matched JOIN records ON records.rowid = matched.id WHERE ${where}`
       : 'FROM matched';
-    const totalRow = db.prepare(`${cte} SELECT COUNT(*) AS total ${from}`).get(...args);
-    const total = totalRow != null ? totalRow.total : undefined;
-    if (typeof total !== 'number') throw new Error('Mirror count did not return a number.');
+    const counts = count(counted, args, cte);
+    const from = counted + onlyDated;
     const rows =
-      total > offset
+      counts.total > offset
         ? (db
             .prepare(
               `${cte}
@@ -137,28 +148,23 @@ export function executeSearchQuery({
             )
             .all(...args, limit, offset) as unknown as MirrorSearchRow[])
         : [];
-    return { total, rows };
+    return { ...counts, rows };
   }
 
   if (match === undefined) throw new Error('Mirror query requires match or partyMatch.');
-  const args: SQLInputValue[] = [match];
-  let from = 'FROM records_fts WHERE records_fts MATCH ?';
-  if (hasRecordFilters) {
-    from =
-      'FROM records_fts CROSS JOIN records ON records.rowid = records_fts.rowid WHERE records_fts MATCH ?';
-    const recordClause = appendRecordFilters(args);
-    if (recordClause) from += ` AND ${recordClause}`;
-  }
-  const totalRow = db.prepare(`SELECT COUNT(*) AS total ${from}`).get(...args);
-  const total = totalRow != null ? totalRow.total : undefined;
-  if (typeof total !== 'number') throw new Error('Mirror count did not return a number.');
+  const args: SQLInputValue[] = [match, ...filterArgs];
+  const counted = filtered
+    ? `FROM records_fts CROSS JOIN records ON records.rowid = records_fts.rowid WHERE records_fts MATCH ? AND ${where}`
+    : 'FROM records_fts WHERE records_fts MATCH ?';
+  const counts = count(counted, args);
+  const from = counted + onlyDated;
   const later =
     leading === undefined
       ? ''
       : ', records_fts.rowid NOT IN (SELECT rowid FROM records_fts WHERE records_fts MATCH ?) AS later';
   const order = later && 'later, ';
   const rows =
-    total > offset
+    counts.total > offset
       ? (db
           .prepare(
             `SELECT body, file_index, duplicate_file_index
@@ -174,7 +180,7 @@ export function executeSearchQuery({
             offset,
           ) as unknown as MirrorSearchRow[])
       : [];
-  return { total, rows };
+  return { ...counts, rows };
 }
 
 /** Look up one full archival case record by its primary key from `case_records`. */

@@ -13,6 +13,7 @@ const maxReaders = 2;
 const extension = extname(fileURLToPath(import.meta.url));
 const workerPath = fileURLToPath(new URL(`./mirror-query-worker${extension}`, import.meta.url));
 const resultSchema = z.object({
+  undated: z.number().int().positive().optional(),
   total: z.number().int().nonnegative(),
   rows: z.array(
     z.object({

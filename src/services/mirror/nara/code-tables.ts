@@ -364,7 +364,8 @@ export function parseNaraArrivalDate(raw: string): GenealogyDate | undefined {
   return { raw: stated };
 }
 
-async function fetchWithRetry<T>(
+/** Retry the auxiliary download and its consumption together under one deadline. */
+export async function fetchWithRetry<T>(
   file: MirrorFile,
   signal: AbortSignal,
   consume: (chunks: AsyncIterable<Uint8Array>, attemptSignal: AbortSignal) => Promise<T>,

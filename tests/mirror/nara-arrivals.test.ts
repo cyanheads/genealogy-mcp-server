@@ -454,7 +454,10 @@ describe('NARA passenger arrival metadata & exports', () => {
       const meta = expectedMeta[id];
       expect(descriptor).toMatchObject({
         access: 'mirror',
-        country: ['US'],
+        country: [
+          'US',
+          { us_german_arrivals: 'DE', us_italian_arrivals: 'IT', us_russian_arrivals: 'RU' }[id],
+        ],
         kind: 'passenger arrival',
         publisher:
           'U.S. National Archives (NARA) / Balch Institute, Temple University Center for Immigration Research',

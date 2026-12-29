@@ -54,7 +54,7 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       'SlaveVoyages voyage number, on african_names. Lists everyone recorded from that voyage and needs no name.',
     ),
     manifest_id: optionalText.describe(
-      'Ship manifest identifier, on passenger arrival sources whose filters include it. Lists everyone recorded on that manifest and needs no name.',
+      'Ship manifest identifier, on passenger arrival sources whose filters include it. Lists passengers without requiring a name. Some us_irish_famine_arrivals identifiers cover two voyages. Compare the arrival dates or narrow by year or ship.',
     ),
     query: optionalText.describe('Open Archives name expression, in place of separate names.'),
     archive_code: optionalText.describe('Case-insensitive Open Archives holding archive code.'),

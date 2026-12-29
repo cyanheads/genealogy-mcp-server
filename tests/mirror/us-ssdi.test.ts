@@ -27,6 +27,7 @@ import {
   stateLabelByCode,
 } from '../../src/services/mirror/us-ssdi/ssa-areas.js';
 import { buildSsdiQuery } from '../../src/services/mirror/us-ssdi/ssdi-store.js';
+import { executeSsdiSearchQuery } from '../../src/services/mirror/us-ssdi/ssdi-worker.js';
 import { failingStream, partialResponse } from './stream-helpers.js';
 
 interface SsdiFixtureRow {
@@ -364,16 +365,16 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
     }
 
     const signal = new AbortController().signal;
-    const runSearch = async (query: Partial<Parameters<typeof buildSsdiQuery>[0]>) => {
-      const built = usSsdiHook.buildQuery!(
-        { source: 'us_ssdi', limit: 20, offset: 0, ...query },
-        dbPath,
-      );
-      return readMirrorRows(built, signal, usSsdiHook.workerPath);
-    };
+    const request = (query: Partial<Parameters<typeof buildSsdiQuery>[0]>) =>
+      usSsdiHook.buildQuery!({ source: 'us_ssdi', limit: 20, offset: 0, ...query }, dbPath);
+    // The worker's own query function in-process. One case below also goes through the subprocess.
+    const runSearch = (query: Parameters<typeof request>[0]) =>
+      executeSsdiSearchQuery(JSON.parse(JSON.stringify(request(query))));
 
     // 1. Partial death date (12001975), New Hampshire, blank proof, file_index 0
-    const muzzey = await runSearch({ last_name: 'Muzzey', place: 'NH' });
+    const muzzeyQuery = { last_name: 'Muzzey', place: 'NH' };
+    const muzzey = await readMirrorRows(request(muzzeyQuery), signal, usSsdiHook.workerPath);
+    expect(runSearch(muzzeyQuery)).toEqual(muzzey);
     expect(muzzey.total).toBe(1);
     expect(muzzey.rows[0]?.file_index).toBe(0);
     expect(muzzey.rows[0]?.duplicate_file_index).toBeNull();
@@ -394,7 +395,7 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
     for (const ssn of allSentinels) expect(formattedMuzzey).not.toContain(ssn);
 
     // 2. Verified 'V' proof, Washington, middle name
-    const drew = await runSearch({ first_name: 'Leon', last_name: 'Drew', place: 'Washington' });
+    const drew = runSearch({ first_name: 'Leon', last_name: 'Drew', place: 'Washington' });
     expect(drew.total).toBe(1);
     expect(recordSchema.parse(JSON.parse(drew.rows[0]!.body))).toEqual({
       record_type: 'death',
@@ -409,7 +410,7 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
     });
 
     // 3. Proven by certificate 'P' proof, Pacific Territories (586), suffix 'SR'
-    const cushing = await runSearch({ last_name: 'Cushing', place: 'Guam' });
+    const cushing = runSearch({ last_name: 'Cushing', place: 'Guam' });
     expect(cushing.total).toBe(1);
     expect(recordSchema.parse(JSON.parse(cushing.rows[0]!.body))).toEqual({
       record_type: 'death',
@@ -424,7 +425,7 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
     });
 
     // 4. Railroad Retirement Board (700) + omitted empty birth date (00000000) + birth_year_to excludes empty birth dates
-    const mcdonnell = await runSearch({
+    const mcdonnell = runSearch({
       last_name: 'McDonnell',
       place: 'Railroad Retirement Board',
     });
@@ -432,20 +433,20 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
     const mcRec = recordSchema.parse(JSON.parse(mcdonnell.rows[0]!.body));
     expect(mcRec.details.birth_date).toBeUndefined();
     expect(mcRec.details.issuing_state).toBe('Railroad Retirement Board');
-    expect(await runSearch({ last_name: 'McDonnell', birth_year_to: 2000 })).toEqual({
+    expect(runSearch({ last_name: 'McDonnell', birth_year_to: 2000 })).toEqual({
       total: 0,
       rows: [],
     });
-    expect(await runSearch({ last_name: 'Muzzey', year_from: 1975, year_to: 1975 })).toMatchObject({
+    expect(runSearch({ last_name: 'Muzzey', year_from: 1975, year_to: 1975 })).toMatchObject({
       total: 1,
     });
-    expect(await runSearch({ last_name: 'Muzzey', year_from: 1976 })).toEqual({
+    expect(runSearch({ last_name: 'Muzzey', year_from: 1976 })).toEqual({
       total: 0,
       rows: [],
     });
 
     // 5. Enumeration at Entry (729) + year-only birth date (00001975)
-    const valdez = await runSearch({ last_name: 'Valdez', place: 'Enumeration at Entry' });
+    const valdez = runSearch({ last_name: 'Valdez', place: 'Enumeration at Entry' });
     expect(valdez.total).toBe(1);
     expect(recordSchema.parse(JSON.parse(valdez.rows[0]!.body)).details).toMatchObject({
       birth_date: { raw: '00001975', year: 1975 },
@@ -456,7 +457,7 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
 
     // 6. Unassigned / randomized prefixes omit issuing_state completely
     for (const last of ['RANDOMA', 'ZEROPREFIX', 'SIXPREFIX', 'HIGHRANDOM', 'NINEPREFIX']) {
-      const res = await runSearch({ last_name: last });
+      const res = runSearch({ last_name: last });
       expect(res.total, last).toBe(1);
       expect(
         recordSchema.parse(JSON.parse(res.rows[0]!.body)).details.issuing_state,
@@ -464,7 +465,7 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
     }
 
     // 7. June 25, 2011 birth-date randomization cutoff (2011-06-25 omitted, 2011-06-24 kept)
-    const infants = await runSearch({ last_name: 'Infant' });
+    const infants = runSearch({ last_name: 'Infant' });
     expect(infants.total).toBe(2);
     const infantRecs = infants.rows.map((r) => recordSchema.parse(JSON.parse(r.body)));
     expect(
@@ -475,25 +476,25 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
     ).toBe('New York');
 
     // 8. Multi-file rowid file_index = 1, shared area 232 (NC/WV), shared area 580 (VI/PR), integer birth/death year filters & paging
-    const allSmiths = await runSearch({ last_name: 'Smith', limit: 2, offset: 1 });
+    const allSmiths = runSearch({ last_name: 'Smith', limit: 2, offset: 1 });
     expect(allSmiths.total).toBe(4);
     expect(allSmiths.rows).toHaveLength(2);
     expect(allSmiths.rows.every((r) => r.file_index === 1)).toBe(true);
 
-    const smithNC = await runSearch({ last_name: 'Smith', place: 'NC' });
-    const smithWV = await runSearch({ last_name: 'Smith', place: 'West Virginia' });
+    const smithNC = runSearch({ last_name: 'Smith', place: 'NC' });
+    const smithWV = runSearch({ last_name: 'Smith', place: 'West Virginia' });
     expect(smithNC.total).toBe(1);
     expect(smithWV.total).toBe(1);
     expect(recordSchema.parse(JSON.parse(smithNC.rows[0]!.body)).details.issuing_state).toBe(
       'North Carolina or West Virginia',
     );
 
-    const smithVI = await runSearch({ last_name: 'Smith', place: 'VI' });
-    const smithPR = await runSearch({ last_name: 'Smith', place: 'Puerto Rico' });
+    const smithVI = runSearch({ last_name: 'Smith', place: 'VI' });
+    const smithPR = runSearch({ last_name: 'Smith', place: 'Puerto Rico' });
     expect(smithVI.total).toBe(1);
     expect(smithPR.total).toBe(1);
 
-    const smithByYears = await runSearch({
+    const smithByYears = runSearch({
       last_name: 'Smith',
       year_from: 1990,
       year_to: 2010,
@@ -506,7 +507,7 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
     );
 
     // Multi-part apostrophe surname search
-    const obrien = await runSearch({ last_name: "O'Brien" });
+    const obrien = runSearch({ last_name: "O'Brien" });
     expect(obrien.total).toBe(1);
     expect(recordSchema.parse(JSON.parse(obrien.rows[0]!.body)).persons[0]?.name).toBe(
       "PATRICK O'BRIEN",
@@ -514,20 +515,20 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
 
     // German ß/ẞ query folds to ASCII ss against SSDI
     for (const last_name of ['Weiß', 'WEIẞ', 'Weiss']) {
-      const weiss = await runSearch({ last_name });
+      const weiss = runSearch({ last_name });
       expect(weiss.total, last_name).toBe(1);
       expect(recordSchema.parse(JSON.parse(weiss.rows[0]!.body)).persons[0]?.name).toBe(
         'HANS WEISS',
       );
     }
-    expect(await runSearch({ last_name: 'Weis' })).toEqual({ total: 0, rows: [] });
+    expect(runSearch({ last_name: 'Weis' })).toEqual({ total: 0, rows: [] });
 
     // Boundaries: unrecognized place, offset past end, empty result, invalid input
-    expect(await runSearch({ last_name: 'Smith', place: 'Atlantis' })).toEqual({
+    expect(runSearch({ last_name: 'Smith', place: 'Atlantis' })).toEqual({
       total: 0,
       rows: [],
     });
-    expect(await runSearch({ last_name: 'Smith', limit: 10, offset: 50 })).toEqual({
+    expect(runSearch({ last_name: 'Smith', limit: 10, offset: 50 })).toEqual({
       total: 4,
       rows: [],
     });
@@ -540,7 +541,7 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
 
     // Post-2011 randomization search notice
     const hawaiiSmith = recordSchema.parse(
-      JSON.parse((await runSearch({ last_name: 'Smith', place: 'HI' })).rows[0]!.body),
+      JSON.parse(runSearch({ last_name: 'Smith', place: 'HI' }).rows[0]!.body),
     );
     const notices = usSsdiHook.extraNotices!(
       { source: 'us_ssdi', last_name: 'Smith', year_to: 2013, limit: 10, offset: 0 },
