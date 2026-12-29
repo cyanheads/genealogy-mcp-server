@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "genealogy-mcp-server",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Research family history across WikiTree, Open Archives, and public birth, marriage, death, burial, military, court, and immigration records from Europe, Africa, the Americas, and Australia via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"

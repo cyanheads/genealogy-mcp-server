@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-27 20:11:56
+Generated on: 2026-12-28 23:48:36
 
 ```text
 genealogy-mcp-server/
@@ -316,6 +316,7 @@ genealogy-mcp-server/
 │   │   ├── reviewed-headers.test.ts
 │   │   ├── romania.test.ts
 │   │   ├── row-fixture.ts
+│   │   ├── stream-helpers.ts
 │   │   ├── sweden-courts.test.ts
 │   │   ├── sweden.test.ts
 │   │   ├── us-ssdi.test.ts
