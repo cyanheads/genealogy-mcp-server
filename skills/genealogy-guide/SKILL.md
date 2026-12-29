@@ -4,7 +4,7 @@ description: Use genealogy_* tools to pick between discovery and matching, resol
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.4"
+  version: "1.5"
 ---
 
 ## Scope
@@ -16,10 +16,10 @@ Use this guide when connecting a person across WikiTree contributor research and
 | Evidence | Where to obtain the identifier |
 | --- | --- |
 | WikiTree profile | Copy the numeric `id`, `wikitree_id` page name, or canonical profile URL from `genealogy_find_person`, `genealogy_search_profiles`, or `genealogy_match_profiles`. |
-| Open Archives record | Copy `record_id` (`archive_code:identifier`) or the canonical record URL from `genealogy_find_person`, `genealogy_search_records`, or `genealogy_match_records`. Preserve identifier case. |
+| Open Archives record | Copy `record_id` (`archive_code:identifier`) or the canonical record URL from `genealogy_find_person`, `genealogy_search_records`, or `genealogy_match_records`. Older `openarch.nl` links work too. Preserve identifier case. |
 | Swedish birth or marriage entry | Copy `record_id` (`riksarkivet:ID`) or the register URL from a `se_births` or `se_marriages` row. |
 | Mirrored Swedish court case | Copy `record_id` (`se_medelstad_court:<Loepnr>` or `se_vastra_harad_court:<Paragraf.Id>`) from `se_medelstad_court` or `se_vastra_harad_court` and pass it to `genealogy_get_record`. |
-| NARA passenger manifest | Copy `manifest_id` from a `us_german_arrivals`, `us_italian_arrivals`, or `us_russian_arrivals` row to list everyone on that ship manifest without a name. |
+| NARA passenger manifest | Copy `manifest_id` from a `us_german_arrivals`, `us_italian_arrivals`, `us_russian_arrivals`, or `us_irish_famine_arrivals` row to list everyone under that manifest ID without a name. Check the date on Irish arrivals because an ID can cover two voyages. |
 | Slave ship voyage | Copy `voyage_id` from an `african_names` row to list everyone recorded from that voyage without a name. |
 | Open Archives transcribed page | Copy the opaque `id` or public page URL from `genealogy_search_transcriptions`. |
 | Other indexes | Use the row's collection URL and published reference as the citation; the search row holds the full available record. |
@@ -29,9 +29,10 @@ Keep the source with every identifier. `genealogy_match_profiles` accepts Open A
 ## Gates
 
 - **Distinguish identity before merging.** Compare dates, places, `birth_surname`, `data_status`, parent certainty (`father_status` / `mother_status`), and named relatives; keep ties separate. Matching tools return deterministic ordering without scores or percentages — inspect `comparison`, `conflicts_count`, and `adds` rather than assuming rank 1 is the same person.
-- **Check coverage before calling a miss.** Query `genealogy_list_reference` (`topic: "sources"`, with `filter` for a country code, country name, ID, kind, or publisher) and read `applied_filters`, `notices`, and per-source statuses (`skipped` and `unavailable` are non-results). Most indexes cover one office, region, or span.
+- **Check coverage before calling a miss.** Query `genealogy_list_reference` (`topic: "sources"`, with `filter` for a country code, country name, ID, kind, or publisher) and read `applied_filters`, `notices`, and per-source statuses (`skipped` and `unavailable` are non-results). Omit `filter` for a short list, then use a source ID for its supported filters and detailed bounds. Most indexes cover one office, region, or span.
 - **Interpret privacy omissions accurately.** Under the default historical privacy policy (always active over HTTP; lifted only by explicit `GENEALOGY_WITHHOLD_LIVING=false` on local stdio):
   - Historical marriages and divorces cut off at 85 years (`current_utc_year - 85`, 1941 in 2026); births and other protected indexes cut off at 100 years (`current_utc_year - 101`, 1925 in 2026), dropping undated rows.
+  - `us_army_enlistments` uses the birth cutoff and leaves out cards without a reliable birth year, which includes most from before July 1940. Search by residence, then read the enlistment station separately. If a residence finds nothing, search without it, since about one card in seven has no readable county. A repeated serial number alone cannot establish identity.
   - WikiTree returns only profiles with deceased evidence (`IsLiving=0` or explicit death date/decade). Tree links and walks require `Privacy >= 35`; profiles below 50 carry `privacy_limited: true`.
   - `va_gravesites` family burial rows return the veteran's name and `veteran_death_date` only when an unambiguous deceased `Veteran (Self)` record matches the same cemetery, section, site, and niche; otherwise the veteran's name is omitted with a notice.
   - `mn_deaths` includes parents only for decedents born at least 85 years ago (1941 or earlier in 2026) and includes a spouse only when marital status is widowed.
@@ -44,13 +45,13 @@ Keep the source with every identifier. `genealogy_match_profiles` accepts Open A
 
 ### Pick discovery vs matching
 
-- Use `genealogy_find_person` for broad initial discovery across WikiTree and eligible indexes. Narrow by country, record groups (`kinds`), source IDs, or explicit event years; filtered calls raise the per-source cap up to 100 divided across active sources (10 unfiltered). Continue one source in `genealogy_search_profiles` or `genealogy_search_records` using its `applied_filters` and `next_offset`.
-- Use `genealogy_match_records` when you already have a WikiTree profile ID or structured person facts and want field-by-field comparisons (`agrees`, `conflicts`, `not_recorded`), `adds`, cross-archive `duplicate_records`, relative-paired Open Archives queries, and biography `already_cited` status (in ID mode).
-- Use `genealogy_match_profiles` when you have an Open Archives or Swedish birth/marriage `record_id` and want to match its named people to WikiTree profiles with verified parent-child and spousal `family_corroboration`. Witness and official roles are skipped by default (`skipped_persons`); Swedish `witnessOfBaptism` prose is always skipped.
+- Use `genealogy_find_person` for broad initial discovery across WikiTree and eligible indexes. Narrow by country, record groups (`kinds`), source IDs, or explicit event years. Only `kinds` or `sources` raises the per-source cap above ten, up to 100 divided across active sources. Continue one source in `genealogy_search_profiles` or `genealogy_search_records` using its `applied_filters` and `next_offset`.
+- Use `genealogy_match_records` when you already have a WikiTree profile ID or structured person facts and want field-by-field comparisons (`agrees`, `conflicts`, `not_recorded`), `adds`, cross-archive `duplicate_records`, relative-paired Open Archives queries, and biography `already_cited` status (in ID mode). If `truncated` is true, check which search pages or groups were cut. Pass the arguments printed in a source notice to `genealogy_search_records` to read the next rows. If a notice says time ran out before a given name was searched, repeat the call with that source alone.
+- Use `genealogy_match_profiles` when you have an Open Archives or Swedish birth/marriage `record_id` and want to match its named people to WikiTree profiles with verified parent-child and spousal `family_corroboration`. Witness and official roles are skipped by default (`skipped_persons`); Swedish `witnessOfBaptism` prose is always skipped. A Swedish child’s patronymic or paternal surname can lead to a match without being recorded on the entry.
 
 ### Trace a WikiTree family
 
-Read chosen candidates with `genealogy_get_profiles` (batched up to 100) and inspect parents, marriages, or branches with `genealogy_get_relatives`. Compare two resolved profiles with `genealogy_find_common_ancestors`: `nearest` and `relationships` are complete on every page, while `common` pages all shared ancestors nearest first. List unresolved parent slots with `include_open_ends` or inspect one branch in `genealogy_get_relatives`.
+Read chosen candidates with `genealogy_get_profiles` (batched up to 100) and request `include: ["photos"]` for portraits and source scans. Follow `deferred_photo_ids` in batches of ten. Inspect parents, marriages, or branches with `genealogy_get_relatives`. Compare two resolved profiles with `genealogy_find_common_ancestors`: `nearest` and `relationships` are complete on every page, while `common` pages all shared ancestors nearest first. List unresolved parent slots with `include_open_ends` or inspect one branch in `genealogy_get_relatives`.
 
 ### Query places, patronymics, and full records
 
@@ -60,7 +61,9 @@ Read chosen candidates with `genealogy_get_profiles` (batched up to 100) and ins
 
 ### Follow an emigrant or ship manifest
 
-Pair origin records with destination arrivals (`us_german_arrivals`, `us_italian_arrivals`, `us_russian_arrivals`, `vic_*`, `qld_immigration`). Passenger lists often record only an initial or title (`MRS`), so search by surname with a birth year or ship, then compare age, ship, and month. On the three NARA indexes, copy `manifest_id` to read everyone traveling together on that manifest; on `african_names`, copy `voyage_id`.
+Pair origin records with destination arrivals (`us_german_arrivals`, `us_italian_arrivals`, `us_russian_arrivals`, `us_irish_famine_arrivals`, `vic_*`, `qld_immigration`). Passenger lists often record only an initial or title (`MRS`), so search by surname with a birth year or ship, then compare age, ship, and month. On the four NARA indexes, copy `manifest_id` to read everyone traveling together on that manifest. For `african_names`, copy `voyage_id`.
+
+When copying evidence from `genealogy_get_record`, follow `next_offset` even after the last person. The remaining pages can contain scan links. Reassemble `citation.links` in order before resolving scan indexes and count a relationship appearing on both endpoint pages only once.
 
 ### Search archival transcriptions
 

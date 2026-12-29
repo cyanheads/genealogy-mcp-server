@@ -170,7 +170,7 @@ src/
       cape-colony/                      # Cape Colony CHDR tax, directory, emancipation, Voortrekker, runaway, and petition sources
       enslaved/                         # Enslaved.org two-pass Wikibase dump reader and privacy resolver
       germany/                          # CompGen German WWI casualty lists
-      nara/                             # NARA / Balch Institute German, Italian, and Russian passenger arrivals
+      nara/                             # NARA German, Irish famine, Italian, and Russian passenger arrivals, and Army enlistment cards
       new-south-wales/                  # Museums of History NSW deceased estates and convict indexes
       romania/                          # Romanian Ministry of National Defence war-dead Excel workbooks
       spain/                            # Gogora Basque Civil War fatality dataset
