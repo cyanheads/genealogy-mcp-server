@@ -51,6 +51,7 @@ const dialects = new Map<string, CsvDialect>(
     hi_bride: { encoding: 'mixed' },
     hi_death: { encoding: 'mixed' },
     hi_groom: { encoding: 'mixed' },
+    mn_2019: { encoding: 'windows-1252' },
     mn_modern: { encoding: 'windows-1252' },
     nsw_estate: { encoding: 'windows-1252' },
     se_death: { delimiter: ';', encoding: 'windows-1252-utf8-repair' },

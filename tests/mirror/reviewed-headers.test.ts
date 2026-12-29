@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { csvRows } from '../../src/services/mirror/csv-rows.js';
+import { sourceVersion } from '../../src/services/mirror/mirror-snapshot.js';
 import {
   layoutSignatures,
   type MirrorFile,
@@ -26,33 +27,80 @@ function download(file: MirrorFile, body: Buffer) {
   return sync({ mode: 'init', signal: new AbortController().signal });
 }
 
-it.each([2016, 2017, 2018])('imports the reviewed Minnesota %i header', async (year) => {
-  const heading = minnesota2016Header;
-  const file = mirrorFiles.find(({ name }) => name.includes(`${year}_Minnesota_Death_file`));
-  if (!file) throw new Error(`Missing reviewed Minnesota ${year} fixture`);
+const minnesotaLegacyHeader = minnesota2016Header.replace(/,decd_embalmed$/u, '');
 
-  const row = heading.split(',').map((column) => {
-    switch (column) {
-      case 'decd_first_name':
-        return 'Fixture';
-      case 'decd_last_name':
-        return 'Person';
-      case 'death_date':
-        return `${year}-01-02`;
-      case 'decd_embalmed':
-        return 'MN-OMIT';
-      default:
-        return '';
-    }
+function csvRowFromColumns(header: string, values: Readonly<Record<string, string>>): string {
+  return header
+    .split(',')
+    .map((column) => values[column] ?? '')
+    .join(',');
+}
+
+it.each([2016, 2017, 2018, 2019])(
+  'imports the reviewed Minnesota %i header and decodes Windows-1252 bytes (#91)',
+  async (year) => {
+    const heading = minnesota2016Header;
+    const file = mirrorFiles.find(({ name }) => name.includes(`${year}_Minnesota_Death_file`));
+    if (!file) throw new Error(`Missing reviewed Minnesota ${year} fixture`);
+
+    const asciiRow = csvRowFromColumns(heading, {
+      decd_first_name: 'Plain',
+      decd_last_name: 'Ascii',
+      death_date: `${year}-01-01`,
+      decd_embalmed: 'MN-OMIT',
+    });
+    const row = csvRowFromColumns(heading, {
+      decd_first_name: 'Fixture',
+      decd_last_name: 'Person',
+      death_date: `${year}-01-02`,
+      disposition_cemetery_place: 'OTHER',
+      disp_cemetery_place_other: 'ST FRAN\xC7OIS CEMETERY',
+      decedent_occupation: 'OWNER\x92S CLERK',
+      decd_marital_status: 'WIDOWED',
+      decd_marital_status_code: 'W',
+      spouse_first_name: 'PAT',
+      spouse_last_name: 'O\x92NEIL',
+      decd_embalmed: 'MN-OMIT',
+    });
+    const gen = download(file, Buffer.from(`${heading}\r\n${asciiRow}\r\n${row}\r\n`, 'latin1'));
+    const page = await gen.next();
+    expect(page.value).toMatchObject({
+      records: [
+        { body: expect.stringContaining('Plain Ascii'), year },
+        { body: expect.stringContaining('Fixture Person'), year },
+      ],
+      checkpoint: '01/[{"input":2,"accepted":2}]',
+    });
+    const record = JSON.parse(
+      (page.value as { records: Array<{ body: string }> }).records[1]?.body ?? '{}',
+    ) as {
+      details: Record<string, unknown>;
+      persons: Array<{ name: string; role: string }>;
+    };
+    expect(record.details.cemetery).toBe('ST FRANÇOIS CEMETERY');
+    expect(record.details.occupation).toBe('OWNER’S CLERK');
+    expect(record.persons).toContainEqual({ name: 'PAT O’NEIL', role: 'spouse' });
+    expect(JSON.stringify(page.value)).not.toContain('MN-OMIT');
+    expect((await gen.next()).done).toBe(true);
+  },
+);
+
+it('keeps mn_legacy on strict UTF-8 and retains mn_deaths sourceVersion 2 (#91)', async () => {
+  expect(sourceVersion('mn_deaths')).toBe(2);
+  expect(layoutSignatures.mn_2019).toBe(
+    '041ede498f60d7a693ae671837e375d9074da904f1520809c7b55267b8927ce8',
+  );
+
+  const mn2012File = mirrorFiles.find(({ name }) => name.includes('2012_Minnesota_Death_file'));
+  if (!mn2012File) throw new Error('Missing MN 2012 file');
+  const row = csvRowFromColumns(minnesotaLegacyHeader, {
+    decd_first_name: 'Fixture',
+    decd_last_name: 'Person',
+    death_date: '2012-01-02',
+    disp_cemetery_place_other: 'ST FRAN\xC7OIS',
   });
-  const gen = download(file, Buffer.from(`${heading}\r\n${row.join(',')}\r\n`));
-  const page = await gen.next();
-  expect(page.value).toMatchObject({
-    records: [{ body: expect.stringContaining('Fixture Person'), year }],
-    checkpoint: '01/[{"input":1,"accepted":1}]',
-  });
-  expect(JSON.stringify(page.value)).not.toContain('MN-OMIT');
-  expect((await gen.next()).done).toBe(true);
+  const gen = download(mn2012File, Buffer.from(`${minnesotaLegacyHeader}\r\n${row}\r\n`, 'latin1'));
+  await expect(gen.next()).rejects.toThrow(`Invalid text encoding in ${mn2012File.name}.`);
 });
 
 it('decodes Minnesota 2020 YTD city text as Windows-1252', async () => {
@@ -110,15 +158,6 @@ it('rejects quote syntax at the start of a Vermont field even when raw row width
     `Unexpected quoted CSV field in ${file.name}.`,
   );
 });
-
-const minnesotaLegacyHeader = minnesota2016Header.replace(/,decd_embalmed$/u, '');
-
-function csvRowFromColumns(header: string, values: Readonly<Record<string, string>>): string {
-  return header
-    .split(',')
-    .map((column) => values[column] ?? '')
-    .join(',');
-}
 
 it('imports synthetic Minnesota legacy (mn_legacy) and Vermont rows through real layoutSignatures (#53)', async () => {
   const mn2012File = mirrorFiles.find(({ name }) => name.includes('2012_Minnesota_Death_file'));
