@@ -13,7 +13,7 @@ import { formatData } from '../../src/services/genealogy/tool-fields.js';
 import { SourceIdentityError } from '../../src/services/mirror/download.js';
 import { readMirrorRows } from '../../src/services/mirror/mirror-reader.js';
 import type { MirrorFile } from '../../src/services/mirror/mirror-sources.js';
-import { verifiedFileStats } from '../../src/services/mirror/mirror-sync.js';
+import { verifiedFileStats, verifySourceFiles } from '../../src/services/mirror/mirror-sync.js';
 import { parseSsdiLine } from '../../src/services/mirror/us-ssdi/parse-line.js';
 import {
   usSsdiFiles,
@@ -27,6 +27,7 @@ import {
   stateLabelByCode,
 } from '../../src/services/mirror/us-ssdi/ssa-areas.js';
 import { buildSsdiQuery } from '../../src/services/mirror/us-ssdi/ssdi-store.js';
+import { failingStream, partialResponse } from './stream-helpers.js';
 
 interface SsdiFixtureRow {
   birth: string;
@@ -683,6 +684,139 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
       expect((caught as McpError).code).toBe(JsonRpcErrorCode.InternalError);
     } finally {
       await incompleteStore.close();
+    }
+  });
+
+  it('resumes streaming us_ssdi ZIP mid-deflate across d1/d2 via Range without restarting decompression (#92)', async () => {
+    const dir = await makeTempDir();
+    const dbPath = join(dir, 'us_ssdi_range.sqlite');
+    const store = usSsdiHook.createStore!(dbPath);
+    const failStore = usSsdiHook.createStore!(join(dir, 'us_ssdi_fail.sqlite'));
+    // Initialize SQLite handles before enabling fake timers so native I/O does not race timer stepping.
+    await store.readState();
+    await failStore.readState();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const advanceUntilSettled = async <T>(promise: Promise<T>): Promise<T> => {
+      let settled = false;
+      const tracked = promise.finally(() => {
+        settled = true;
+      });
+      while (!settled) {
+        if (vi.getTimerCount() > 0) {
+          await vi.advanceTimersByTimeAsync(1_000);
+        } else {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+      return await tracked;
+    };
+    try {
+      const zip0 = makeZipFile(
+        'Death Master File 31 May 2013 ssdm1.zip',
+        'ssdm1',
+        fixtureRowsFile0,
+      );
+      const cut1 = 18; // inside local file header
+      const cut2 = Math.floor(zip0.archive.length / 2); // mid raw-deflate payload
+      const cut3 = zip0.archive.length - 25; // inside central directory trailer
+      const cuts = [cut1, cut2, cut3];
+      const requests: Array<{ host: string; range: string | null }> = [];
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: URL | string, init?: RequestInit) => {
+          const url = input instanceof URL ? input : new URL(input);
+          if (url.hostname === 'archive.org' && url.pathname === '/metadata/DeathMasterFile') {
+            return Response.json({
+              d1: 'ia601604.us.archive.org',
+              d2: 'ia801604.us.archive.org',
+              dir: '/10/items/DeathMasterFile',
+              metadata: {
+                identifier: 'DeathMasterFile',
+                publicdate: '2014-02-13 07:22:34',
+                licenseurl: null,
+              },
+              files: [
+                {
+                  name: zip0.file.name,
+                  size: String(zip0.file.bytes),
+                  md5: zip0.file.md5,
+                },
+              ],
+            });
+          }
+          const range = new Headers(init?.headers).get('range');
+          requests.push({ host: url.hostname, range });
+          const idx = requests.length - 1;
+          const start = idx === 0 ? 0 : (cuts[idx - 1] ?? 0);
+          const end = cuts[idx];
+          if (end !== undefined) {
+            return new Response(
+              failingStream(zip0.archive.subarray(start, end)),
+              idx === 0
+                ? { status: 200, headers: { 'content-length': String(zip0.archive.length) } }
+                : {
+                    status: 206,
+                    headers: {
+                      'content-range': `bytes ${start}-${zip0.archive.length - 1}/${zip0.archive.length}`,
+                      'content-length': String(zip0.archive.length - start),
+                    },
+                  },
+            );
+          }
+          return partialResponse(zip0.archive, start);
+        }),
+      );
+
+      const [verified] = await verifySourceFiles([zip0.file], new AbortController().signal);
+      const sync = usSsdiHook.createSync!({
+        auxiliaryFiles: [],
+        cutoff: undefined,
+        descriptor: usSsdiSource,
+        files: [verified!],
+        store,
+      });
+
+      const syncPromise = defineMirror({ name: 'us_ssdi', store, sync }).runSync({
+        mode: 'init',
+        signal: new AbortController().signal,
+      });
+      await advanceUntilSettled(syncPromise);
+
+      expect(requests).toEqual([
+        { host: 'ia601604.us.archive.org', range: null },
+        { host: 'ia801604.us.archive.org', range: `bytes=${cut1}-` },
+        { host: 'ia601604.us.archive.org', range: `bytes=${cut2}-` },
+        { host: 'ia801604.us.archive.org', range: `bytes=${cut3}-` },
+      ]);
+      expect(await store.count()).toBe(fixtureRowsFile0.length);
+      await usSsdiHook.verifyStore!(store, 'us_ssdi', fixtureRowsFile0.length, true);
+
+      // Verify createSsdiSync does NOT duplicate outer retries for archive.org files (3 attempts, not 9).
+      let failCalls = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => {
+          failCalls++;
+          return new Response(null, { status: 503, headers: { 'retry-after': '0' } });
+        }),
+      );
+      const failSync = usSsdiHook.createSync!({
+        auxiliaryFiles: [],
+        cutoff: undefined,
+        descriptor: usSsdiSource,
+        files: [verified!],
+        store: failStore,
+      });
+      const failPromise = defineMirror({ name: 'us_ssdi', store: failStore, sync: failSync })
+        .runSync({ mode: 'init', signal: new AbortController().signal })
+        .catch((e: unknown) => e);
+      expect(await advanceUntilSettled(failPromise)).toBeInstanceOf(Error);
+      expect(failCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+      await failStore.close();
+      await store.close();
     }
   });
 });

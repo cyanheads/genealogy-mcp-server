@@ -4,7 +4,9 @@
  */
 import { createHash } from 'node:crypto';
 import {
+  abortableDelay,
   bodyChunks,
+  hasIdentityEncoding,
   request,
   retryPause,
   SourceIdentityError,
@@ -87,21 +89,6 @@ function waitForTurn(previous: Promise<void>, signal: AbortSignal): Promise<void
   });
 }
 
-function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
 async function paceHost(
   host: string,
   minGapMs: number | undefined,
@@ -126,6 +113,7 @@ async function paceHost(
 
 async function open(
   initialUrl: URL,
+  fileName: string,
   signal: AbortSignal,
   options?: PublisherRequestOptions,
   method?: 'HEAD',
@@ -134,11 +122,15 @@ async function open(
   const maxRedirects = options?.acceptRedirects ? 5 : 0;
   for (let redirect = 0; redirect <= maxRedirects; redirect++) {
     await paceHost(url.hostname, options?.minGapMs, signal);
-    const response = await request(url, signal, { host: url.hostname, ...(method && { method }) });
+    const response = await request(url, signal, {
+      fileName,
+      host: url.hostname,
+      ...(method && { method }),
+    });
     if (response.status === 200) return response;
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => {});
     if (!options?.acceptRedirects || ![301, 302, 303, 307, 308].includes(response.status)) {
-      throw statusError(response, url.hostname);
+      throw statusError(response, url.hostname, fileName);
     }
     const location = response.headers.get('location');
     if (!location) {
@@ -164,13 +156,10 @@ export async function openPublisherFile(
   signal: AbortSignal,
   options?: PublisherRequestOptions,
 ): Promise<AsyncIterable<Uint8Array>> {
+  const url = publisherFileUrl(file);
   const idle = new AbortController();
-  const response = await open(
-    publisherFileUrl(file),
-    AbortSignal.any([signal, idle.signal]),
-    options,
-  );
-  return bodyChunks(response, file.name, signal, idle);
+  const response = await open(url, file.name, AbortSignal.any([signal, idle.signal]), options);
+  return bodyChunks(response, file.name, signal, idle, url.hostname);
 }
 
 async function readIdentity(
@@ -181,7 +170,14 @@ async function readIdentity(
   const url = publisherFileUrl(file);
   const pinnedWayback = isPinnedWaybackUrl(url);
   const allowMissingLength = options?.allowMissingContentLength ?? pinnedWayback;
-  const { headers } = await open(url, signal, options, 'HEAD');
+  const response = await open(url, file.name, signal, options, 'HEAD');
+  const { headers } = response;
+  if (!hasIdentityEncoding(headers)) {
+    await response.body?.cancel().catch(() => {});
+    throw new SourceIdentityError(
+      `${url.hostname} returned non-identity Content-Encoding for ${file.name}.`,
+    );
+  }
 
   const rawLength = headers.get('content-length');
   const bytes = rawLength !== null && rawLength.trim() !== '' ? Number(rawLength) : Number.NaN;

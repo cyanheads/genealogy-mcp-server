@@ -18,6 +18,7 @@ import { retryPause, SourceIdentityError } from '../download.js';
 import type { MirrorQuery } from '../mirror-query-worker.js';
 import type { MirrorFile } from '../mirror-sources.js';
 import { formatFileCheckpoint, openSourceFile, verifiedFileStats } from '../mirror-sync.js';
+import { isPublisherItem } from '../publisher-files.js';
 import { readFixedLines, streamSingleZipMember } from '../zip-member.js';
 import { parseSsdiLine, SSDI_LINE_BYTES } from './parse-line.js';
 import { resolveSsaStateCodes } from './ssa-areas.js';
@@ -252,9 +253,12 @@ export function createSsdiSync(files: readonly MirrorFile[]): SyncGenerator {
       signal.throwIfAborted();
       if (index < resume.file) continue;
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_800_000)]);
+      const publisher = isPublisherItem(file.item);
       for (let attempt = 0; ; attempt++) {
         try {
-          const attemptSignal = AbortSignal.any([deadline, AbortSignal.timeout(3_600_000)]);
+          const attemptSignal = publisher
+            ? AbortSignal.any([deadline, AbortSignal.timeout(3_600_000)])
+            : deadline;
           for await (const page of streamSsdiFilePages(
             file,
             index,
@@ -269,6 +273,8 @@ export function createSsdiSync(files: readonly MirrorFile[]): SyncGenerator {
           }
           break;
         } catch (err) {
+          // Internet Archive files handle segment retries and Range resume inside openArchiveFile.
+          if (!publisher) throw err;
           await retryPause(err, attempt, deadline);
         }
       }

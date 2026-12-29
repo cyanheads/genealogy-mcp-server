@@ -3,7 +3,8 @@
  * @module services/mirror/download
  */
 import { createHash } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
+
+const mirrorUserAgent = 'genealogy-mcp-server (https://github.com/cyanheads/genealogy-mcp-server)';
 
 /** Fatal change to the identity or layout of reviewed source data. */
 export class SourceIdentityError extends Error {}
@@ -17,43 +18,116 @@ export class TransientSourceError extends Error {
   readonly retryAfterMs: number | undefined;
 }
 
+/** Sleep for `ms` milliseconds unless `signal` aborts first. */
+export function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** Whether a response omits `Content-Encoding` or declares only `identity` (uncompressed stored bytes). */
+export function hasIdentityEncoding(headers: Headers): boolean {
+  const encoding = headers.get('content-encoding')?.trim().toLowerCase();
+  return !encoding || encoding === 'identity';
+}
+
 function retryDelay(value: string | null): number | undefined {
   if (value === null) return undefined;
   const waitMs = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
   return Number.isFinite(waitMs) ? Math.max(0, Math.min(60_000, waitMs)) : undefined;
 }
 
+/** Options for a single mirror HTTP request. */
+export interface MirrorRequestOptions {
+  /** Optional filename included in timeout and transport errors. */
+  fileName?: string | undefined;
+  /** Optional extra headers such as `Range`; `User-Agent` and `Accept-Encoding: identity` are always preserved. */
+  headers?: Readonly<Record<string, string>> | undefined;
+  /** Resolved source hostname named in errors. */
+  host: string;
+  method?: 'GET' | 'HEAD' | undefined;
+}
+
 /** One request that returns any status, leaving redirects to the caller. `host` names the source in errors. */
 export async function request(
   url: URL,
   signal: AbortSignal,
-  { host, method = 'GET' }: { host: string; method?: 'GET' | 'HEAD' },
+  { fileName, headers, host, method = 'GET' }: MirrorRequestOptions,
 ): Promise<Response> {
   const headersTimeout = new AbortController();
   const timeout = setTimeout(() => headersTimeout.abort(), 25_000);
+  const requestHeaders = new Headers(headers);
+  requestHeaders.set('Accept-Encoding', 'identity');
+  requestHeaders.set('User-Agent', mirrorUserAgent);
   try {
     return await fetch(url, {
       method,
       signal: AbortSignal.any([signal, headersTimeout.signal]),
-      headers: {
-        'User-Agent': 'genealogy-mcp-server (https://github.com/cyanheads/genealogy-mcp-server)',
-      },
+      headers: requestHeaders,
       redirect: 'manual',
     });
   } catch {
     signal.throwIfAborted();
-    throw new TransientSourceError(`${host} connection failed.`);
+    const target = fileName ? ` for ${fileName}` : '';
+    if (headersTimeout.signal.aborted) {
+      throw new TransientSourceError(`${host} timed out waiting for headers${target}.`);
+    }
+    throw new TransientSourceError(`${host} connection failed${target}.`);
   } finally {
     clearTimeout(timeout);
   }
 }
 
 /** The error for a response whose status isn't usable. Transient statuses can be retried. */
-export function statusError(response: Response, host: string): Error {
-  const message = `${host} returned HTTP ${response.status}.`;
+export function statusError(response: Response, host: string, fileName?: string): Error {
+  const target = fileName ? ` for ${fileName}` : '';
+  const message = `${host} returned HTTP ${response.status}${target}.`;
   return [408, 429, 500, 502, 503, 504].includes(response.status)
     ? new TransientSourceError(message, retryDelay(response.headers.get('retry-after')))
     : new Error(message);
+}
+
+const idleTimeoutMs = 45_000;
+const maxConsecutiveEmptyChunks = 1024;
+
+function readNextChunk<T>(
+  reader: { read(): Promise<T> },
+  signal: AbortSignal,
+  idle: AbortController,
+  timeoutMs: number,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', onAbort);
+      idle.signal.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const onAbort = () => finish(() => reject(undefined));
+    signal.addEventListener('abort', onAbort, { once: true });
+    idle.signal.addEventListener('abort', onAbort, { once: true });
+    const timeout = setTimeout(() => idle.abort(), timeoutMs);
+    try {
+      reader.read().then(
+        (result) => finish(() => resolve(result)),
+        (err: unknown) => finish(() => reject(err)),
+      );
+    } catch (err) {
+      finish(() => reject(err));
+    }
+  });
 }
 
 /**
@@ -65,26 +139,46 @@ export async function* bodyChunks(
   name: string,
   signal: AbortSignal,
   idle: AbortController,
+  host?: string,
 ): AsyncGenerator<Uint8Array> {
+  const fromHost = host ? ` from ${host}` : '';
   const reader = response.body?.getReader();
-  if (!reader) throw new TransientSourceError(`Missing download stream for ${name}.`);
+  if (!reader) throw new TransientSourceError(`Missing download stream for ${name}${fromHost}.`);
+  const stallMessage = `Download stalled for ${name}${fromHost}.`;
+  const throwIfStopped = () => {
+    signal.throwIfAborted();
+    if (idle.signal.aborted) throw new TransientSourceError(stallMessage);
+  };
   let done = false;
+  let remainingIdleMs = idleTimeoutMs;
+  let consecutiveEmptyChunks = 0;
   try {
     for (;;) {
+      throwIfStopped();
+      const startedAt = Date.now();
       let read: Awaited<ReturnType<typeof reader.read>>;
-      const timeout = setTimeout(() => idle.abort(), 45_000);
       try {
-        read = await reader.read();
+        read = await readNextChunk(reader, signal, idle, remainingIdleMs);
       } catch {
-        signal.throwIfAborted();
-        throw new TransientSourceError(`Download interrupted for ${name}.`);
-      } finally {
-        clearTimeout(timeout);
+        throwIfStopped();
+        throw new TransientSourceError(`Download interrupted for ${name}${fromHost}.`);
       }
+      throwIfStopped();
       if (read.done) {
         done = true;
         return;
       }
+      if (read.value.byteLength === 0) {
+        remainingIdleMs = Math.max(0, remainingIdleMs - Math.max(0, Date.now() - startedAt));
+        consecutiveEmptyChunks++;
+        if (remainingIdleMs === 0 || consecutiveEmptyChunks >= maxConsecutiveEmptyChunks) {
+          idle.abort();
+          throw new TransientSourceError(stallMessage);
+        }
+        continue;
+      }
+      remainingIdleMs = idleTimeoutMs;
+      consecutiveEmptyChunks = 0;
       yield read.value;
     }
   } finally {
@@ -110,7 +204,7 @@ export async function retryPause(
   signal.throwIfAborted();
   if (attempt >= 2 || !isTransient(err)) throw err;
   const delayMs = err instanceof TransientSourceError ? err.retryAfterMs : undefined;
-  await delay(delayMs ?? 1000 * 2 ** attempt, undefined, { signal });
+  await abortableDelay(delayMs ?? 1000 * 2 ** attempt, signal);
 }
 
 /**

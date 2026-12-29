@@ -299,9 +299,12 @@ export function mirrorSync(
     for (const [index, file] of files.entries()) {
       if (index < resume.file) continue;
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_800_000)]);
+      const publisher = isPublisherItem(file.item);
       for (let attempt = 0; ; attempt++) {
         try {
-          const attemptSignal = AbortSignal.any([deadline, AbortSignal.timeout(3_600_000)]);
+          const attemptSignal = publisher
+            ? AbortSignal.any([deadline, AbortSignal.timeout(3_600_000)])
+            : deadline;
           for await (const page of filePages(
             file,
             index,
@@ -319,6 +322,8 @@ export function mirrorSync(
           }
           break;
         } catch (err) {
+          // Internet Archive files handle segment retries and Range resume inside openArchiveFile.
+          if (!publisher) throw err;
           await retryPause(err, attempt, deadline);
         }
       }

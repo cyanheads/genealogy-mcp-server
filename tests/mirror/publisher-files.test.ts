@@ -1,7 +1,11 @@
 /** @fileoverview Files read from a publisher's own site: current identity, zip members and resume. */
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { readExactBuffer, SourceIdentityError } from '../../src/services/mirror/download.js';
+import {
+  readExactBuffer,
+  request,
+  SourceIdentityError,
+} from '../../src/services/mirror/download.js';
 import type { MirrorFile } from '../../src/services/mirror/mirror-sources.js';
 import { mirrorSync, verifySourceFiles } from '../../src/services/mirror/mirror-sync.js';
 import {
@@ -12,6 +16,7 @@ import {
   verifyPublisherFile,
 } from '../../src/services/mirror/publisher-files.js';
 import { installFixtureSignatures, swedishCsv, zip } from './archive-fixture.js';
+import { collectBytes } from './stream-helpers.js';
 
 let restoreSignatures: () => unknown;
 const signal = () => new AbortController().signal;
@@ -383,4 +388,187 @@ it('pre-allocates and verifies exact byte length and MD5 in readExactBuffer (#55
   await expect(
     readExactBuffer(chunksOf(archive, 64), archive.length, 'aborted.zip', aborted.signal),
   ).rejects.toThrow('stopped');
+});
+
+it('accepts absent, blank, and case-insensitive identity Content-Encoding on HEAD (#90)', async () => {
+  for (const encoding of [undefined, '', '   ', 'identity', ' Identity ']) {
+    const headers: Record<string, string> = { ...modified };
+    if (encoding !== undefined) headers['content-encoding'] = encoding;
+    serve(archive, headers);
+    expect(await verifyPublisherFile(file, signal()), String(encoding)).toEqual(file);
+  }
+});
+
+it('sends Accept-Encoding: identity on HEAD and GET and recovers NARA CloudFront Content-Length (#90)', async () => {
+  const naraBody = Buffer.from('"MID","SHIP","PORT","ARR_DATE"\r\n"1","PLATA","902",8/14/1892\r\n');
+  const naraFile: MirrorFile = {
+    source: 'us_german_arrivals',
+    item: 'https://catalog.archives.gov/medialz/electronic-records/rg-CIR/GerAm/',
+    name: 'CIR0603.HDRSDAT.csv',
+    date: '2024-02-09',
+    bytes: 1_880_620,
+    md5: '517ee43d72c9b89c1f1be6543400832e',
+    layout: 'nara_manifest',
+  };
+  const vilcodFile: MirrorFile = {
+    source: 'us_german_arrivals',
+    item: 'https://catalog.archives.gov/medialz/electronic-records/rg-CIR/GerAm/',
+    name: 'CIR0603.GVILCOD.csv',
+    date: '2024-02-09',
+    bytes: 424_092,
+    md5: 'bb54bfc7e39e49fa54e68bbe012e061a',
+    layout: 'nara_village',
+  };
+  const sizesByName = new Map([
+    [naraFile.name, naraFile.bytes],
+    [vilcodFile.name, vilcodFile.bytes],
+  ]);
+  const seen: Array<{ acceptEncoding: string | null; method: string; userAgent: string | null }> =
+    [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: URL | string, init?: RequestInit) => {
+      const url = input instanceof URL ? input : new URL(input);
+      const name = url.pathname.split('/').at(-1) ?? '';
+      const hdrs = new Headers(init?.headers);
+      const method = init?.method ?? 'GET';
+      const acceptEncoding = hdrs.get('accept-encoding');
+      seen.push({ acceptEncoding, method, userAgent: hdrs.get('user-agent') });
+      // Mirror real CloudFront behavior captured from catalog.archives.gov:
+      // without Accept-Encoding: identity, CloudFront gzips and omits Content-Length.
+      if (acceptEncoding?.toLowerCase() !== 'identity') {
+        return new Response(method === 'HEAD' ? null : naraBody, {
+          status: 200,
+          headers: {
+            'content-encoding': 'gzip',
+            'content-type': 'text/csv',
+            'last-modified': 'Fri, 09 Feb 2024 20:04:00 GMT',
+            vary: 'Accept-Encoding',
+            via: '1.1 34a95ff6629dd0f462325bca6ae702c6.cloudfront.net (CloudFront)',
+          },
+        });
+      }
+      const length =
+        method === 'HEAD' ? (sizesByName.get(name) ?? naraBody.length) : naraBody.length;
+      return new Response(method === 'HEAD' ? null : naraBody, {
+        status: 200,
+        headers: {
+          'accept-ranges': 'bytes',
+          'content-length': String(length),
+          'content-type': 'text/csv',
+          etag: '"517ee43d72c9b89c1f1be6543400832e"',
+          'last-modified': 'Fri, 09 Feb 2024 20:04:00 GMT',
+        },
+      });
+    }),
+  );
+
+  expect(await verifyPublisherFile(naraFile, signal())).toEqual(naraFile);
+  // Sibling *VILCOD.csv file under the same CloudFront origin also resolves cleanly.
+  expect(await verifyPublisherFile(vilcodFile, signal())).toEqual(vilcodFile);
+  expect((await collectBytes(await openPublisherFile(naraFile, signal()))).equals(naraBody)).toBe(
+    true,
+  );
+
+  const expectedUa = 'genealogy-mcp-server (https://github.com/cyanheads/genealogy-mcp-server)';
+  expect(seen).toEqual([
+    { method: 'HEAD', acceptEncoding: 'identity', userAgent: expectedUa },
+    { method: 'HEAD', acceptEncoding: 'identity', userAgent: expectedUa },
+    { method: 'GET', acceptEncoding: 'identity', userAgent: expectedUa },
+  ]);
+});
+
+it('preserves Accept-Encoding: identity and User-Agent when request() receives extra headers (#90)', async () => {
+  let captured: Headers | undefined;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((_input: URL | string, init?: RequestInit) => {
+      captured = new Headers(init?.headers);
+      return new Response(null, { status: 206 });
+    }),
+  );
+
+  const res = await request(new URL('https://files.example/archive.csv'), signal(), {
+    host: 'files.example',
+    fileName: 'archive.csv',
+    headers: {
+      Range: 'bytes=1024-',
+      'accept-encoding': 'gzip, br',
+      'user-agent': 'overridden',
+    },
+  });
+  expect(res.status).toBe(206);
+  expect(captured?.get('range')).toBe('bytes=1024-');
+  expect(captured?.get('accept-encoding')).toBe('identity');
+  expect(captured?.get('user-agent')).toBe(
+    'genealogy-mcp-server (https://github.com/cyanheads/genealogy-mcp-server)',
+  );
+});
+
+it('rejects non-identity Content-Encoding even on a pinned Wayback HEAD response (#90)', async () => {
+  const waybackFile: MirrorFile = {
+    source: 'se_soldiers',
+    item: 'https://web.archive.org/web/20250429162101id_/https://data.gov.ro/dataset/test/download/',
+    name: '2017eroi-romani-inhumati-judetul-is.xls',
+    date: '2018-06-01',
+    bytes: archive.length,
+    md5: md5(archive),
+    layout: 'se_soldier',
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      () =>
+        new Response(null, {
+          status: 200,
+          headers: {
+            'content-encoding': 'gzip',
+            'x-archive-orig-last-modified': 'Fri, 01 Jun 2018 03:33:01 GMT',
+          },
+        }),
+    ),
+  );
+  await expect(verifyPublisherFile(waybackFile, signal())).rejects.toThrow(SourceIdentityError);
+});
+
+it.each([
+  [
+    'gzip with Content-Length',
+    { 'content-encoding': 'gzip', 'content-length': String(archive.length) },
+  ],
+  ['gzip without Content-Length', { 'content-encoding': 'gzip', 'content-length': '' }],
+  ['br encoding', { 'content-encoding': 'br', 'content-length': String(archive.length) }],
+  ['uppercase GZIP', { 'content-encoding': ' GZIP ', 'content-length': String(archive.length) }],
+  [
+    'multi-value gzip, identity',
+    { 'content-encoding': 'gzip, identity', 'content-length': String(archive.length) },
+  ],
+])('rejects HEAD response with non-identity Content-Encoding (%s) (#90)', async (_, headers) => {
+  const requests = serve(archive, { ...modified, ...headers });
+  const err = await verifyPublisherFile(file, signal()).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(SourceIdentityError);
+  expect((err as Error).message).toContain('files.example');
+  expect((err as Error).message).toContain(file.name);
+  expect(requests).toHaveLength(1);
+});
+
+it('preserves SourceIdentityError when response.body.cancel() rejects on non-identity HEAD (#90)', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              return Promise.reject(new TypeError('ECONNRESET'));
+            },
+          }),
+          {
+            status: 200,
+            headers: { ...modified, 'content-encoding': 'gzip', 'content-length': '10' },
+          },
+        ),
+    ),
+  );
+  await expect(verifyPublisherFile(file, signal())).rejects.toThrow(SourceIdentityError);
 });

@@ -15,7 +15,8 @@ import {
   RO_WAYBACK_MIN_GAP_MS,
   roWarDeadFiles,
 } from '../../src/services/mirror/romania/manifest.js';
-import { csv, installFixtureSignatures } from './archive-fixture.js';
+import { csv, installFixtureSignatures, swedishCsv, zip } from './archive-fixture.js';
+import { failingStream, partialResponse } from './stream-helpers.js';
 
 let restoreSignatures: () => unknown;
 const signal = () => new AbortController().signal;
@@ -282,6 +283,150 @@ it('verifies pinned Wayback files sequentially with RO_WAYBACK_MIN_GAP_MS pacing
     expect(events[2]!.at - events[1]!.at).toBeGreaterThanOrEqual(RO_WAYBACK_MIN_GAP_MS);
     expect(verified.map((f) => f.md5)).toEqual(sample.map((f) => f.md5));
     expect(verified.map((f) => f.bytes)).toEqual(sample.map((f) => f.bytes));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('resumes an interrupted archive.org CSV mid-stream inside mirrorSync without duplicating outer retries (#92)', async () => {
+  vi.useFakeTimers();
+  try {
+    const collectPages = async (target: Parameters<typeof mirrorSync>[0][number], kind: string) => {
+      const out = [];
+      for await (const page of mirrorSync([target], kind)({ mode: 'init', signal: signal() })) {
+        out.push(page);
+      }
+      return out;
+    };
+
+    const body = csv('birls_main', [
+      ['SSN-NEVER-PERSIST', 'Fixture', 'Alpha', '1880', '1950', 'F'],
+      ['SSN-NEVER-PERSIST', 'Fixture', 'Beta', '1881', '1951', 'M'],
+    ]);
+    const buf = Buffer.from(body);
+    const file = { ...identity(body), item: 'mirror-sync-resume-item' };
+    const splitAt = Math.floor(buf.length / 2);
+    const rangeHeaders: Array<string | null> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: URL | string, init?: RequestInit) => {
+        const url = input instanceof URL ? input : new URL(input);
+        if (url.pathname.startsWith('/metadata/')) {
+          return Response.json({
+            d1: 'ia601604.us.archive.org',
+            d2: 'ia801604.us.archive.org',
+            dir: `/10/items/${file.item}`,
+            ...metadata(file),
+          });
+        }
+        const range = new Headers(init?.headers).get('range');
+        rangeHeaders.push(range);
+        if (rangeHeaders.length === 1) {
+          return new Response(failingStream(buf.subarray(0, splitAt)), {
+            status: 200,
+            headers: { 'content-length': String(buf.length) },
+          });
+        }
+        return partialResponse(buf, splitAt);
+      }),
+    );
+
+    const [verified] = await verifySourceFiles([file], signal());
+    const runPromise = collectPages(verified!, 'death');
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const pages = await runPromise;
+    expect(rangeHeaders).toEqual([null, `bytes=${splitAt}-`]);
+    expect(pages.at(-1)?.checkpoint).toBe('01/[{"input":2,"accepted":2}]');
+
+    // No duplicated outer retries: persistent 503 on archive.org stops at 3 attempts, not 9.
+    let failCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        failCount++;
+        return new Response(null, { status: 503, headers: { 'retry-after': '0' } });
+      }),
+    );
+    const failPromise = collectPages(verified!, 'death').catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const failErr = await failPromise;
+    expect(failErr).toBeInstanceOf(Error);
+    expect(failCount).toBe(3);
+
+    // Opposite side: publisher files keep outer retryPause loop in mirrorSync.
+    const pubFile = {
+      ...identity(body),
+      source: 'african_names',
+      item: 'https://publisher.test/files/',
+    };
+    let pubCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        pubCalls++;
+        if (pubCalls === 1) {
+          return new Response(null, { status: 503, headers: { 'retry-after': '0' } });
+        }
+        return new Response(body, { status: 200 });
+      }),
+    );
+    const pubPagesPromise = collectPages(pubFile, 'death');
+    await vi.advanceTimersByTimeAsync(5_000);
+    const pubPages = await pubPagesPromise;
+    expect(pubCalls).toBe(2);
+    expect(pubPages.at(-1)?.checkpoint).toBe('01/[{"input":2,"accepted":2}]');
+
+    // Buffered ZIP archive on archive.org also resumes mid-stream via Range without restarting from byte 0.
+    const zipBody = zip({
+      'one.csv': swedishCsv('se_soldier', [['Skytt', 'Sven', 'Persson', '16720403', 'Jämtland']]),
+    });
+    const zipFile = {
+      source: 'se_soldiers',
+      item: 'mirror-sync-zip-resume-item',
+      name: 'soldiers-archive.zip',
+      date: '2024-12-24',
+      layout: 'se_soldier' as const,
+      bytes: zipBody.length,
+      md5: createHash('md5').update(zipBody).digest('hex'),
+      members: ['one.csv'],
+    };
+    const zipCut = Math.floor(zipBody.length / 2);
+    const zipRanges: Array<string | null> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: URL | string, init?: RequestInit) => {
+        const url = input instanceof URL ? input : new URL(input);
+        if (url.pathname.startsWith('/metadata/')) {
+          return Response.json({
+            d1: 'ia601604.us.archive.org',
+            d2: 'ia801604.us.archive.org',
+            dir: `/10/items/${zipFile.item}`,
+            metadata: {
+              identifier: zipFile.item,
+              publicdate: `${zipFile.date}T00:00:00Z`,
+              licenseurl: 'https://creativecommons.org/publicdomain/mark/1.0/',
+            },
+            files: [{ name: zipFile.name, size: String(zipFile.bytes), md5: zipFile.md5 }],
+          });
+        }
+        zipRanges.push(new Headers(init?.headers).get('range'));
+        if (zipRanges.length === 1) {
+          return new Response(failingStream(zipBody.subarray(0, zipCut)), {
+            status: 200,
+            headers: { 'content-length': String(zipBody.length) },
+          });
+        }
+        return partialResponse(zipBody, zipCut);
+      }),
+    );
+    const [verifiedZip] = await verifySourceFiles([zipFile], signal());
+    const zipPagesPromise = collectPages(verifiedZip!, 'military service');
+    await vi.advanceTimersByTimeAsync(5_000);
+    const zipPages = await zipPagesPromise;
+    expect(zipRanges).toEqual([null, `bytes=${zipCut}-`]);
+    expect(zipPages.at(-1)?.checkpoint).toBe('01/[{"input":1,"accepted":1}]');
   } finally {
     vi.useRealTimers();
   }
