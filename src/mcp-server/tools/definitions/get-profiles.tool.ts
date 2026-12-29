@@ -1,4 +1,4 @@
-/** @fileoverview Read WikiTree profiles in request order, with optional biographies or categories. */
+/** @fileoverview Read WikiTree profiles with optional biographies, categories and images. */
 
 import { tool } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
@@ -15,7 +15,7 @@ import { withWikiTreeDeadline } from '../../../services/wikitree/wiki-request.js
 export const getProfilesTool = tool('genealogy_get_profiles', {
   title: 'Read WikiTree Profiles',
   description:
-    'Read up to 100 WikiTree profiles in request order, with optional biographies or categories. Use genealogy_search_profiles to find profile IDs or locate an unresolved profile. Cite the linked WikiTree profile when using its contributor research.',
+    'Read up to 100 WikiTree profiles in request order, with optional biographies, categories, photos and document scans. Use genealogy_search_profiles to find profile IDs or locate an unresolved profile. Cite the linked WikiTree profile when using its contributor research.',
   annotations: readOnly,
   errors: [
     {

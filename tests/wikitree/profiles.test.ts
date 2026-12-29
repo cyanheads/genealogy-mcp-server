@@ -23,6 +23,72 @@ afterEach(() => {
 
 describe('genealogy_search_profiles', () => {
   it.each([
+    ['Clemens', 'Gabrilowitsch', undefined, 'strict'],
+    ['Clemens', 'Gabrilowitsch', ' ', 'strict'],
+    ['Clemens', 'Gabrilowitsch', 'all', 'all'],
+    ['Clemens', 'Gabrilowitsch', 'current', 'current'],
+    ['Clemens', 'Gabrilowitsch', 'birth', 'birth'],
+    ['Clemens', ' ', undefined, null],
+    [' ', 'Gabrilowitsch', undefined, null],
+  ] as const)(
+    'maps paired surnames %s / %s with mode %s',
+    async (last_name, last_name_current, last_name_match, expected) => {
+      const fetch = mockWikiTree(() => [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }]);
+      const result = await runToolContract(searchProfilesTool, {
+        first_name: 'Clara',
+        last_name,
+        last_name_current,
+        last_name_match,
+      });
+      expectParity(result);
+      expect(fetch.mock.calls[0]?.[0].searchParams.get('lastNameMatch')).toBe(expected);
+      expect(resultText(result).includes('Set last_name_match to all')).toBe(
+        Boolean(expected && expected !== 'all'),
+      );
+    },
+  );
+
+  it('keeps both surname predicates and their strict default across privacy-filtered pages', async () => {
+    const fetch = mockWikiTree((q) => {
+      const start = Number(q.get('start'));
+      return [
+        {
+          status: 0,
+          start,
+          limit: 1,
+          total: 3,
+          matches: [person(start + 1, { IsLiving: start === 0 ? 1 : 0 })],
+        },
+      ];
+    });
+    const result = await runToolContract(searchProfilesTool, {
+      last_name: 'Smith',
+      last_name_current: 'Jones',
+      limit: 1,
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({ profiles: [{ id: 2 }], next_offset: 2 });
+    expect(resultText(result)).not.toContain('"total"');
+    expect(fetch.mock.calls.map(([url]) => Object.fromEntries(url.searchParams))).toMatchObject(
+      ['0', '1'].map((start) => ({
+        LastName: 'Smith',
+        LastNameCurrent: 'Jones',
+        lastNameMatch: 'strict',
+        start,
+      })),
+    );
+  });
+
+  it.each([true, false])('explains profile misses under withholding=%s', async (enabled) => {
+    vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', String(enabled));
+    mockWikiTree(() => peoplePage({ '1': { status: 'Private profile' } }, []));
+    const result = await runToolContract(getProfilesTool, { ids: [1] });
+    expectParity(result);
+    const guidance = getProfilesTool.output.parse(result.structuredContent).guidance;
+    expect(guidance).toContain('genealogy_search_profiles');
+    expect(guidance?.includes('living')).toBe(enabled);
+  });
+  it.each([
     { mother_first_name: 'Fixture' },
     { last_name_current: 'Fixture' },
     { first_name: ' ', birth_date: '1809-02' },

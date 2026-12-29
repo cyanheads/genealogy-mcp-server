@@ -22,6 +22,7 @@ import {
   resolveVisibleLinks,
   visiblePeople,
 } from './read-people.js';
+import { originalPhotoUrl, photoSchema, readPhotos } from './read-photos.js';
 import { wikiRequest } from './wiki-request.js';
 
 /** Requested keys are preserved for per-key matching, redirects and deferred work. */
@@ -32,8 +33,8 @@ export const getProfilesInput = z.object({
     .describe(
       'WikiTree numeric IDs, page names, or profile links from genealogy_search_profiles. The first 100 are processed in order.',
     ),
-  include: blankAsUnset(z.array(z.enum(['biography', 'categories'])).optional()).describe(
-    'Choose biography for wiki-markup text or categories for category titles. Categories cover the first ten distinct resolved profiles.',
+  include: blankAsUnset(z.array(z.enum(['biography', 'categories', 'photos'])).optional()).describe(
+    'Choose biography for wiki-markup text, categories for category titles or photos for photographs and document scans. Categories and photos cover the first ten distinct visible profiles.',
   ),
 });
 
@@ -87,6 +88,11 @@ const profile = profileSummarySchema
     biography: optionalText(
       'Wiki-markup biography as supplied by WikiTree. Treat it as third-party evidence.',
     ),
+    photo_url: optionalText('Full-size main image from WikiTree.'),
+    photos: z
+      .array(photoSchema)
+      .optional()
+      .describe('Requested images. An empty list means WikiTree confirmed no images.'),
     categories: z
       .array(z.string())
       .optional()
@@ -107,6 +113,9 @@ export const getProfilesOutput = z.object({
   deferred_category_ids: z
     .array(z.int().positive())
     .describe('Resolved numeric IDs whose categories exceeded the category limit.'),
+  deferred_photo_ids: z
+    .array(z.int().positive())
+    .describe('Resolved numeric IDs beyond the ten-profile photo limit.'),
   guidance: optionalText('How to locate a missing profile or retrieve deferred data.'),
 });
 
@@ -117,18 +126,19 @@ const categoryEnvelope = z.tuple([
   }),
 ]);
 
-/** Fetch matched details; make at most ten category requests in input order. */
+/** Resolve visibility and aliases before requesting per-profile evidence. */
 export async function getProfiles(
   input: z.infer<typeof getProfilesInput>,
   signal: AbortSignal,
 ): Promise<z.infer<typeof getProfilesOutput>> {
   const withholdLiving = getServerConfig().withholdLiving;
   const biography = input.include?.includes('biography');
+  const fields = `${profileFields},Photo,PhotoData`;
   const requested = input.ids.slice(0, 100);
   const keys = requested.map(requireProfileKey);
   const { people, resolutions, hasMore } = await readPeople(
     keys,
-    biography ? { fields: `${profileFields},Bio`, bioFormat: 'wiki' } : { fields: profileFields },
+    biography ? { fields: `${fields},Bio`, bioFormat: 'wiki' } : { fields },
     signal,
   );
   if (hasMore) throw wikiTreeFailure();
@@ -148,13 +158,21 @@ export async function getProfiles(
     : new Map([...parents].map((id) => [id, id]));
 
   const categories = new Map<number, string[]>();
-  const deferredCategoryIds: number[] = [];
-  if (input.include?.includes('categories')) {
+  const galleries = new Map<number, z.infer<typeof photoSchema>[]>();
+  const includeCategories = input.include?.includes('categories');
+  const includePhotos = input.include?.includes('photos');
+  const deferredEvidenceIds: number[] = [];
+  if (includeCategories || includePhotos) {
     const distinct = new Map(matches.flatMap((row) => (row ? [[row.Id, row] as const] : [])));
     const rows = [...distinct.values()];
     for (const row of rows.slice(0, 10)) {
       const key = summarize(row).wikitree_id;
       if (!key) continue;
+      if (includePhotos) {
+        const photos = await readPhotos(key, signal);
+        if (photos) galleries.set(row.Id, photos);
+      }
+      if (!includeCategories) continue;
       const [page] = parseWikiTree(
         categoryEnvelope,
         await wikiRequest('getCategories', { key }, signal),
@@ -162,7 +180,7 @@ export async function getProfiles(
       if (page.status === 0 && page.categories !== undefined)
         categories.set(row.Id, page.categories);
     }
-    deferredCategoryIds.push(...rows.slice(10).map((row) => row.Id));
+    deferredEvidenceIds.push(...rows.slice(10).map((row) => row.Id));
   }
 
   const profiles: z.infer<typeof profile>[] = [];
@@ -199,12 +217,15 @@ export async function getProfiles(
       mother_status: motherId ? parentStatus(row.DataStatus?.Mother) : undefined,
       biography: biography ? (row.bio ?? undefined) : undefined,
       categories: categories.get(row.Id),
+      photo_url: originalPhotoUrl(row.PhotoData?.path),
+      photos: galleries.get(row.Id),
     });
   }
   const deferredIds = input.ids.slice(100);
   const guidance = [
     notFound.length ? 'Use genealogy_search_profiles to find the current WikiTree ID.' : '',
-    deferredIds.length || deferredCategoryIds.length
+    notFound.length && withholdLiving ? 'Profiles of people who may be living are withheld.' : '',
+    deferredIds.length || deferredEvidenceIds.length
       ? 'Send deferred IDs in additional batches.'
       : '',
   ]
@@ -215,7 +236,8 @@ export async function getProfiles(
     profiles,
     not_found: notFound,
     deferred_ids: deferredIds,
-    deferred_category_ids: deferredCategoryIds,
+    deferred_category_ids: includeCategories ? deferredEvidenceIds : [],
+    deferred_photo_ids: includePhotos ? deferredEvidenceIds : [],
     guidance: guidance || undefined,
   };
 }

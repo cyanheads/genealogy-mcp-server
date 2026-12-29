@@ -71,7 +71,7 @@ export const getRelativesOutput = z.object({
   source: z.literal(source).describe('The WikiTree shared tree.'),
   found: z.literal(false).optional().describe('False when the starting profile cannot be shown.'),
   guidance: z.string().optional().describe('How to find a visible starting profile.'),
-  notices: z.array(z.string()).optional().describe('Pagination adjustments.'),
+  notices: z.array(z.string()).optional().describe('Privacy and pagination guidance.'),
   root: profileSummarySchema.optional().describe('Visible profile that anchors the walk.'),
   direction: direction.optional().describe('Direction traversed.'),
   generations: z.int().positive().optional().describe('Depth requested for the pedigree walk.'),
@@ -136,6 +136,12 @@ export async function getRelatives(
   const visibleIds = new Set(people.map((row) => row.id));
   const next = input.offset + people.length;
   const hasMore = pedigree?.hasMore ?? next < walk.people.length;
+  const notices: string[] = [];
+  if (input.limit > pageCap) notices.push('The requested page size was capped at 1,000 relatives.');
+  if (withholdLiving && input.direction !== 'ancestors')
+    notices.push('Relatives who may be living are excluded.');
+  if (!people.length && input.offset > 0)
+    notices.push('This page is past the last visible relative. Start again at offset 0.');
   return {
     source,
     root: walk.root,
@@ -143,10 +149,7 @@ export async function getRelatives(
     generations: family ? undefined : generations,
     offset: input.offset,
     limit,
-    notices:
-      input.limit > pageCap
-        ? ['The requested page size was capped at 1,000 relatives.']
-        : undefined,
+    notices: notices.length ? notices : undefined,
     total_returned: people.length,
     has_more: hasMore,
     next_offset: hasMore ? next : undefined,

@@ -16,7 +16,7 @@ import { withWikiTreeDeadline } from '../../../services/wikitree/wiki-request.js
 export const searchProfilesTool = tool('genealogy_search_profiles', {
   title: 'Search WikiTree Profiles',
   description:
-    'Find visible WikiTree profiles by first_name or last_name. Dates, places, gender, preferred name, current surname, and parent names narrow the search. Use returned IDs with genealogy_get_profiles for biographies and citations, or genealogy_get_relatives for family links. Continue with next_offset when present.',
+    'Find visible WikiTree profiles by first_name or last_name. Supply both last_name and last_name_current to match birth and current surnames respectively by default. Dates, places, gender, preferred name and parent names narrow the search. Use returned IDs with genealogy_get_profiles for biographies and citations, or genealogy_get_relatives for family links. Continue with next_offset when present.',
   annotations: readOnly,
   errors: [
     {

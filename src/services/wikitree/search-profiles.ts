@@ -60,7 +60,9 @@ const nameRequirement = 'Provide first_name or last_name. Other filters narrow a
 export const searchProfilesInput = z
   .object({
     first_name: text.describe('Given name to match. Required when last_name is absent.'),
-    last_name: text.describe('Surname to match. Required when first_name is absent.'),
+    last_name: text.describe(
+      'Surname to match. With last_name_current, defaults to the birth surname. Required when first_name is absent.',
+    ),
     real_name: text.describe('Preferred given name to match.'),
     last_name_current: text.describe('Current surname to match.'),
     birth_date: date.describe(
@@ -90,7 +92,9 @@ export const searchProfilesInput = z
     ),
     last_name_match: blankAsUnset(
       z.enum(['all', 'current', 'birth', 'strict']).optional(),
-    ).describe('Which WikiTree surname fields to match. Defaults to all.'),
+    ).describe(
+      'With both surnames, defaults to strict (birth and current respectively). Other modes (all, birth, current) may match either surname. Defaults to all for a single surname.',
+    ),
     sort: sort.describe('Primary ordering of matched profiles.'),
     secondary_sort: sort.describe('Secondary ordering of matched profiles.'),
     offset: blankAsUnset(z.int().nonnegative().default(0)).describe(
@@ -159,6 +163,7 @@ export async function searchProfiles(
     if (value !== undefined)
       params[parameter] = typeof value === 'boolean' ? String(Number(value)) : String(value);
   }
+  if (query.last_name && query.last_name_current) params.lastNameMatch ??= 'strict';
   const notices: string[] = [];
   // WikiTree matches dates by year and ignores a year-month outright, returning every name match.
   for (const key of ['birth_date', 'death_date'] as const) {
@@ -226,7 +231,7 @@ export async function searchProfiles(
       );
     if (query.birth_location || query.death_location)
       notices.push('Remove a location filter to include alternate place names.');
-    if (query.last_name && query.last_name_match && query.last_name_match !== 'all')
+    if (query.last_name && params.lastNameMatch && params.lastNameMatch !== 'all')
       notices.push('Set last_name_match to all to search all surname fields.');
   }
   return {

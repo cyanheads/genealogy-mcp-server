@@ -25,6 +25,57 @@ function ancestor(id: number, degrees: number, fields: Record<string, unknown> =
 }
 
 describe('genealogy_get_relatives', () => {
+  it('states the policy independently of hidden relatives and combines page notices', async () => {
+    mockWikiTree((query) =>
+      query.get('action') === 'getPeople'
+        ? peoplePage({ '1': { Id: 1 } }, [ancestor(1, 0)])
+        : [
+            {
+              status: 0,
+              items: [
+                {
+                  person: person(Number(query.get('keys')), {
+                    Children: query.get('keys') === '2' ? [person(9, { IsLiving: 1 })] : [],
+                  }),
+                },
+              ],
+            },
+          ],
+    );
+    const read = async (
+      direction: Parameters<typeof getRelativesTool.handler>[0]['direction'],
+      offset = 0,
+      id = 1,
+    ) => {
+      const result = await runToolContract(getRelativesTool, {
+        id,
+        direction,
+        offset,
+        limit: offset ? 1001 : 1,
+      });
+      expectParity(result);
+      return getRelativesTool.output.parse(result.structuredContent).notices;
+    };
+    const warning = await read('family');
+    expect(warning).toEqual([expect.stringContaining('living')]);
+    expect(await read('family', 0, 2)).toEqual(warning);
+    expect(await read('descendants')).toEqual(warning);
+    expect(await read('ancestors')).toBeUndefined();
+    expect(await read('ancestors', 3)).toEqual([
+      expect.stringContaining('1,000'),
+      expect.stringContaining('offset 0'),
+    ]);
+    expect(await read('family', 3)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('living'),
+        expect.stringContaining('offset 0'),
+        expect.stringContaining('1,000'),
+      ]),
+    );
+    vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'false');
+    expect(await read('family')).toBeUndefined();
+    expect(await read('descendants')).toBeUndefined();
+  });
   it('reads a canonical family in one request without resolving it separately', async () => {
     const fetchMock = mockWikiTree((query) => {
       expect(query.get('action')).toBe('getRelatives');
