@@ -6,6 +6,7 @@ import { findPersonTool } from '../../src/mcp-server/tools/definitions/find-pers
 import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
 import { searchProfilesTool } from '../../src/mcp-server/tools/definitions/search-profiles.tool.js';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
+import { recordSource, recordSources } from '../../src/services/genealogy/search-records.js';
 import * as mirror from '../../src/services/mirror/mirror-service.js';
 import { expectInvalid, expectParity, mockFetch, resultText } from './fixtures.js';
 
@@ -76,13 +77,10 @@ it('fans out only to covered sources and keeps profile evidence independent of a
     status: 'unavailable',
     reason: 'upstream_unavailable',
   });
-  expect(
-    data.records
-      .filter((entry) => entry.source !== 'openarchieven')
-      .every((entry) => entry.status === 'skipped' && entry.reason === 'country_outside_coverage'),
-  ).toBe(true);
-  // A limit at the cap is applied as sent, without a notice.
-  expect(result.structuredContent).not.toHaveProperty('notices');
+  expect(data.records.map((row) => row.source)).toEqual(['openarchieven']);
+  expect(data.notices).toEqual([
+    `${recordSources.length - 1} sources outside NL were not searched.`,
+  ]);
   expect(result.structuredContent).not.toHaveProperty('coverage');
   expect(fetch).toHaveBeenCalledTimes(2);
 });
@@ -152,7 +150,10 @@ it('caps limit at ten with a request notice and rejects a zero limit before I/O'
   });
   expectParity(result);
   const data = findPersonTool.output.parse(result.structuredContent);
-  expect(data.notices).toEqual(['The requested limit was capped at 10 matches per source.']);
+  expect(data.notices).toEqual([
+    `${recordSources.length - 1} sources outside NL were not searched.`,
+    'The requested limit was capped at 10 matches per source.',
+  ]);
   expect(data.query).toMatchObject({ limit: 25 });
   expect(data.profiles.applied_filters).toMatchObject({ limit: 10 });
   expect(data.records.find(({ source }) => source === 'openarchieven')).toMatchObject({
@@ -934,9 +935,12 @@ it.each([
     expect(result.structuredContent).toMatchObject({ topic, data: expect.any(Array) });
     expect(resultText(result)).toContain(token);
     if (topic === 'sources') {
-      expect(result.structuredContent).toMatchObject({
+      expect(fetch).not.toHaveBeenCalled();
+      const details = await runToolContract(listReferenceTool, { topic, filter: 'US' });
+      expectParity(details);
+      expect(details.structuredContent).toMatchObject({
         data: expect.arrayContaining([
-          expect.objectContaining({ id: 'wikitree', access: 'live' }),
+          expect.objectContaining({ id: 'va_gravesites', access: 'live' }),
           expect.objectContaining({
             id: 'va_gravesites',
             place_filter:
@@ -975,7 +979,10 @@ it.each([
           }),
         ]),
       });
-      expect(resultText(result)).toContain('verified indexed event-year bounds');
+      expect(result.structuredContent).toMatchObject({
+        data: expect.arrayContaining([expect.objectContaining({ id: 'wikitree', access: 'live' })]),
+      });
+      expect(resultText(details)).toContain('verified indexed event-year bounds');
       expect(
         fetch.mock.calls.every(([url]) =>
           /^\/api\/(?:views|explore\/v2\.1\/catalog\/datasets)\//u.test(url.pathname),
@@ -1034,7 +1041,10 @@ it('filters discovery by kinds and omits unselected sources and WikiTree with ze
     status: 'ok',
     applied_filters: { limit: 40 },
   });
-  expect(data.notices).toBeUndefined();
+  const outside = recordSources.filter(
+    (s) => recordSource(s.id).group === 'birth' && !s.country.includes('SE'),
+  );
+  expect(data.notices).toEqual([`${outside.length} sources outside SE were not searched.`]);
   expect(origins.every((o) => o === 'https://data.riksarkivet.se')).toBe(true);
 
   // Lone string coerced to a single-element array by the framework on a read-only tool.

@@ -129,7 +129,11 @@ export const findPersonTool = tool('genealogy_find_person', {
       .record(z.string(), z.unknown())
       .describe('Search terms supplied by the caller, with the default limit applied.'),
     profiles: outcome,
-    records: z.array(outcome).describe('One separate outcome per record index.'),
+    records: z
+      .array(outcome)
+      .describe(
+        'One outcome per selected record index within the requested country. Notices count indexes outside it.',
+      ),
     has_more: z
       .boolean()
       .describe('Whether any source has more matches to read from its next_offset.'),

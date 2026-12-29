@@ -4,6 +4,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { matchRecordsTool } from '../../src/mcp-server/tools/definitions/match-records.tool.js';
+import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 import { mirrorProvider } from '../../src/services/mirror/mirror-provider.js';
 import { expectInvalid, expectParity, resultText } from './fixtures.js';
 
@@ -1682,5 +1683,268 @@ it('uses singular verb agreement when 1 of N Open Archives search queries is una
   expectParity(result);
   const data = matchRecordsTool.output.parse(result.structuredContent);
   const oa = data.sources?.find((s) => s.source === 'openarchieven');
-  expect(oa?.notices).toContain('1 of 3 Open Archives search queries was unavailable.');
+  expect(oa?.notices).toContain('1 of 4 Open Archives search queries was unavailable.');
+});
+
+it('compares the namesake on a record whose search row found only part of the name', async () => {
+  const person = (pid: string, first: string, last: string) => ({
+    '@pid': pid,
+    PersonName: { PersonNameFirstName: first, PersonNameLastName: last },
+  });
+  let row = 'Addo Jan Boer';
+  stubFetchByHost((url) => {
+    if (url.pathname === '/1.1/records/search.json')
+      return {
+        response: {
+          number_found: 1,
+          docs: [
+            {
+              archive_code: 'gra',
+              identifier: 'wedding',
+              personname: row,
+              pid: 'groom',
+              relationtype: 'Bruidegom',
+              eventtype: 'Huwelijk',
+              eventdate: { year: 1932, month: 2, day: 22 },
+            },
+          ],
+        },
+      };
+    if (url.pathname === '/1.1/records/show.json')
+      return {
+        Person: [
+          person('groom', row.replace(' Boer', ''), 'Boer'),
+          person('father', 'Jan', 'Boer'),
+          person('mother', 'Talea Johanna', 'Dommering'),
+        ],
+        Event: { EventType: 'Huwelijk', EventDate: { Year: '1932', Month: '2', Day: '22' } },
+        RelationEP: [
+          { PersonKeyRef: 'groom', RelationType: 'Bruidegom' },
+          { PersonKeyRef: 'father', RelationType: 'Vader van de bruidegom' },
+          { PersonKeyRef: 'mother', RelationType: 'Moeder van de bruidegom' },
+        ],
+        Source: {},
+      };
+    return new Response(null, { status: 404 });
+  });
+  const matched = async (first_name: string) => {
+    const result = await runToolContract(matchRecordsTool, {
+      person: { first_name, last_name: 'Boer', death_date: '1935' },
+      sources: ['openarchieven'],
+    });
+    expectParity(result);
+    return matchRecordsTool.output.parse(result.structuredContent).matches?.[0];
+  };
+
+  expect(await matched('Jan')).toMatchObject({
+    person_name: 'Jan Boer',
+    role: 'Vader van de bruidegom',
+  });
+  // The row's own person stays selected when their name fits, or when nobody else's does.
+  row = 'Jan Pieter Boer';
+  expect(await matched('Jan')).toMatchObject({ person_name: 'Jan Pieter Boer', role: 'Bruidegom' });
+  expect(await matched('Klaas')).toMatchObject({
+    person_name: 'Jan Pieter Boer',
+    role: 'Bruidegom',
+  });
+});
+
+it.each([true, false])(
+  'prefers a family role to a same-named witness (detail read: %s)',
+  async (readable) => {
+    const roles = { witness: 'Getuige', father: 'Vader van de bruidegom' };
+    stubFetchByHost((url) => {
+      if (url.pathname === '/1.1/records/search.json')
+        return {
+          response: {
+            number_found: 2,
+            docs: Object.entries(roles).map(([pid, relationtype]) => ({
+              archive_code: 'hga',
+              identifier: 'wedding',
+              personname: 'Vincent Boer',
+              pid,
+              relationtype,
+              eventtype: 'Huwelijk',
+              eventdate: { year: 1851, month: 5, day: 21 },
+            })),
+          },
+        };
+      if (readable && url.pathname === '/1.1/records/show.json')
+        return {
+          Person: Object.keys(roles).map((pid) => ({
+            '@pid': pid,
+            PersonName: { PersonNameFirstName: 'Vincent', PersonNameLastName: 'Boer' },
+          })),
+          Event: { EventType: 'Huwelijk', EventDate: { Year: '1851', Month: '5', Day: '21' } },
+          RelationEP: Object.entries(roles).map(([PersonKeyRef, RelationType]) => ({
+            PersonKeyRef,
+            RelationType,
+          })),
+          Source: {},
+        };
+      return new Response(null, { status: 404 });
+    });
+    const result = await runToolContract(matchRecordsTool, {
+      person: { first_name: 'Vincent', last_name: 'Boer', birth_date: '1789', death_date: '1874' },
+      sources: ['openarchieven'],
+    });
+    expectParity(result);
+    expect(matchRecordsTool.output.parse(result.structuredContent).matches).toMatchObject([
+      { person_name: 'Vincent Boer', role: 'Vader van de bruidegom' },
+    ]);
+  },
+);
+
+const socrataPage = (url: URL, total: string, rows: unknown[]) =>
+  url.pathname.startsWith('/api/views/')
+    ? { rowsUpdatedAt: 1_700_000_000 }
+    : url.searchParams.get('$select')?.includes('count(')
+      ? [{ matches: total }]
+      : rows;
+
+/** Run timers and `AbortSignal.timeout` on one fake clock. */
+function useFakeDeadlines() {
+  vi.useFakeTimers();
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const timer = new AbortController();
+    setTimeout(() => timer.abort(new DOMException('Timed out', 'TimeoutError')), ms);
+    return timer.signal;
+  });
+}
+
+const hangUntilAborted = (init?: RequestInit) =>
+  new Promise<Response>((_, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+  });
+
+it('returns the full-name matches when a slow index leaves no time for shorter given names', async () => {
+  useFakeDeadlines();
+  // The mirror shares no portal with the slow index, so its shorter name still finds the entry.
+  vi.spyOn(mirrorProvider, 'search').mockImplementation(async (query) => {
+    const records =
+      query.first_name === 'Samuel'
+        ? [
+            {
+              source: 'mn_deaths',
+              record_type: 'death',
+              persons: [{ name: 'Clemens, Samuel', role: 'deceased' }],
+              details: {},
+            },
+          ]
+        : [];
+    const { offset, limit } = query;
+    return { source: 'mn_deaths', total: records.length, offset, limit, has_more: false, records };
+  });
+  vi.stubGlobal('fetch', (url: URL, init?: RequestInit) => {
+    const text = decodeURIComponent(url.href);
+    if (url.hostname !== 'data.ct.gov' || url.pathname.startsWith('/api/views/'))
+      return Promise.resolve(Response.json(socrataPage(url, '0', [])));
+    if (text.includes('LANGHORNE')) {
+      const found = url.pathname.includes('psf6-3vsu') && text.includes("'CLEMENS'");
+      const reply = socrataPage(
+        url,
+        found ? '1' : '0',
+        found ? [{ firstname: 'SAMUEL LANGHORNE', lastname: 'CLEMENS', date: '1910-04-21' }] : [],
+      );
+      return new Promise((resolve) => {
+        setTimeout(() => resolve(Response.json(reply)), 11_000);
+      });
+    }
+    return hangUntilAborted(init);
+  });
+  const pending = runToolContract(matchRecordsTool, {
+    person: {
+      first_name: 'Samuel Langhorne',
+      last_name: 'Clemens',
+      other_surnames: ['Twain', 'Snodgrass'],
+    },
+    sources: ['ct_deaths', 'ct_marriages', 'mn_deaths'],
+  });
+  await vi.advanceTimersByTimeAsync(56_000);
+  const result = await pending;
+  expectParity(result);
+  expect(result.isError).toBeFalsy();
+  expect(matchRecordsTool.output.parse(result.structuredContent)).toMatchObject({
+    matches: expect.arrayContaining([
+      expect.objectContaining({ source: 'ct_deaths' }),
+      expect.objectContaining({ source: 'mn_deaths', person_name: 'Clemens, Samuel' }),
+    ]),
+    sources: expect.arrayContaining([
+      expect.objectContaining({
+        source: 'ct_deaths',
+        status: 'ok',
+        notices: expect.arrayContaining([expect.stringMatching(/Samuel.*sources/u)]),
+      }),
+    ]),
+  });
+});
+
+it('returns ordinary Open Archives rows when undated and birth-year lookups never answer', async () => {
+  useFakeDeadlines();
+  vi.stubGlobal('fetch', (url: URL, init?: RequestInit) => {
+    if (url.pathname.endsWith('/match.json') || url.searchParams.get('sort') === '4')
+      return hangUntilAborted(init);
+    if (url.pathname.endsWith('/show.json'))
+      return Promise.resolve(new Response(null, { status: 404 }));
+    const docs = [
+      {
+        archive_code: 'abc',
+        identifier: 'one',
+        personname: 'Jan Bakker',
+        relationtype: 'Kind',
+        eventtype: 'Geboorte',
+        eventdate: { year: 1851 },
+      },
+    ];
+    return Promise.resolve(Response.json({ response: { number_found: 1, docs } }));
+  });
+  const pending = runToolContract(matchRecordsTool, {
+    person: { first_name: 'Jan', last_name: 'Bakker', birth_date: '1851' },
+    sources: ['openarchieven'],
+  });
+  await vi.advanceTimersByTimeAsync(56_000);
+  const result = await pending;
+  expectParity(result);
+  expect(matchRecordsTool.output.parse(result.structuredContent)).toMatchObject({
+    matches: [{ record_id: 'abc:one' }],
+    sources: [
+      {
+        status: 'ok',
+        notices: expect.arrayContaining([
+          expect.stringContaining('1 of 2 Open Archives search queries was unavailable.'),
+          expect.stringContaining('birth-year lookup was unavailable'),
+        ]),
+      },
+    ],
+  });
+});
+
+it('prints a continuation that genealogy_search_records can run as written', async () => {
+  const { requests } = stubFetchByHost(() => ({
+    totalHits: 3,
+    items: ['A', 'B'].map((id) => ({
+      id,
+      metadata: { childsName: 'Nils', date: '1870-09-30', parish: 'Vä' },
+      _links: {},
+    })),
+  }));
+  const result = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Nils', last_name: 'Persson', birth_date: '1870' },
+    sources: ['se_births'],
+  });
+  expectParity(result);
+  const data = matchRecordsTool.output.parse(result.structuredContent);
+  expect(data.truncated).toBe(true);
+  const notice = data.sources?.[0]?.notices?.find((n) => n.includes('2 of 3')) ?? '';
+  const next = JSON.parse(/\{.*\}/u.exec(notice)?.[0] ?? '{}');
+  const seen = requests.length;
+  const page = await runToolContract(searchRecordsTool, next);
+  expect(page.isError).toBeFalsy();
+  expect(requests[seen]?.searchParams).toMatchObject({
+    first_name: 'nils',
+    fathers_name: 'per*',
+    year_min: '1868',
+    year_max: '1872',
+    offset: '2',
+  });
 });

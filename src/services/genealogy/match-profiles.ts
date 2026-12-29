@@ -45,6 +45,7 @@ import {
 } from './match-compare.js';
 import { historicalYearTo } from './search-records.js';
 import { blankAsUnset, pageLimit } from './tool-fields.js';
+import { unavailableHint, withCallDeadline } from './upstream.js';
 
 export const matchProfilesDefaultLimit = 5;
 export const matchProfilesMaxLimit = 10;
@@ -60,7 +61,7 @@ export const matchProfilesInput = z.object({
     .trim()
     .min(1)
     .describe(
-      'Open Archives archive_code:identifier or HTTPS record URL, or Swedish riksarkivet:ID or https://data.riksarkivet.se/register/ URL.',
+      'Open Archives archive_code:identifier or HTTP(S) record URL including older openarch.nl links, or Swedish riksarkivet:ID or https://data.riksarkivet.se/register/ URL.',
     ),
   include_witnesses: blankAsUnset(z.boolean().default(false)).describe(
     'Include witness and official roles (such as Getuige, Ambtenaar, Notaris, Predikant, Bode, Aangever) in WikiTree searches. Swedish witnessOfBaptism prose stays skipped. Defaults to false.',
@@ -303,6 +304,7 @@ interface ExtractedPerson {
   birthDate?: ComparableDate | undefined;
   birthPlace?: string | undefined;
   birthPlaceNote?: string | undefined;
+  childBirthDate?: ComparableDate | undefined;
   deathDate?: ComparableDate | undefined;
   deathPlace?: string | undefined;
   fatherIdx?: number | undefined;
@@ -321,6 +323,7 @@ interface ExtractedPerson {
   role: CanonicalRole;
   rolePriority: number;
   roleRaw: string;
+  searchSurnames?: string[] | undefined;
   spouseIdxs: number[];
 }
 
@@ -498,6 +501,7 @@ function wireStandardRelationships(
     const motherName = p.motherIdx !== undefined ? persons[p.motherIdx]?.rawName : undefined;
     const parentsLabel = [fatherName, motherName].filter(Boolean).join(' & ');
     const child = persons.find((c) => c.fatherIdx === p.index || c.motherIdx === p.index);
+    p.childBirthDate = child?.birthDate;
     const firstSpouseIdx = p.spouseIdxs[0];
     const spouseName = firstSpouseIdx !== undefined ? persons[firstSpouseIdx]?.rawName : undefined;
 
@@ -648,6 +652,25 @@ function parseOpenArchivesRecord(
   };
 }
 
+/** These surnames are search hints only. The document still names the child by given names. */
+function childSurnames(father: ExtractedPerson, gender: string | undefined) {
+  const names = new Set<string>();
+  if (father.lastName) names.add(father.lastName);
+  const first = father.firstName?.split(/\s+/u, 1)[0];
+  if (first && (gender === 'Man' || gender === 'Kvinna')) {
+    const stem =
+      new Map([
+        ['ola', 'Ol'],
+        ['swen', 'Sven'],
+        ['pehr', 'Per'],
+      ]).get(first.toLowerCase()) ?? first;
+    names.add(
+      `${stem}${stem.toLowerCase().endsWith('s') ? '' : 's'}${gender === 'Man' ? 'son' : 'dotter'}`,
+    );
+  }
+  return [...names];
+}
+
 function parseRiksarkivetRecord(
   record: Extract<Awaited<ReturnType<typeof readRegisterRecord>>, { found: true }>,
 ): ParsedRecord {
@@ -671,6 +694,7 @@ function parseRiksarkivetRecord(
     residence?: string;
     birth_place?: string;
     birth_date_or_age?: string;
+    gender?: { value?: string };
   }>;
 
   const persons: ExtractedPerson[] = rawPersons.map((p, index) => {
@@ -678,9 +702,20 @@ function parseRiksarkivetRecord(
     const isProse = isBaptismWitnessProseRole(roleRaw);
     const isWitnessOnly = isProse || isWitnessOrOfficialRole(roleRaw);
     const role = classifyRole(roleRaw);
+    const givenOnly =
+      role === 'child' &&
+      p.name &&
+      !p.name.includes(',') &&
+      !/\s\p{L}+(?:son|sen|dotter|datter)$/iu.test(p.name.trim());
     const { firstName, lastName, comparable } = isProse
       ? {}
-      : splitNameForSearch(undefined, p.name);
+      : givenOnly
+        ? {
+            firstName: p.name?.trim(),
+            lastName: undefined,
+            comparable: buildStructuredName({ first: p.name }),
+          }
+        : splitNameForSearch(undefined, p.name);
 
     let birthDate: ComparableDate | undefined;
     let age: string | undefined;
@@ -697,11 +732,6 @@ function parseRiksarkivetRecord(
       }
     }
     if (!birthDate && eventKind === 'birth' && role === 'child') birthDate = eventDate;
-    const birthPlace =
-      p.birth_place ??
-      ((eventKind === 'birth' || eventKind === 'baptism') && role === 'child'
-        ? eventPlace
-        : undefined);
 
     return {
       index,
@@ -715,7 +745,7 @@ function parseRiksarkivetRecord(
       isWitnessOnly,
       isBaptismWitnessProse: isProse,
       birthDate,
-      birthPlace,
+      birthPlace: p.birth_place,
       age,
       occupation: p.occupation,
       residence: p.residence,
@@ -724,6 +754,22 @@ function parseRiksarkivetRecord(
   });
 
   wireStandardRelationships(persons, eventKind);
+
+  for (const child of persons) {
+    if (child.role !== 'child' || child.lastName || child.fatherIdx === undefined) continue;
+    const father = persons[child.fatherIdx];
+    if (!father) continue;
+    const surname = father.lastName?.replace(/\bd\.\s*[yäg]\.$/iu, '').trim() || undefined;
+    if (surname !== father.lastName) {
+      father.lastName = surname;
+      father.name = buildStructuredName({
+        first: father.firstName,
+        surnames: [surname],
+        raw: father.rawName,
+      });
+    }
+    child.searchSurnames = childSurnames(father, rawPersons[child.index]?.gender?.value);
+  }
 
   return {
     source: 'riksarkivet',
@@ -819,6 +865,27 @@ async function searchWikiTreeForPerson(
   notices: Set<string>,
   signal: AbortSignal,
 ): Promise<{ candidates: RawCandidate[]; hasMore: boolean; retriedWithoutParents: boolean }> {
+  if (person.searchSurnames?.length) {
+    const variants = await Promise.all(
+      person.searchSurnames.map((lastName) =>
+        searchWikiTreeForPerson(
+          { ...person, lastName, searchSurnames: undefined },
+          allPersons,
+          fetchLimit,
+          withholdLiving,
+          notices,
+          signal,
+        ),
+      ),
+    );
+    const byId = new Map(variants.flatMap((v) => v.candidates).map((c) => [c.id, c]));
+    if (byId.size)
+      return {
+        candidates: [...byId.values()],
+        hasMore: variants.some((v) => v.hasMore),
+        retriedWithoutParents: variants.some((v) => v.retriedWithoutParents),
+      };
+  }
   const hasParents =
     (person.fatherIdx !== undefined &&
       Boolean(allPersons[person.fatherIdx]?.firstName || allPersons[person.fatherIdx]?.lastName)) ||
@@ -986,7 +1053,20 @@ function buildConnectedFamilies(
 }
 
 /** Match the people named in an archival record to visible WikiTree profiles. */
-export async function matchProfiles(
+export function matchProfiles(
+  input: MatchProfilesInput,
+  callerSignal: AbortSignal,
+): Promise<MatchProfilesOutput> {
+  return withCallDeadline(
+    callerSignal,
+    55_000,
+    'The archive read and profile comparisons reached their shared deadline.',
+    { reason: 'upstream_timeout', recovery: unavailableHint },
+    (signal) => matchRecordPeople(input, signal),
+  );
+}
+
+async function matchRecordPeople(
   input: MatchProfilesInput,
   callerSignal: AbortSignal,
 ): Promise<MatchProfilesOutput> {
@@ -1128,6 +1208,11 @@ export async function matchProfiles(
             deadline,
           );
           const recordFacts: RecordPersonFacts = {
+            source:
+              parsed.source === 'riksarkivet'
+                ? (parsed.eventKind === 'birth' ? seBirths : seMarriages).descriptor
+                : undefined,
+            childBirthDate: person.childBirthDate,
             name: person.name,
             role: person.role,
             roleRaw: person.roleRaw,

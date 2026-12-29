@@ -14,6 +14,7 @@ import {
   resolveRecordPlace,
   searchRecords,
 } from './search-records.js';
+import { selectRecordSources } from './select-record-sources.js';
 import { unavailableHint, withCallDeadline } from './upstream.js';
 
 export interface PersonQuery {
@@ -113,9 +114,6 @@ async function available<T>(
   }
 }
 
-const matchesCountry = (s: SourceDescriptor, country: string) =>
-  s.country.some((code) => code.toUpperCase() === country.toUpperCase());
-
 function recordLookup(q: PersonQuery, s: SourceDescriptor, limit: number): RecordQuery {
   const { window, sparseBirthYears } = recordSource(s.id);
   const query: RecordQuery = {
@@ -194,51 +192,19 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
 
   const requestedKinds = q.kinds ? [...new Set(q.kinds)] : undefined;
   const requestedSources = q.sources ? [...new Set(q.sources)] : undefined;
-  const kindSet = requestedKinds ? new Set(requestedKinds) : undefined;
-  const sourceSet = requestedSources ? new Set(requestedSources) : undefined;
-  const filtered = kindSet !== undefined || sourceSet !== undefined;
+  const filtered = requestedKinds !== undefined || requestedSources !== undefined;
   const hasExplicitEventYears = q.year_from !== undefined || q.year_to !== undefined;
-
-  if (requestedSources) {
-    const conflicts: string[] = [];
-    for (const id of requestedSources) {
-      if (id === profileSource.id) {
-        if (kindSet) conflicts.push(`${id} (excluded by kinds)`);
-        continue;
-      }
-      const registered = recordSource(id);
-      const reasons: string[] = [];
-      if (kindSet && !kindSet.has(registered.group)) reasons.push(`kind ${registered.group}`);
-      if (q.country && !matchesCountry(registered.descriptor, q.country))
-        reasons.push(`country ${registered.descriptor.country.join('/')}`);
-      if (reasons.length) conflicts.push(`${id} (${reasons.join(', ')})`);
-    }
-    if (conflicts.length)
-      throw invalidParams(
-        `Requested sources conflict with the other filters: ${conflicts.join('; ')}.`,
-        { reason: 'conflicting_filters' },
-      );
-  }
+  const { records: candidateRecords, notices } = selectRecordSources(q);
 
   const query = {
     ...q,
     ...(requestedKinds && { kinds: requestedKinds }),
     ...(requestedSources && { sources: requestedSources }),
   };
-
   const includeWikiTree =
-    kindSet === undefined && (sourceSet === undefined || sourceSet.has(profileSource.id));
+    !requestedKinds && (!requestedSources || requestedSources.includes(profileSource.id));
 
-  const candidateRecords = filtered
-    ? recordSources.filter(
-        (s) =>
-          (!sourceSet || sourceSet.has(s.id)) &&
-          (!kindSet || kindSet.has(recordSource(s.id).group)) &&
-          (!q.country || matchesCountry(s, q.country)),
-      )
-    : recordSources;
-
-  if (filtered && !includeWikiTree && candidateRecords.length === 0) {
+  if (!includeWikiTree && candidateRecords.length === 0) {
     return {
       query,
       profiles: {
@@ -248,20 +214,13 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
       },
       records: [],
       has_more: false,
-      notices: [
-        `No record source matches country ${q.country?.toUpperCase() ?? 'any'} with kinds ${(requestedKinds ?? []).join(', ')}. Consult genealogy_list_reference with topic=sources or relax country or kinds.`,
-      ],
+      notices,
     };
   }
 
   // Evaluate pre-I/O skips before choosing the dynamic per-source limit cap.
   const plans: PlannedRecord[] = candidateRecords.map((s) => {
     const input = recordLookup(q, s, q.limit);
-    if (q.country && !matchesCountry(s, q.country))
-      return {
-        kind: 'skipped',
-        outcome: { source: s.id, status: 'skipped' as const, reason: 'country_outside_coverage' },
-      };
     const exclusion = recordYearExclusion(s, {
       year_from: hasExplicitEventYears ? input.year_from : (input.year_from ?? q.birth_year),
       year_to: hasExplicitEventYears ? input.year_to : (input.year_to ?? q.death_year),
@@ -412,14 +371,14 @@ export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
   );
   try {
     const [profiles, records] = await Promise.all([profile, indexes]);
+    if (clampedTo !== undefined)
+      notices.push(`The requested limit was capped at ${clampedTo} matches per source.`);
     return {
       query,
       profiles,
       records,
       has_more: [profiles, ...records].some((outcome) => 'has_more' in outcome && outcome.has_more),
-      ...(clampedTo !== undefined && {
-        notices: [`The requested limit was capped at ${clampedTo} matches per source.`],
-      }),
+      ...(notices.length && { notices }),
     };
   } finally {
     abandon.abort();

@@ -598,7 +598,8 @@ it('handles Swedish riksarkivet entries: splits Surname, Given, searches surname
   const childSearch = requests.find(
     (r) => r.hostname === 'api.wikitree.com' && r.searchParams.FirstName === 'Anna',
   );
-  expect(childSearch?.searchParams.LastName).toBeUndefined();
+  // No recorded gender, so only the father's fixed surname is available.
+  expect(childSearch?.searchParams.LastName).toBe('Trulsson');
   expect(childSearch?.searchParams).toMatchObject({
     FirstName: 'Anna',
     BirthDate: '1850',
@@ -649,6 +650,172 @@ it('handles Swedish riksarkivet entries: splits Surname, Given, searches surname
   });
   expect(requests.slice(countBefore1942).some((r) => r.hostname === 'api.wikitree.com')).toBe(
     false,
+  );
+});
+
+it.each([
+  ['Hans', 'Man', 'Hansson'],
+  ['Per', 'Kvinna', 'Persdotter'],
+  ['Ola', 'Man', 'Olsson'],
+  ['Swen', 'Man', 'Svensson'],
+  ['Nils', 'Man', 'Nilsson'],
+])(
+  'searches each surname separately and merges candidates for the child of %s (%s)',
+  async (first, gender, patronymic) => {
+    const { requests } = stubFetchByHost((url) => {
+      if (url.hostname === 'data.riksarkivet.se')
+        return {
+          type: 'BirthRecord',
+          date: '1877-09-29',
+          childsName: 'Nils Christian',
+          fathersName: `Jönsson d. y., ${first}`,
+          gender,
+        };
+      const q = url.searchParams;
+      const matches =
+        q.get('FirstName') === 'Nils Christian' &&
+        (!q.has('fatherFirstName') || q.get('LastName') === 'Jönsson')
+          ? [
+              {
+                Id: 123,
+                Name: 'Jönsson-123',
+                Privacy: 60,
+                IsLiving: 0,
+                FirstName: 'Nils Christian',
+                LastNameAtBirth: 'Jönsson',
+                BirthDate: '1877-09-29',
+              },
+            ]
+          : q.get('FirstName') === first
+            ? [
+                {
+                  Id: 456,
+                  Name: 'Jönsson-456',
+                  Privacy: 60,
+                  IsLiving: 0,
+                  FirstName: first,
+                  LastNameAtBirth: 'Jönsson',
+                },
+              ]
+            : [];
+      return [{ status: 0, start: 0, limit: 10, total: matches.length, matches }];
+    });
+    const res = await runToolContract(matchProfilesTool, { record_id: 'riksarkivet:Child' });
+    expectParity(res);
+    const child = matchProfilesTool.output
+      .parse(res.structuredContent)
+      .persons?.find((p) => p.role === 'child');
+    expect(child?.candidates.map((c) => c.id)).toEqual([123]);
+    expect(child?.candidates[0]?.comparison).toContainEqual(
+      expect.objectContaining({ field: 'name', status: 'agrees', record: 'Nils Christian' }),
+    );
+    const father = matchProfilesTool.output
+      .parse(res.structuredContent)
+      .persons?.find((p) => p.role === 'father');
+    expect(father?.candidates[0]?.comparison).toContainEqual(
+      expect.objectContaining({
+        field: 'name',
+        status: 'agrees',
+        record: `Jönsson d. y., ${first}`,
+      }),
+    );
+    const calls = requests.filter((r) => r.searchParams.FirstName === 'Nils Christian');
+    expect(calls.map((r) => r.searchParams.LastName).sort()).toEqual(
+      [patronymic, patronymic, 'Jönsson'].sort(),
+    );
+    expect(
+      calls.find((r) => r.searchParams.LastName === patronymic)?.searchParams.fatherLastName,
+    ).toBe('Jönsson');
+  },
+);
+
+it('recognizes a reordered parish when reading a Swedish birth for matching', async () => {
+  stubFetchByHost((url) => {
+    if (url.hostname === 'data.riksarkivet.se')
+      return {
+        type: 'BirthRecord',
+        date: '1877-09-29',
+        childsName: 'Nils Christian',
+        parish: 'Malmö Caroli',
+      };
+    return [
+      {
+        status: 0,
+        start: 0,
+        limit: 10,
+        total: 1,
+        matches: [
+          {
+            Id: 123,
+            Name: 'Olsson-2065',
+            Privacy: 60,
+            IsLiving: 0,
+            FirstName: 'Nils Christian',
+            LastNameAtBirth: 'Olsson',
+            BirthDate: '1877-09-29',
+            BirthLocation: 'Caroli Församling, Malmö, Skåne, Sweden',
+          },
+        ],
+      },
+    ];
+  });
+  const res = await runToolContract(matchProfilesTool, { record_id: 'riksarkivet:Child' });
+  expectParity(res);
+  expect(res.structuredContent).toMatchObject({
+    persons: [{ candidates: [{ conflicts_count: 0, agrees_count: 3 }] }],
+  });
+});
+
+it('falls back to all given names only after exhausting Swedish surname variants', async () => {
+  const { requests } = stubFetchByHost((url) =>
+    url.hostname === 'data.riksarkivet.se'
+      ? {
+          type: 'BirthRecord',
+          date: '1877-09-29',
+          childsName: 'Anna Maria',
+          fathersName: 'Jönsson, Per',
+          gender: 'Kvinna',
+        }
+      : [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }],
+  );
+  const res = await runToolContract(matchProfilesTool, { record_id: 'riksarkivet:Child' });
+  expectParity(res);
+  const searches = requests
+    .filter((r) => r.searchParams.FirstName === 'Anna Maria')
+    .map((r) => r.searchParams.LastName);
+  expect(searches.slice(0, 4).sort()).toEqual(['Jönsson', 'Jönsson', 'Persdotter', 'Persdotter']);
+  expect(searches.slice(4)).toEqual([undefined, undefined]);
+});
+
+it('tests the corresponding spouse’s birth interval when a parent predeceased the marriage', async () => {
+  stubFetchByHost((url) => {
+    if (url.hostname === 'api.openarchieven.nl') return hgaMarriage1851;
+    const matches =
+      url.searchParams.get('FirstName') === 'Vincent'
+        ? [
+            {
+              Id: 123,
+              Name: 'Van_Gogh-80',
+              Privacy: 60,
+              IsLiving: 0,
+              FirstName: 'Vincent',
+              LastNameAtBirth: 'van Gogh',
+              BirthDate: '1674-09-26',
+              DeathDate: '1746-01-22',
+            },
+          ]
+        : [];
+    return [{ status: 0, start: 0, limit: 10, total: matches.length, matches }];
+  });
+  const res = await runToolContract(matchProfilesTool, {
+    record_id: 'hga:0919CF97-E4A2-4560-A9A8-348F5F222041',
+  });
+  expectParity(res);
+  const parent = matchProfilesTool.output
+    .parse(res.structuredContent)
+    .persons?.find((p) => p.role === 'Vader van de bruidegom');
+  expect(parent?.candidates[0]?.comparison).toContainEqual(
+    expect.objectContaining({ field: 'lifespan', status: 'conflicts' }),
   );
 });
 

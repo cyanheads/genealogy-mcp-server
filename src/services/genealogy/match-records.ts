@@ -5,7 +5,9 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
-import { readArchiveRecord } from '../open-archives/read-record.js';
+import { archiveLinkKey } from '../open-archives/archive-link-key.js';
+import { birthYearRecords } from '../open-archives/birth-year-records.js';
+import { type ArchiveRecord, readArchiveRecord } from '../open-archives/read-record.js';
 import { getProfiles } from '../wikitree/get-profiles.js';
 import { profileKeySchema } from '../wikitree/profile.js';
 import { readFamily } from '../wikitree/read-family.js';
@@ -22,6 +24,7 @@ import {
   type ComparableName,
   classifyEventKind,
   classifyRole,
+  compareNames,
   compareRecordMatches,
   compareSubjectWithRecord,
   dateSortKey,
@@ -43,6 +46,7 @@ import { foldSurname, foldWords } from './name-folding.js';
 import {
   type GenealogyDate,
   type GenealogyRecord,
+  type RecordPage,
   type RecordQuery,
   recordGroups,
   type SourceDescriptor,
@@ -55,6 +59,7 @@ import {
   recordYearExclusion,
   searchRecords,
 } from './search-records.js';
+import { selectRecordSources } from './select-record-sources.js';
 import { blankAsUnset, optionalText, pageLimit } from './tool-fields.js';
 import { unavailableHint, withCallDeadline } from './upstream.js';
 
@@ -63,11 +68,13 @@ export const matchRecordsMaxLimit = 100;
 export const matchRecordsMaxSurnames = 3;
 export const matchRecordsMaxPairedQueries = 3;
 export const matchRecordsMaxDetailReads = 10;
+export const matchRecordsMaxBirthYearReads = 20;
 
 const matchRecordsDeadlineMs = 55_000;
+/** Optional lookups stop here, which leaves time to return what the ordinary searches found. */
+const optionalLookupsDeadlineMs = 40_000;
 const yearTolerance = 2;
 const earliestMarriageAge = 12;
-const perQuerySearchLimit = 25;
 
 const recordSourceIds = recordSources.map((s) => s.id) as [string, ...string[]];
 
@@ -211,7 +218,13 @@ const sourceAccountingSchema = z
       .int()
       .nonnegative()
       .describe('Returned matches backed by at least one copy from this source.'),
-    total: z.int().nonnegative().optional().describe('Reported upstream hit total when available.'),
+    total: z
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Largest reported name-query count or number of distinct records compared, whichever is greater. Overlapping searches have no exact combined total.',
+      ),
     notices: z
       .array(z.string())
       .optional()
@@ -251,7 +264,7 @@ export const matchRecordsOutput = z.object({
   truncated: z
     .boolean()
     .optional()
-    .describe('Whether additional grouped matches were omitted by limit.'),
+    .describe('Whether any query left rows unread or limit omitted grouped matches.'),
   matches: z
     .array(matchEntrySchema)
     .optional()
@@ -310,29 +323,12 @@ export function extractBiographyCitations(biography: string): BiographyCitations
     urls.add(normalizeCitationUrl(cleaned));
     const parsed = URL.parse(cleaned);
     if (!parsed) continue;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'openarchieven.nl' ||
-      host === 'www.openarchieven.nl' ||
-      host === 'openarchieven.be' ||
-      host === 'www.openarchieven.be' ||
-      host === 'openarchieven.eu' ||
-      host === 'www.openarchieven.eu'
+    const key = archiveLinkKey(parsed);
+    if (key) oaIds.add(key.toLowerCase());
+    else if (
+      parsed.hostname === 'data.riksarkivet.se' &&
+      parsed.pathname.startsWith('/register/')
     ) {
-      const pathId = parsed.pathname
-        .slice(1)
-        .replace(/\/+$/u, '')
-        .replace(/\/(?:nl|en|de|fr)$/iu, '');
-      const idMatch = /^([a-z0-9_-]+):([a-z0-9._~-]+)$/iu.exec(pathId);
-      if (idMatch?.[1] && idMatch[2]) oaIds.add(`${idMatch[1]}:${idMatch[2]}`.toLowerCase());
-    } else if (
-      (host === 'openarch.nl' || host === 'www.openarch.nl') &&
-      parsed.pathname.toLowerCase() === '/show.php'
-    ) {
-      const archive = parsed.searchParams.get('archive')?.trim();
-      const identifier = parsed.searchParams.get('identifier')?.trim();
-      if (archive && identifier) oaIds.add(`${archive}:${identifier}`.toLowerCase());
-    } else if (host === 'data.riksarkivet.se' && parsed.pathname.startsWith('/register/')) {
       const id = parsed.pathname.slice('/register/'.length).replace(/\/+$/u, '');
       if (/^[A-Za-z0-9]+$/u.test(id)) raIds.add(id);
     }
@@ -387,6 +383,7 @@ function isRecordCited(
 }
 
 interface ResolvedSubject {
+  alternateGiven?: string[] | undefined;
   biographyCitations?: BiographyCitations | undefined;
   birthDate?: ComparableDate | undefined;
   birthPlace?: string | undefined;
@@ -506,6 +503,7 @@ function buildPersonSubject(person: NonNullable<MatchRecordsInput['person']>): R
       deathPlace: person.death_place,
       father,
       mother,
+      children: person.children?.flatMap((child) => parseFlatName(child) ?? []),
       spouses: spouses.length ? spouses : undefined,
     },
   };
@@ -537,11 +535,15 @@ async function loadWikiTreeSubject(
       .filter(Boolean)
       .join(' ')
       .trim() || undefined;
+  const alternateGiven = [
+    profile.names.preferred,
+    ...splitNameList(profile.names.nicknames),
+  ].filter((n): n is string => Boolean(n));
   const name = buildStructuredName({
     first: profile.names.given || profile.names.preferred,
     middle: profile.names.middle,
     surnames,
-    preferred: [profile.names.preferred, ...splitNameList(profile.names.nicknames)],
+    preferred: alternateGiven,
     raw: profile.name,
   });
   const birthDate = parseComparableDate(
@@ -563,6 +565,7 @@ async function loadWikiTreeSubject(
 
   return {
     isIdMode: true,
+    alternateGiven,
     id: profile.id,
     wikitreeId: profile.wikitree_id,
     url: profile.url,
@@ -583,6 +586,9 @@ async function loadWikiTreeSubject(
       deathPlace: profile.death_location,
       father: fatherRow ? summaryToComparableName(fatherRow) : undefined,
       mother: motherRow ? summaryToComparableName(motherRow) : undefined,
+      children: family.people.flatMap((p) =>
+        p.roles.includes('child') ? (summaryToComparableName(p) ?? []) : [],
+      ),
       spouses: spouseRows
         .map((s) => summaryToComparableName(s))
         .filter((s): s is ComparableName => Boolean(s)),
@@ -604,7 +610,6 @@ interface InternalMatch {
   eventPlace?: string | undefined;
   hasFullDetail: boolean;
   institution?: string | undefined;
-  links: string[];
   personName?: string | undefined;
   recordId?: string | undefined;
   recordType: string;
@@ -614,6 +619,21 @@ interface InternalMatch {
   url?: string | undefined;
 }
 
+type EvidenceCounts = Pick<InternalMatch, 'conflictsCount' | 'agreesCount'>;
+
+function compareEvidence(a: EvidenceCounts, b: EvidenceCounts) {
+  return a.conflictsCount - b.conflictsCount || b.agreesCount - a.agreesCount;
+}
+
+/** Whether one person on a record fits better than another. A witness loses a tie to a family member. */
+function closerPerson(
+  a: EvidenceCounts & { role: CanonicalRole },
+  b: EvidenceCounts & { role: CanonicalRole },
+) {
+  const evidence = compareEvidence(a, b);
+  return evidence < 0 || (evidence === 0 && b.role === 'witness' && a.role !== 'witness');
+}
+
 interface SourceRunResult {
   matches: InternalMatch[];
   notices?: string[] | undefined;
@@ -621,10 +641,8 @@ interface SourceRunResult {
   source: string;
   status: 'ok' | 'unavailable' | 'skipped';
   total?: number | undefined;
+  truncated?: boolean;
 }
-
-const matchesCountry = (s: SourceDescriptor, country: string) =>
-  s.country.some((code) => code.toUpperCase() === country.toUpperCase());
 
 function classifySourceFailure(
   error: unknown,
@@ -685,6 +703,22 @@ function openArchivesNameFromParts(
   return parseFlatName(fallbackName);
 }
 
+function relatedChild<T extends { role: CanonicalRole }>(role: CanonicalRole, people: T[]) {
+  switch (role) {
+    case 'father_of_bride':
+    case 'mother_of_bride':
+      return people.find((p) => p.role === 'bride');
+    case 'father_of_groom':
+    case 'mother_of_groom':
+      return people.find((p) => p.role === 'groom');
+    case 'father':
+    case 'mother':
+      return people.find((p) => p.role === 'child' || p.role === 'deceased');
+    default:
+      return;
+  }
+}
+
 interface ArchivePersonInfo {
   age?: string | undefined;
   birthDate?: ComparableDate | undefined;
@@ -699,17 +733,17 @@ interface ArchivePersonInfo {
 
 function extractArchiveFamilyContext(
   persons: ArchivePersonInfo[],
-  relations: Record<string, unknown>[],
+  byId: ReadonlyMap<string, ArchivePersonInfo>,
+  relations: ArchiveRecord['relations'],
   target: ArchivePersonInfo,
   eventKind: CanonicalEventKind,
 ): {
+  child?: ArchivePersonInfo | undefined;
   father?: ComparableName | undefined;
   mother?: ComparableName | undefined;
   spouse?: ComparableName | undefined;
 } {
-  const byId = new Map<string, ArchivePersonInfo>();
-  for (const p of persons) if (p.id) byId.set(p.id, p);
-
+  let child = relatedChild(target.role, persons);
   let father: ComparableName | undefined;
   let mother: ComparableName | undefined;
   let spouse: ComparableName | undefined;
@@ -751,60 +785,38 @@ function extractArchiveFamilyContext(
       const other = byId.get(firstRef === target.id ? (secondRef ?? '') : (firstRef ?? ''));
       if (!other?.name) continue;
       const roleKind = classifyRole(relType);
+      if ((roleKind === 'father' || roleKind === 'mother') && firstRef === target.id) child = other;
       if (roleKind === 'spouse' && !spouse) spouse = other.name;
       else if (roleKind === 'father' && secondRef === target.id && !father) father = other.name;
       else if (roleKind === 'mother' && secondRef === target.id && !mother) mother = other.name;
     }
   }
 
-  return { father, mother, spouse };
+  return { father, mother, spouse, child };
 }
 
 function compareOpenArchivesFullRecord(
   subject: ResolvedSubject,
-  full: Awaited<ReturnType<typeof readArchiveRecord>>,
-  hit: GenealogyRecord,
-): InternalMatch {
-  const sourceMetadata =
-    full.citation && typeof full.citation === 'object'
-      ? (full.citation.source_metadata as Record<string, unknown> | undefined)
-      : undefined;
-  const eventObj = full.event as
-    | {
-        type?: { value?: string; label_en?: string };
-        date?: { raw: string; year?: number; month?: number; day?: number; status?: string };
-        place?: unknown;
-      }
-    | undefined;
+  full: ArchiveRecord,
+  evidence: { hit: GenealogyRecord; roles: Map<string, string> } | { surnames: Set<string> },
+): InternalMatch | undefined {
+  const hit = 'hit' in evidence ? evidence.hit : undefined;
+  const { citation, event } = full;
   const recordType =
-    eventObj?.type?.value ??
-    (full.citation?.type as { value?: string } | undefined)?.value ??
-    hit.record_type;
+    event?.type?.value ?? citation.type?.value ?? hit?.record_type ?? 'archival record';
   const eventKind = classifyEventKind(recordType);
-  const eventDate = parseComparableDate(eventObj?.date) ?? parseComparableDate(hit.event_date);
-  const directEventPlace = extractArchivePlace(eventObj?.place);
-  const sourcePlace = extractArchivePlace(sourceMetadata?.SourcePlace);
-  const eventPlace = directEventPlace ?? sourcePlace ?? hit.event_place;
+  const eventDate = parseComparableDate(event?.date) ?? parseComparableDate(hit?.event_date);
+  const directEventPlace = extractArchivePlace(event?.place);
+  const sourcePlace = extractArchivePlace(citation.source_metadata.SourcePlace);
+  const eventPlace = directEventPlace ?? sourcePlace ?? hit?.event_place;
   const eventPlaceNote =
     !directEventPlace && sourcePlace
       ? 'Place read from SourcePlace because EventPlace was omitted.'
       : undefined;
 
-  const fullPersons = (full.persons ?? []) as Array<{
-    id?: string;
-    name?: string;
-    name_parts?: unknown;
-    roles?: Array<{ value: string; label_en?: string }>;
-    age?: string;
-    profession?: string;
-    residence?: string;
-    birth_date?: { raw: string; year?: number; month?: number; day?: number; status?: string };
-    birth_place?: unknown;
-  }>;
-  const relations = ((full.relations ?? []) as Record<string, unknown>[]).filter(Boolean);
-
-  const parsedPersons: ArchivePersonInfo[] = fullPersons.map((p) => {
-    const roleRaw = p.roles?.[0]?.value;
+  const parsedPersons: ArchivePersonInfo[] = full.persons.map((p) => {
+    const roleRaw =
+      p.roles[0]?.value ?? (p.id && 'roles' in evidence ? evidence.roles.get(p.id) : undefined);
     const directBirth = parseComparableDate(p.birth_date);
     const ageYears = parseAgeYears(p.age);
     const derivedBirth =
@@ -823,16 +835,63 @@ function compareOpenArchivesFullRecord(
     };
   });
 
-  // Evaluate each person in the full record and pick the best match for the subject.
+  let candidates = parsedPersons;
+  if ('roles' in evidence) {
+    const identified = parsedPersons.filter((p) => p.id && evidence.roles.has(p.id));
+    if (identified.length) {
+      // The archive matches name words in any position, so a row for Addo Jan de Boer can lead to a
+      // record that also names Jan de Boer.
+      const namesakes = parsedPersons.filter(
+        (p) =>
+          p.name?.given.length &&
+          p.name.surnames.length &&
+          compareNames('name', subject.facts.name, p.name)?.status === 'agrees',
+      );
+      candidates =
+        namesakes.length && !identified.some((p) => namesakes.includes(p)) ? namesakes : identified;
+    }
+  } else {
+    // A birth-year link identifies a document only. Neither a date nor a relative alone identifies its subject.
+    const searched = buildStructuredName({
+      first: subject.searchGiven,
+      surnames: [...evidence.surnames],
+    });
+    candidates = parsedPersons.filter(
+      (p) =>
+        p.name?.given.length &&
+        p.name.surnames.length &&
+        compareNames('name', searched, p.name)?.status === 'agrees',
+    );
+    if (!candidates.length) return;
+    const sameYear = candidates.filter(
+      (p) =>
+        (p.birthDate?.year ??
+          (eventKind === 'birth' && p.role === 'child' ? eventDate?.year : undefined)) ===
+        subject.birthDate?.year,
+    );
+    if (sameYear.length) candidates = sameYear;
+  }
   let best:
     | {
         person: ArchivePersonInfo;
         outcome: ReturnType<typeof compareSubjectWithRecord>;
       }
     | undefined;
-  for (const person of parsedPersons) {
-    const familyCtx = extractArchiveFamilyContext(parsedPersons, relations, person, eventKind);
+  const byId = new Map<string, ArchivePersonInfo>();
+  for (const p of parsedPersons) if (p.id) byId.set(p.id, p);
+  const source = recordSource('openarchieven').descriptor;
+  for (const person of candidates) {
+    const familyCtx = extractArchiveFamilyContext(
+      parsedPersons,
+      byId,
+      full.relations,
+      person,
+      eventKind,
+    );
     const facts: RecordPersonFacts = {
+      source,
+      child: familyCtx.child?.name,
+      childBirthDate: familyCtx.child?.birthDate,
       name: person.name,
       role: person.role,
       roleRaw: person.roleRaw,
@@ -852,31 +911,19 @@ function compareOpenArchivesFullRecord(
     const outcome = compareSubjectWithRecord(subject.facts, facts);
     if (
       !best ||
-      outcome.conflictsCount < best.outcome.conflictsCount ||
-      (outcome.conflictsCount === best.outcome.conflictsCount &&
-        outcome.agreesCount > best.outcome.agreesCount)
+      closerPerson({ ...outcome, role: person.role }, { ...best.outcome, role: best.person.role })
     ) {
       best = { person, outcome };
     }
   }
 
-  const citation = full.citation as
-    | {
-        institution?: unknown;
-        document_number?: string;
-        scan_url?: string;
-        links?: string[];
-      }
-    | undefined;
   const institution =
-    (typeof citation?.institution === 'string' && citation.institution) ||
-    (typeof hit.details.institution === 'string' ? hit.details.institution : undefined) ||
-    (typeof hit.details.archive === 'string' ? hit.details.archive : undefined);
+    (typeof citation.institution === 'string' && citation.institution) ||
+    (typeof hit?.details.institution === 'string' ? hit.details.institution : undefined) ||
+    (typeof hit?.details.archive === 'string' ? hit.details.archive : undefined);
   const archiveCode =
     full.record_id.split(':')[0]?.toLowerCase() ??
-    (typeof hit.details.archive_code === 'string' ? hit.details.archive_code.toLowerCase() : '');
-  const links = Array.isArray(citation?.links) ? citation.links : [];
-  const scanUrl = typeof citation?.scan_url === 'string' ? citation.scan_url : undefined;
+    (typeof hit?.details.archive_code === 'string' ? hit.details.archive_code.toLowerCase() : '');
   const outcome = best?.outcome ?? { comparison: [], adds: [], agreesCount: 0, conflictsCount: 0 };
 
   return {
@@ -885,21 +932,20 @@ function compareOpenArchivesFullRecord(
     recordId: full.record_id,
     recordType,
     role: best?.person.roleRaw,
-    personName: best?.person.name?.raw ?? hit.persons[0]?.name,
+    personName: best?.person.name?.raw ?? hit?.persons[0]?.name,
     eventDate,
     eventKind,
     eventPlace,
     institution,
-    documentNumber: citation?.document_number,
-    url: full.url ?? hit.url,
-    scanUrl,
-    links,
+    documentNumber: citation.document_number,
+    url: full.url,
+    scanUrl: citation.scan_url,
     alreadyCited: subject.biographyCitations
       ? isRecordCited(subject.biographyCitations, {
           record_id: full.record_id,
-          url: full.url ?? hit.url,
-          scan_url: scanUrl,
-          links,
+          url: full.url,
+          scan_url: citation.scan_url,
+          links: citation.links,
         })
       : undefined,
     agreesCount: outcome.agreesCount,
@@ -991,7 +1037,10 @@ function compareIndexRow(
   const eventDate = parseComparableDate(row.event_date);
   const parsedPersons = row.persons.map((p, index) => ({
     index,
-    name: parseFlatName(p.name),
+    name:
+      sourceDesc.id === 'se_births' && p.role === 'child' && !p.name.includes(',')
+        ? buildStructuredName({ first: p.name })
+        : parseFlatName(p.name),
     role: classifyRole(p.role),
     roleRaw: p.role,
   }));
@@ -1038,8 +1087,11 @@ function compareIndexRow(
       }
     | undefined;
 
-  const candidates = parsedPersons.length
-    ? parsedPersons
+  // The Swedish birth query always targets the child. The father is a surname search hint only.
+  const searched =
+    sourceDesc.id === 'se_births' ? parsedPersons.filter((p) => p.role === 'child') : parsedPersons;
+  const candidates = searched.length
+    ? searched
     : [{ index: 0, name: undefined, role: 'other' as CanonicalRole, roleRaw: undefined }];
 
   for (const person of candidates) {
@@ -1149,7 +1201,11 @@ function compareIndexRow(
         ? rowDeathPlace
         : undefined;
 
+    const child = relatedChild(effectiveRole, parsedPersons);
     const facts: RecordPersonFacts = {
+      source: sourceDesc,
+      child: child?.name,
+      childBirthDate: child?.role === 'deceased' ? derivedBirth : undefined,
       name: person.name,
       role: effectiveRole,
       roleRaw: person.roleRaw,
@@ -1170,12 +1226,7 @@ function compareIndexRow(
       residence: isRowPrincipal ? detailString('residence') : undefined,
     };
     const outcome = compareSubjectWithRecord(subject.facts, facts);
-    if (
-      !best ||
-      outcome.conflictsCount < best.outcome.conflictsCount ||
-      (outcome.conflictsCount === best.outcome.conflictsCount &&
-        outcome.agreesCount > best.outcome.agreesCount)
-    ) {
+    if (!best || compareEvidence(outcome, best.outcome) < 0) {
       best = { person, outcome };
     }
   }
@@ -1209,7 +1260,6 @@ function compareIndexRow(
     documentNumber,
     url: row.url,
     scanUrl,
-    links: scanUrl ? [scanUrl] : [],
     alreadyCited: subject.biographyCitations
       ? isRecordCited(subject.biographyCitations, {
           record_id: row.record_id,
@@ -1274,33 +1324,58 @@ function buildSourceYearWindow(
   return out;
 }
 
+/** Page omissions occur before grouping and may be hidden by overlapping queries. */
+function pageCutoff(page: RecordPage, query: RecordQuery, undated = false) {
+  if (!page.has_more && page.records.length >= page.total) return;
+  if (undated && page.records.some((row) => row.event_date?.year !== undefined)) return;
+  const next = JSON.stringify({ ...query, offset: page.next_offset ?? page.records.length });
+  return `Read ${page.records.length} of ${page.total} rows.${undated ? ' More undated records may follow.' : ''} Continue with genealogy_search_records: ${next}`;
+}
+
+/**
+ * Lets optional name searches start once every index of one provider has answered the full name.
+ * Requests are paced within a provider, so a slow one never holds back the others.
+ */
+function alternateNamesTurn(indexes: number, optional: AbortSignal) {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  let waiting = indexes;
+  return {
+    ready: promise,
+    arrive() {
+      waiting -= 1;
+      if (waiting === 0) resolve();
+    },
+    signal: optional,
+  };
+}
+
 async function runOpenArchivesSearch(
   subject: ResolvedSubject,
   sourceDesc: SourceDescriptor,
   country: string | undefined,
   signal: AbortSignal,
+  optional: AbortSignal,
 ): Promise<SourceRunResult> {
   const years = buildSourceYearWindow(subject, sourceDesc);
   const queries: Array<{ query: RecordQuery; isPaired: boolean }> = [];
-  const cap = Math.min(perQuerySearchLimit, recordLimit(sourceDesc));
+  const undatedQueries: typeof queries = [];
+  const cap = recordLimit(sourceDesc);
   const surnamesToSearch = subject.surnames.length ? subject.surnames : [undefined];
 
   for (const surname of surnamesToSearch) {
-    queries.push({
-      isPaired: false,
-      query: {
-        source: 'openarchieven',
-        first_name: subject.searchGiven,
-        last_name: surname,
-        year_from: years.year_from,
-        year_to: years.year_to,
-        country,
-        limit: cap,
-        offset: 0,
-      },
-    });
+    const plain = {
+      source: 'openarchieven',
+      first_name: subject.searchGiven,
+      last_name: surname,
+      country,
+      limit: cap,
+      offset: 0,
+    };
+    queries.push({ isPaired: false, query: { ...plain, ...years } });
+    // Event years exclude undated entries. The oldest-first sort puts these before dated rows.
+    if (years.year_from !== undefined || years.year_to !== undefined)
+      undatedQueries.push({ isPaired: false, query: { ...plain, sort: 4 } });
   }
-
   // Up to 3 relative-paired (`A & B`) queries for father, mother, and first spouse.
   const subjectPairParts = firstGivenAndSurname(subject.facts.name);
   const subjectPairName = [
@@ -1340,16 +1415,18 @@ async function runOpenArchivesSearch(
     }
   }
 
-  const results = await Promise.all(
-    queries.map(async ({ query, isPaired }) => {
-      try {
-        const page = await searchRecords(query, signal);
-        return { ok: true as const, page, isPaired };
-      } catch (error) {
-        return { ok: false as const, failure: classifySourceFailure(error, signal) };
-      }
-    }),
-  );
+  const searchAll = (planned: typeof queries, active: AbortSignal) =>
+    Promise.all(
+      planned.map(async ({ query, isPaired }) => {
+        try {
+          const page = await searchRecords(query, active);
+          return { ok: true as const, page, query, isPaired, undated: query.sort === 4 };
+        } catch (error) {
+          return { ok: false as const, failure: classifySourceFailure(error, signal) };
+        }
+      }),
+    );
+  const results = await searchAll(queries, signal);
 
   const successes = results.filter((r) => r.ok);
   if (successes.length === 0) {
@@ -1366,89 +1443,128 @@ async function runOpenArchivesSearch(
   // Deduplicate hits by record_id before detail fetching; keep best-matching person row per record_id.
   const deduped = new Map<
     string,
-    { hit: GenealogyRecord; prelim: InternalMatch; fromPaired: boolean }
+    { hit: GenealogyRecord; prelim: InternalMatch; fromPaired: boolean; roles: Map<string, string> }
   >();
   let totalReported = 0;
   const notices: string[] = [];
 
-  for (const s of successes) {
-    totalReported = Math.max(totalReported, s.page.total);
+  let truncated = false;
+  const addPage = (s: (typeof successes)[number]) => {
+    const cutoff = pageCutoff(s.page, s.query, s.undated);
+    if (cutoff) {
+      truncated = true;
+      notices.push(cutoff);
+    }
+    if (!s.undated) totalReported = Math.max(totalReported, s.page.total);
     for (const row of s.page.records) {
+      if (s.undated && row.event_date?.year !== undefined) continue;
       const key =
         row.record_id?.toLowerCase() ??
         row.url ??
         `${row.record_type}|${row.event_date?.raw ?? ''}|${row.persons[0]?.name ?? ''}`;
       const prelim = compareIndexRow(subject, sourceDesc, row);
       const existing = deduped.get(key);
-      if (!existing) {
-        deduped.set(key, { hit: row, prelim, fromPaired: s.isPaired });
-      } else {
-        const fromPaired = existing.fromPaired || s.isPaired;
-        const better =
-          prelim.conflictsCount < existing.prelim.conflictsCount ||
-          (prelim.conflictsCount === existing.prelim.conflictsCount &&
-            prelim.agreesCount > existing.prelim.agreesCount);
-        deduped.set(key, better ? { hit: row, prelim, fromPaired } : { ...existing, fromPaired });
-      }
+      const roles = existing?.roles ?? new Map<string, string>();
+      if (typeof row.details.pid === 'string' && row.persons[0])
+        roles.set(row.details.pid, row.persons[0].role);
+      if (
+        !existing ||
+        closerPerson(
+          { ...prelim, role: classifyRole(prelim.role) },
+          { ...existing.prelim, role: classifyRole(existing.prelim.role) },
+        )
+      ) {
+        deduped.set(key, {
+          hit: row,
+          prelim,
+          fromPaired: existing?.fromPaired || s.isPaired,
+          roles,
+        });
+      } else if (s.isPaired) existing.fromPaired = true;
     }
-  }
+  };
+  for (const s of successes) addPage(s);
 
-  // Rank unique hits to choose up to 10 for full `records/show` reads.
-  const rankedHits = [...deduped.values()].sort((a, b) => {
-    if (a.prelim.conflictsCount !== b.prelim.conflictsCount)
-      return a.prelim.conflictsCount - b.prelim.conflictsCount;
-    if (a.fromPaired !== b.fromPaired) return a.fromPaired ? -1 : 1;
-    return compareRecordMatches(
-      {
-        conflictsCount: a.prelim.conflictsCount,
-        agreesCount: a.prelim.agreesCount,
-        dateSort: a.prelim.dateSort,
-        source: a.prelim.source,
-        idKey: a.prelim.recordId ?? a.prelim.url ?? '',
-      },
-      {
-        conflictsCount: b.prelim.conflictsCount,
-        agreesCount: b.prelim.agreesCount,
-        dateSort: b.prelim.dateSort,
-        source: b.prelim.source,
-        idKey: b.prelim.recordId ?? b.prelim.url ?? '',
-      },
-    );
-  });
-
-  const toFetch = rankedHits
-    .filter((entry) => Boolean(entry.hit.record_id))
-    .slice(0, matchRecordsMaxDetailReads);
+  const rankHits = () =>
+    [...deduped.values()].sort((a, b) => {
+      if (a.prelim.conflictsCount !== b.prelim.conflictsCount)
+        return a.prelim.conflictsCount - b.prelim.conflictsCount;
+      if (a.fromPaired !== b.fromPaired) return a.fromPaired ? -1 : 1;
+      return compareRecordMatches(
+        {
+          conflictsCount: a.prelim.conflictsCount,
+          agreesCount: a.prelim.agreesCount,
+          dateSort: a.prelim.dateSort,
+          source: a.prelim.source,
+          idKey: a.prelim.recordId ?? a.prelim.url ?? '',
+        },
+        {
+          conflictsCount: b.prelim.conflictsCount,
+          agreesCount: b.prelim.agreesCount,
+          dateSort: b.prelim.dateSort,
+          source: b.prelim.source,
+          idKey: b.prelim.recordId ?? b.prelim.url ?? '',
+        },
+      );
+    });
 
   const detailResults = new Map<string, InternalMatch>();
+  const requested = new Set<string>();
   let degradedDetails = 0;
-  await Promise.all(
-    toFetch.map(async (entry) => {
-      const recordId = entry.hit.record_id;
-      if (!recordId) return;
-      let full: Awaited<ReturnType<typeof readArchiveRecord>> | undefined;
-      try {
-        full = await readArchiveRecord(recordId, signal);
-      } catch {
-        signal.throwIfAborted();
-      }
-      if (full?.found) {
-        detailResults.set(
-          recordId.toLowerCase(),
-          compareOpenArchivesFullRecord(subject, full, entry.hit),
-        );
-      } else {
-        degradedDetails += 1;
-      }
-    }),
-  );
-
+  /** Read the best hits in full, up to ten across both calls. Dated hits choose first. */
+  const readBestHits = (active: AbortSignal) =>
+    Promise.all(
+      rankHits()
+        .filter((entry) => entry.hit.record_id)
+        .slice(0, matchRecordsMaxDetailReads)
+        .map(async (entry) => {
+          const recordId = entry.hit.record_id;
+          if (!recordId || requested.has(recordId) || requested.size >= matchRecordsMaxDetailReads)
+            return;
+          requested.add(recordId);
+          let full: Awaited<ReturnType<typeof readArchiveRecord>> | undefined;
+          try {
+            full = await readArchiveRecord(recordId, active);
+          } catch {
+            signal.throwIfAborted();
+          }
+          if (full?.found) {
+            const detail = compareOpenArchivesFullRecord(subject, full, entry);
+            if (detail) detailResults.set(recordId.toLowerCase(), detail);
+          } else {
+            degradedDetails += 1;
+          }
+        }),
+    );
+  // Undated entries and birth-year links queue behind the ordinary reads and stop before the deadline.
+  const [, extra] = await Promise.all([
+    readBestHits(signal),
+    (async () => {
+      const undated = await searchAll(undatedQueries, optional);
+      results.push(...undated);
+      for (const s of undated) if (s.ok) addPage(s);
+      const [links] = await Promise.all([
+        birthYearRecords(
+          subject,
+          country,
+          deduped,
+          matchRecordsMaxBirthYearReads,
+          signal,
+          optional,
+        ),
+        readBestHits(optional),
+      ]);
+      return links;
+    })(),
+  ]);
+  const rankedHits = rankHits();
+  notices.push(...extra.notices);
   if (degradedDetails > 0) {
     notices.push(
       `${degradedDetails} Open Archives detail read${degradedDetails === 1 ? '' : 's'} fell back to search-row data.`,
     );
   }
-  const failedQueryCount = results.length - successes.length;
+  const failedQueryCount = results.filter((r) => !r.ok).length;
   if (failedQueryCount > 0) {
     notices.push(
       `${failedQueryCount} of ${results.length} Open Archives search queries ${failedQueryCount === 1 ? 'was' : 'were'} unavailable.`,
@@ -1459,11 +1575,23 @@ async function runOpenArchivesSearch(
     const key = entry.hit.record_id?.toLowerCase();
     return (key ? detailResults.get(key) : undefined) ?? entry.prelim;
   });
+  const seen = new Set(matches.map((m) => m.recordId?.toLowerCase()));
+  for (const entry of extra.records) {
+    const key = entry.full.record_id.toLowerCase();
+    if (seen.has(key)) continue;
+    const match = compareOpenArchivesFullRecord(subject, entry.full, entry);
+    if (match) {
+      matches.push(match);
+      seen.add(key);
+    } else if (!notices.includes('Omitted birth-year links without a matching person name.'))
+      notices.push('Omitted birth-year links without a matching person name.');
+  }
 
   return {
     source: 'openarchieven',
     status: 'ok',
-    total: Math.max(totalReported, deduped.size),
+    total: Math.max(totalReported, matches.length),
+    truncated: truncated || extra.truncated,
     matches,
     ...(notices.length && { notices }),
   };
@@ -1474,10 +1602,8 @@ async function runStandardSourceSearch(
   s: SourceDescriptor,
   country: string | undefined,
   signal: AbortSignal,
+  alternates: ReturnType<typeof alternateNamesTurn>,
 ): Promise<SourceRunResult> {
-  if (country && !matchesCountry(s, country)) {
-    return { source: s.id, status: 'skipped', reason: 'country_outside_coverage', matches: [] };
-  }
   const registered = recordSource(s.id);
   const years = buildSourceYearWindow(subject, s);
   const exclusion = recordYearExclusion(s, {
@@ -1485,6 +1611,7 @@ async function runStandardSourceSearch(
     year_to: years.year_to ?? subject.deathDate?.year,
   });
   if (exclusion) {
+    alternates.arrive();
     return { source: s.id, status: 'skipped', reason: exclusion.reason, matches: [] };
   }
 
@@ -1500,6 +1627,7 @@ async function runStandardSourceSearch(
   const cutoff = historicalYearTo(s);
   if (cutoff !== undefined) yearTo = Math.min(yearTo ?? cutoff, cutoff);
   if (yearFrom !== undefined && yearTo !== undefined && yearFrom > yearTo) {
+    alternates.arrive();
     return { source: s.id, status: 'skipped', reason: 'empty_event_window', matches: [] };
   }
 
@@ -1511,30 +1639,52 @@ async function runStandardSourceSearch(
       ? subject.surnames
       : [undefined];
 
-  const cap = Math.min(perQuerySearchLimit, recordLimit(s));
-  const results = await Promise.all(
-    surnamesToSearch.map(async (surname) => {
-      const query: RecordQuery = {
-        source: s.id,
-        first_name: subject.searchGiven,
-        last_name: surname,
-        year_from: yearFrom,
-        year_to: yearTo,
-        ...(years.birth_year_from !== undefined && { birth_year_from: years.birth_year_from }),
-        ...(years.birth_year_to !== undefined && { birth_year_to: years.birth_year_to }),
-        ...(s.filters.includes('country') && country ? { country } : {}),
-        limit: cap,
-        offset: 0,
-      };
-      try {
-        const page = await searchRecords(query, signal);
-        return { ok: true as const, page };
-      } catch (error) {
-        return { ok: false as const, failure: classifySourceFailure(error, signal) };
+  const cap = recordLimit(s);
+  const givenNames = new Map<string, string | undefined>();
+  const first = subject.searchGiven?.split(/\s+/u, 1)[0];
+  for (const name of [subject.searchGiven, first, ...(subject.alternateGiven ?? [])]) {
+    if (!name && givenNames.size) continue;
+    const key = foldWords(name ?? '');
+    if (!givenNames.has(key)) givenNames.set(key, name);
+  }
+  const searchGiven = (given: string | undefined, active: AbortSignal) =>
+    Promise.all(
+      surnamesToSearch.map(async (surname) => {
+        const query: RecordQuery = {
+          source: s.id,
+          first_name: given,
+          last_name: surname,
+          year_from: yearFrom,
+          year_to: yearTo,
+          ...(years.birth_year_from !== undefined && { birth_year_from: years.birth_year_from }),
+          ...(years.birth_year_to !== undefined && { birth_year_to: years.birth_year_to }),
+          ...(s.filters.includes('country') && country ? { country } : {}),
+          limit: cap,
+          offset: 0,
+        };
+        try {
+          const page = await searchRecords(query, active);
+          return { ok: true as const, page, query };
+        } catch (error) {
+          return { ok: false as const, failure: classifySourceFailure(error, signal) };
+        }
+      }),
+    );
+  const [fullName, ...otherNames] = givenNames.values();
+  const results = await searchGiven(fullName, signal).finally(alternates.arrive);
+  const unsearched: string[] = [];
+  if (otherNames.length && !results.every((r) => !r.ok && r.failure.reason === 'mirror_disabled')) {
+    await alternates.ready;
+    for (const given of otherNames) {
+      if (!alternates.signal.aborted) {
+        const batch = await searchGiven(given, alternates.signal);
+        const cutShort = alternates.signal.aborted && batch.some((r) => !r.ok);
+        results.push(...(cutShort ? batch.filter((r) => r.ok) : batch));
+        if (!cutShort) continue;
       }
-    }),
-  );
-
+      if (given) unsearched.push(given);
+    }
+  }
   const successes = results.filter((r) => r.ok);
   if (successes.length === 0) {
     const firstFail = results.find((r) => !r.ok);
@@ -1550,10 +1700,29 @@ async function runStandardSourceSearch(
   const deduped = new Map<string, InternalMatch>();
   let totalReported = 0;
   const noticeSet = new Set<string>();
+  let truncated = false;
+  if (results.length !== successes.length)
+    noticeSet.add(
+      `${results.length - successes.length} of ${results.length} name searches failed.`,
+    );
+  if (unsearched.length)
+    noticeSet.add(
+      `Time ran out before searching ${unsearched.map((name) => `"${name}"`).join(', ')} as a given name. Set sources to ${s.id} alone to include ${unsearched.length === 1 ? 'it' : 'them'}.`,
+    );
   for (const ok of successes) {
-    totalReported += ok.page.total;
+    const cutoff = pageCutoff(ok.page, ok.query);
+    if (cutoff) {
+      truncated = true;
+      noticeSet.add(cutoff);
+    }
+    totalReported = Math.max(totalReported, ok.page.total);
     for (const notice of ok.page.notices ?? []) {
-      if (!notice.startsWith('No records matched')) noticeSet.add(notice);
+      if (
+        !notice.startsWith('No records matched') &&
+        !notice.startsWith('Try first_name') &&
+        !notice.startsWith('No matching entries')
+      )
+        noticeSet.add(notice);
     }
     for (const row of ok.page.records) {
       const key =
@@ -1573,7 +1742,8 @@ async function runStandardSourceSearch(
   return {
     source: s.id,
     status: 'ok',
-    total: totalReported,
+    total: Math.max(totalReported, deduped.size),
+    truncated,
     matches: [...deduped.values()],
     ...(noticeSet.size && { notices: [...noticeSet] }),
   };
@@ -1633,9 +1803,9 @@ function groupDuplicateMatches(
   ];
 
   return allGroups.flatMap((group) => {
-    const ordered = [...group].sort((a, b) => {
-      if (a.conflictsCount !== b.conflictsCount) return a.conflictsCount - b.conflictsCount;
-      if (a.agreesCount !== b.agreesCount) return b.agreesCount - a.agreesCount;
+    const ordered = group.toSorted((a, b) => {
+      const evidence = compareEvidence(a, b);
+      if (evidence) return evidence;
       if (Boolean(a.scanUrl) !== Boolean(b.scanUrl)) return a.scanUrl ? -1 : 1;
       if (a.hasFullDetail !== b.hasFullDetail) return a.hasFullDetail ? -1 : 1;
       return compareRecordMatches(
@@ -1729,30 +1899,7 @@ export function matchRecords(
     });
   }
 
-  const requestedKinds = input.kinds ? [...new Set(input.kinds)] : undefined;
-  const requestedSources = input.sources ? [...new Set(input.sources)] : undefined;
-  const kindSet = requestedKinds ? new Set(requestedKinds) : undefined;
-  const sourceSet = requestedSources ? new Set(requestedSources) : undefined;
-  const filtered = kindSet !== undefined || sourceSet !== undefined;
-
-  if (requestedSources) {
-    const conflicts: string[] = [];
-    for (const id of requestedSources) {
-      const registered = recordSource(id);
-      const reasons: string[] = [];
-      if (kindSet && !kindSet.has(registered.group)) reasons.push(`kind ${registered.group}`);
-      if (input.country && !matchesCountry(registered.descriptor, input.country)) {
-        reasons.push(`country ${registered.descriptor.country.join('/')}`);
-      }
-      if (reasons.length) conflicts.push(`${id} (${reasons.join(', ')})`);
-    }
-    if (conflicts.length) {
-      throw invalidParams(
-        `Requested sources conflict with the other filters: ${conflicts.join('; ')}.`,
-        { reason: 'conflicting_filters' },
-      );
-    }
-  }
+  const { records: candidateSources, notices } = selectRecordSources(input);
 
   return withCallDeadline(
     callerSignal,
@@ -1760,6 +1907,7 @@ export function matchRecords(
     'The record matching request reached its 55-second deadline before completing.',
     { reason: 'upstream_timeout', recovery: unavailableHint },
     async (deadline) => {
+      const optional = AbortSignal.any([deadline, AbortSignal.timeout(optionalLookupsDeadlineMs)]);
       const subject =
         hasId && input.id !== undefined
           ? await loadWikiTreeSubject(input.id, deadline)
@@ -1771,16 +1919,6 @@ export function matchRecords(
         return { found: false, guidance: missingRootGuidance };
       }
 
-      const candidateSources = filtered
-        ? recordSources.filter(
-            (s) =>
-              (!sourceSet || sourceSet.has(s.id)) &&
-              (!kindSet || kindSet.has(recordSource(s.id).group)) &&
-              (!input.country || matchesCountry(s, input.country)),
-          )
-        : recordSources;
-
-      const notices: string[] = [];
       const effectiveLimit = Math.min(input.limit, matchRecordsMaxLimit);
       if (input.limit > matchRecordsMaxLimit) {
         notices.push(`The requested limit was capped at ${matchRecordsMaxLimit} matches.`);
@@ -1799,34 +1937,16 @@ export function matchRecords(
         ...(subject.url && { url: subject.url }),
       };
 
-      if (filtered && candidateSources.length === 0) {
-        return {
-          found: true,
-          subject: subjectSummary,
-          ordering: recordMatchesOrdering,
-          truncated: false,
-          matches: [],
-          sources: [],
-          notices: [
-            ...notices,
-            `No record source matches country ${input.country?.toUpperCase() ?? 'any'} with kinds ${(requestedKinds ?? []).join(', ')}. Consult genealogy_list_reference with topic=sources or relax country or kinds.`,
-          ],
-        };
-      }
-
+      const byProvider = Map.groupBy(candidateSources, (s) => recordSource(s.id).provider);
       const runs = await Promise.all(
-        candidateSources.map((s) =>
-          s.id === 'openarchieven'
-            ? input.country && !matchesCountry(s, input.country)
-              ? Promise.resolve<SourceRunResult>({
-                  source: s.id,
-                  status: 'skipped',
-                  reason: 'country_outside_coverage',
-                  matches: [],
-                })
-              : runOpenArchivesSearch(subject, s, input.country, deadline)
-            : runStandardSourceSearch(subject, s, input.country, deadline),
-        ),
+        [...byProvider.values()].flatMap((indexes) => {
+          const alternates = alternateNamesTurn(indexes.length, optional);
+          return indexes.map((s) =>
+            s.id === 'openarchieven'
+              ? runOpenArchivesSearch(subject, s, input.country, deadline, optional)
+              : runStandardSourceSearch(subject, s, input.country, deadline, alternates),
+          );
+        }),
       );
 
       const allInternal = runs.flatMap((run) => run.matches);
@@ -1834,8 +1954,8 @@ export function matchRecords(
         compareRecordMatches(a.sortMeta, b.sortMeta),
       );
       const limited = grouped.slice(0, effectiveLimit);
-      const truncated = grouped.length > effectiveLimit;
-      if (truncated) {
+      const truncated = grouped.length > effectiveLimit || runs.some((run) => run.truncated);
+      if (grouped.length > effectiveLimit) {
         notices.push(
           `Returned top ${effectiveLimit} of ${grouped.length} grouped matches. Increase limit (up to ${matchRecordsMaxLimit}) or narrow with country, kinds, or sources.`,
         );

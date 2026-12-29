@@ -17,7 +17,7 @@ import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/up
 export const matchRecordsTool = tool('genealogy_match_records', {
   title: 'Match Documentary Records for a Person',
   description:
-    'Find and compare archival and vital records against either a WikiTree profile (id) or a structured person object, never both. Searches eligible record sources across up to three distinct surnames (birth indexes search birth_surname only) and runs relative-paired Open Archives queries (father, mother, spouse) plus up to ten full record reads. Returns field-by-field comparisons (agrees, conflicts, not_recorded), facts absent from the subject (adds), cross-archive duplicate groups, per-source accounting, and biography citation status in id mode. Orders matches deterministically by fewest conflicts, most agrees, earliest event date, then source and ID without scores or percentages. Narrow with country, kinds, or record source IDs.',
+    'Find records for a WikiTree id or a structured person, never both. Search up to three surnames (birth indexes use the birth surname only). Narrow with country, kinds or sources. Results include field comparisons (agrees, conflicts, not_recorded), new facts (adds), cross-archive copies, source counts and biography citation status in id mode. Matches sort by fewest conflicts, most agreements, earliest event date, source and ID. No scores.',
   annotations: readOnly,
   errors: [
     {

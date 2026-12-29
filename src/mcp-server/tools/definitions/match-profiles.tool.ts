@@ -17,7 +17,7 @@ import { archiveCodeRecovery } from '../../../services/open-archives/client.js';
 export const matchProfilesTool = tool('genealogy_match_profiles', {
   title: 'Match Record People to WikiTree Profiles',
   description:
-    'Read an archival record from Open Archives or the Swedish birth and marriage registers (same IDs and URLs as genealogy_get_record) and search WikiTree for the people named in it. Skips witness and official-only roles by default unless include_witnesses is true (reporting them in skipped_persons, with Swedish witnessOfBaptism prose always skipped), searches up to 12 people by role priority under a shared 45-second WikiTree deadline, compares fields and chronology, and corroborates parent-child links (from returned Father/Mother IDs) and spousal links (via one batched getRelatives call) under active privacy rules. Orders candidates deterministically by fewest conflicts, family-link corroboration, most agrees, and numeric WikiTree ID without scores or percentages.',
+    'Find WikiTree candidates for up to 12 people in an Open Archives record or Swedish birth or marriage entry. Compare names, dates and places, and check parent and spouse links. Witnesses and officials are skipped unless include_witnesses is true. Swedish baptism witness prose is always skipped. See skipped_persons, deferred_persons and unmatched for omissions. Candidates sort by fewest conflicts, corroborated family links, most agreements, then numeric WikiTree ID. No scores.',
   annotations: readOnly,
   errors: [
     {
@@ -40,7 +40,7 @@ export const matchProfilesTool = tool('genealogy_match_profiles', {
     {
       reason: 'upstream_timeout',
       code: JsonRpcErrorCode.Timeout,
-      when: 'WikiTree searches did not complete within the shared 45-second deadline.',
+      when: 'The archive read or WikiTree comparisons reached their deadline.',
       recovery: unavailableHint,
       retryable: true,
       thrownBy: 'service',

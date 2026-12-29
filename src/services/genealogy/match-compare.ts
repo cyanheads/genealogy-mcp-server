@@ -4,8 +4,11 @@
  * @module services/genealogy/match-compare
  */
 import { z } from '@cyanheads/mcp-ts-core';
+import { usStateCodes } from '../socrata/us-state-codes.js';
 import { foldSurname, foldWords } from './name-folding.js';
-import type { GenealogyDate } from './records.js';
+import { birthYearRange } from './record-page.js';
+import type { GenealogyDate, SourceDescriptor } from './records.js';
+import { countryCode, recordSource, resolveRecordPlace } from './search-records.js';
 import { readPartialDate } from './source-date.js';
 
 export const comparisonStatusSchema = z.enum(['agrees', 'conflicts', 'not_recorded']);
@@ -21,6 +24,7 @@ export const comparisonFieldSchema = z.enum([
   'father',
   'mother',
   'spouse',
+  'child',
   'lifespan',
 ]);
 export type ComparisonField = z.infer<typeof comparisonFieldSchema>;
@@ -112,6 +116,7 @@ export interface ComparableName {
 export interface SubjectFacts {
   birthDate?: ComparableDate | undefined;
   birthPlace?: string | undefined;
+  children?: ComparableName[] | undefined;
   deathDate?: ComparableDate | undefined;
   deathPlace?: string | undefined;
   father?: ComparableName | undefined;
@@ -125,6 +130,8 @@ export interface RecordPersonFacts {
   birthDate?: ComparableDate | undefined;
   birthPlace?: string | undefined;
   birthPlaceNote?: string | undefined;
+  child?: ComparableName | undefined;
+  childBirthDate?: ComparableDate | undefined;
   deathDate?: ComparableDate | undefined;
   deathPlace?: string | undefined;
   eventDate?: ComparableDate | undefined;
@@ -138,6 +145,7 @@ export interface RecordPersonFacts {
   residence?: string | undefined;
   role: CanonicalRole;
   roleRaw?: string | undefined;
+  source?: SourceDescriptor | undefined;
   spouse?: ComparableName | undefined;
 }
 
@@ -655,7 +663,7 @@ function givenTokensMatch(
 
 /** Compare two person names across accents, Dutch particles, middle names, and alternate surnames. */
 export function compareNames(
-  field: 'name' | 'father' | 'mother' | 'spouse',
+  field: 'name' | 'father' | 'mother' | 'spouse' | 'child',
   subject: ComparableName | undefined,
   record: ComparableName | undefined,
 ): FieldComparison | undefined {
@@ -905,12 +913,56 @@ export function normalizePlaceKey(place: string | undefined): string | undefined
   return first || undefined;
 }
 
+/** `Östra Ljungby` and `Ljungby`, or East Hartford and Hartford, are often separate places. */
+const separatePlaceWords = new Set([
+  'NORTH',
+  'SOUTH',
+  'EAST',
+  'WEST',
+  'NEW',
+  'NORRA',
+  'SODRA',
+  'OSTRA',
+  'VASTRA',
+  'STORA',
+  'LILLA',
+]);
+
+/**
+ * Riksarkivet writes `Malmö S:t Petri` and `Raus` where WikiTree writes `Malmö Sankt Petri` and
+ * `Raus församling`.
+ */
+const normalizeParish = (part: string) =>
+  part
+    .replace(/(?<= |^)(?:S TA?|STA?|SANKTA)(?= |$)/gu, 'SANKT')
+    .replace(/ (?:FORSAMLING|SOCKEN)$/u, '');
+
+/**
+ * Whether a place ends in a state or country outside a single-region index, as `Redding, California`
+ * does for Connecticut. Two-letter codes count only as US states, since `CA` also means Canada.
+ */
+function namesAnotherRegion(source: SourceDescriptor, place: string) {
+  const { region = [] } = recordSource(source.id);
+  if (source.country.length > 1 || !region.length) return false;
+  const parts = place.split(',').filter((part) => part.trim());
+  const lastCountry = (part: string | undefined) =>
+    part && foldWords(part).length > 2 ? countryCode(part) : undefined;
+  const country = lastCountry(parts.at(-1));
+  if (country && !source.country.includes(country)) return true;
+  const state = foldWords((country ? parts.at(-2) : parts.at(-1)) ?? '');
+  const named =
+    usStateCodes.has(state) ||
+    (source.country.includes('US') && [...usStateCodes.values()].includes(state));
+  return named && !region.includes(state);
+}
+
 /** Compare two place strings across comma hierarchy and common Dutch city aliases. */
 export function comparePlaces(
   field: 'birth_place' | 'death_place' | 'event_place',
   subject: string | undefined,
   record: string | undefined,
   extraNote?: string | undefined,
+  source?: SourceDescriptor | undefined,
 ): FieldComparison | undefined {
   if (!subject && !record) return undefined;
   if (!subject) {
@@ -937,17 +989,87 @@ export function comparePlaces(
 
   const subPrimary = subParts[0] ?? '';
   const recPrimary = recParts[0] ?? '';
-  const primaryMatches =
-    subPrimary === recPrimary ||
-    subParts.includes(recPrimary) ||
-    recParts.includes(subPrimary) ||
-    // Handle Groot-Zundert vs Zundert as whole-word locality suffixes.
-    (subPrimary.length >= 4 &&
-      recPrimary.length >= 4 &&
-      (` ${subPrimary} `.includes(` ${recPrimary} `) ||
-        ` ${recPrimary} `.includes(` ${subPrimary} `)));
+  const differ: FieldComparison = {
+    field,
+    status: 'conflicts',
+    subject,
+    record,
+    note: extraNote ? `Places differ (${extraNote}).` : 'Places differ.',
+  };
+  if (source) {
+    const base = { field, subject, record };
+    const country = countryCode(subject);
+    if (country && !source.country.includes(country)) return differ;
+    if (country && source.country.length > 1)
+      return { ...base, status: 'not_recorded', note: 'The index covers several countries.' };
+    const resolved = resolveRecordPlace(source, subject);
+    if (country || (resolved && !resolved.place)) {
+      return {
+        ...base,
+        status: 'agrees',
+        note: [extraNote, 'The subject names a broader area covering this index.']
+          .filter(Boolean)
+          .join(' '),
+      };
+    }
+    if (namesAnotherRegion(source, subject)) return differ;
+    if (source.place_values) {
+      const recorded = resolveRecordPlace(source, record);
+      if (resolved?.place && recorded?.place)
+        return resolved.place === recorded.place
+          ? { ...base, status: 'agrees', note: extraNote }
+          : differ;
+    } else if (source.country.length === 1 && !resolved?.place?.includes(',')) {
+      // Some indexes record the county beside the locality or in place of it. Others leave it out.
+      const county = /^(.+) (?:COUNTY|LAN)$/u.exec(subPrimary)?.[1];
+      if (county && recParts.includes(county))
+        return { ...base, status: 'agrees', note: extraNote };
+      if (county && recParts.length === 1)
+        return {
+          ...base,
+          status: 'not_recorded',
+          note: 'The index does not identify the county for this locality.',
+        };
+    }
+    if (source.country.includes('SE')) {
+      const [primary = '', parent = ''] = subParts.map(normalizeParish);
+      const locality = new Set(`${primary} ${parent}`.split(' '));
+      const parish = normalizeParish(recPrimary);
+      const words = parish.split(' ');
+      if (parent === parish || (words.length > 1 && words.every((word) => locality.has(word))))
+        return { ...base, status: 'agrees', note: extraNote };
+      // `Malmö, Malmö Sankt Pauli` names a parish of Malmö, which another Malmö parish contradicts.
+      if (words.length > 1 && parent.startsWith(`${primary} `)) return differ;
+    }
+  }
+  // Whole-word containment, such as Groot-Zundert and Zundert, or Malmö and Malmö Caroli.
+  const contained =
+    subPrimary.length >= 4 &&
+    recPrimary.length >= 4 &&
+    (` ${subPrimary} `.includes(` ${recPrimary} `) ||
+      ` ${recPrimary} `.includes(` ${subPrimary} `));
+  const samePart =
+    subPrimary === recPrimary || subParts.includes(recPrimary) || recParts.includes(subPrimary);
+  if (source && contained && !samePart) {
+    const [shorter = '', longer = ''] = [subPrimary, recPrimary].toSorted(
+      (a, b) => a.length - b.length,
+    );
+    if (
+      longer
+        .replace(shorter, '')
+        .split(' ')
+        .some((word) => separatePlaceWords.has(word))
+    )
+      return {
+        field,
+        status: 'not_recorded',
+        subject,
+        record,
+        note: 'The names may refer to neighboring places.',
+      };
+  }
 
-  if (primaryMatches) {
+  if (samePart || contained) {
     return {
       field,
       status: 'agrees',
@@ -957,13 +1079,7 @@ export function comparePlaces(
     };
   }
 
-  return {
-    field,
-    status: 'conflicts',
-    subject,
-    record,
-    note: extraNote ? `Places differ (${extraNote}).` : 'Places differ.',
-  };
+  return differ;
 }
 
 /**
@@ -978,6 +1094,7 @@ export function checkLifespan(
   eventKind: CanonicalEventKind,
   role: CanonicalRole,
   roleLabel?: string | undefined,
+  childBirthDate?: ComparableDate | undefined,
 ): FieldComparison | undefined {
   const eventYear = eventDate?.year;
   const birthYear = birthDate?.year;
@@ -1001,6 +1118,52 @@ export function checkLifespan(
     role === 'mother_of_bride';
   const isMotherRole =
     role === 'mother' || role === 'mother_of_groom' || role === 'mother_of_bride';
+
+  if (isParentRole && (eventKind === 'marriage' || eventKind === 'death')) {
+    const conflict = (note: string): FieldComparison => ({
+      field: 'lifespan',
+      status: 'conflicts',
+      subject: subjectSpan,
+      record: recordEvent,
+      note,
+    });
+    if (childBirthDate?.year) {
+      const [earliest, latest] = childBirthDate.ageDerivation
+        ? birthYearRange(eventYear, childBirthDate.ageDerivation.ageYears)
+        : [childBirthDate.year, childBirthDate.year];
+      const birthSlack = birthDate?.approximate ? 2 : 0;
+      // `before` and `after` dates bound the lifespan on one side only.
+      const latestSurvival =
+        deathYear === undefined || deathDate?.qualifier === 'after'
+          ? Infinity
+          : deathYear + (deathDate?.approximate ? 2 : 0) + (isMotherRole ? 0 : 1);
+      const oldest = isMotherRole ? 60 : 100;
+      const firstPossible =
+        birthYear === undefined || birthDate?.qualifier === 'before'
+          ? earliest
+          : Math.max(earliest, birthYear + 12 - birthSlack);
+      const lastPossible = Math.min(
+        latest,
+        latestSurvival,
+        birthYear === undefined || birthDate?.qualifier === 'after'
+          ? Infinity
+          : birthYear + oldest + birthSlack,
+      );
+      if (firstPossible > lastPossible)
+        return conflict(
+          `The parent's lifespan is incompatible with the child's birth (${childBirthDate.raw}).`,
+        );
+    } else if (
+      eventKind === 'marriage' &&
+      birthYear !== undefined &&
+      birthDate?.qualifier !== 'before' &&
+      eventYear - birthYear < 24 - (birthDate?.approximate ? 2 : 0)
+    ) {
+      return conflict(
+        `Age ${eventYear - birthYear} in ${eventYear} is too young for a parent of the marrying couple.`,
+      );
+    }
+  }
 
   // Birth check: event precedes person's birth (except birth/baptism itself, handled by birth_date).
   if (birthYear !== undefined) {
@@ -1177,7 +1340,15 @@ export function compareSubjectWithRecord(
   if (!subject.birthDate && recBirthDate)
     adds.push({ field: 'birth_date', value: recBirthDate.raw });
 
-  push(comparePlaces('birth_place', subject.birthPlace, recBirthPlace, recBirthPlaceNote));
+  push(
+    comparePlaces(
+      'birth_place',
+      subject.birthPlace,
+      recBirthPlace,
+      recBirthPlaceNote,
+      isBirthPrincipal && !record.birthPlace ? record.source : undefined,
+    ),
+  );
   if (!subject.birthPlace && recBirthPlace)
     adds.push({ field: 'birth_place', value: recBirthPlace });
 
@@ -1189,7 +1360,15 @@ export function compareSubjectWithRecord(
   if (!subject.deathDate && recDeathDate)
     adds.push({ field: 'death_date', value: recDeathDate.raw });
 
-  push(comparePlaces('death_place', subject.deathPlace, recDeathPlace, record.eventPlaceNote));
+  push(
+    comparePlaces(
+      'death_place',
+      subject.deathPlace,
+      recDeathPlace,
+      record.eventPlaceNote,
+      isDeathPrincipal && !record.deathPlace ? record.source : undefined,
+    ),
+  );
   if (!subject.deathPlace && recDeathPlace)
     adds.push({ field: 'death_place', value: recDeathPlace });
 
@@ -1207,7 +1386,9 @@ export function compareSubjectWithRecord(
       });
     } else {
       const agreed = subjectPlaces
-        .map((p) => comparePlaces('event_place', p, record.eventPlace, record.eventPlaceNote))
+        .map((p) =>
+          comparePlaces('event_place', p, record.eventPlace, record.eventPlaceNote, record.source),
+        )
         .find((c) => c?.status === 'agrees');
       if (agreed) {
         comparison.push(agreed);
@@ -1229,6 +1410,15 @@ export function compareSubjectWithRecord(
 
   push(compareNames('mother', subject.mother, record.mother));
   if (!subject.mother && record.mother) adds.push({ field: 'mother', value: record.mother.raw });
+
+  if (record.child) {
+    const child = record.child;
+    const known = subject.children?.find(
+      (name) => compareNames('child', name, child)?.status === 'agrees',
+    );
+    push(compareNames('child', known, child));
+    if (!known) adds.push({ field: 'child', value: child.raw });
+  }
 
   // Spouse comparison across all known subject spouses.
   if (record.spouse) {
@@ -1269,6 +1459,7 @@ export function compareSubjectWithRecord(
       record.eventKind,
       record.role,
       record.roleRaw,
+      record.childBirthDate,
     ),
   );
 

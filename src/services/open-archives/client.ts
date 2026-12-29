@@ -22,6 +22,7 @@ const errorEnvelope = z.object({
 export const archiveCodeRecovery =
   'Use genealogy_list_reference with topic=archives and copy the archive code.';
 type Route =
+  | 'records/match'
   | 'records/search'
   | 'records/show'
   | 'transcriptions/search'
