@@ -98,6 +98,8 @@ const mirrorCaps = {
   us_german_arrivals: 800,
   us_italian_arrivals: 800,
   us_russian_arrivals: 800,
+  us_irish_famine_arrivals: 700,
+  us_army_enlistments: 700,
   es_basque_civil_war: 600,
   se_medelstad_court: 700,
   se_vastra_harad_court: 900,
@@ -178,11 +180,69 @@ async function isolatedReference() {
 }
 const entryKey = (entry: Record<string, unknown>) => entry.code ?? entry.value;
 
+it('lists compact source summaries without metadata requests and exposes detailed fields only with a filter', async () => {
+  vi.stubEnv('GENEALOGY_MIRROR_ENABLED', 'false');
+  const fetch = mockFetch(() => new Response(null, { status: 404 }));
+  const result = await runToolContract(listReferenceTool, { topic: 'sources', filter: '  ' });
+  expectParity(result);
+  const { data, notices } = listReferenceTool.output.parse(result.structuredContent);
+  expect(data).toHaveLength(recordSources.length + 1);
+  expect(data.find((row) => row.id === 'openarchieven')).toEqual({
+    id: 'openarchieven',
+    kind: 'archival records',
+    group: 'other',
+    country: ['NL', 'BE', 'FR', 'SR'],
+    publisher: 'Open Archives and holding archives',
+    access: 'live',
+  });
+  expect(data.find((row) => row.id === 'oh_births')).toMatchObject({
+    access: 'mirror',
+    ready: false,
+  });
+  for (const row of data)
+    for (const key of [
+      'description',
+      'filters',
+      'loaded_rows',
+      'as_of',
+      'place_filter',
+      'privacy_year_to',
+    ])
+      expect(row).not.toHaveProperty(key);
+  expect(notices).toContainEqual(expect.stringContaining('filter'));
+  expect(fetch).not.toHaveBeenCalled();
+  vi.unstubAllEnvs();
+});
+
+it('fills missing source translations and honors a nonempty catalog translation', async () => {
+  vi.resetModules();
+  mockFetch(() => [
+    { sourcetype: 'Gevangenisregister', sourcetypeenglish: '', count: 18 },
+    { sourcetype: 'Dossier', sourcetypeenglish: 'Publisher label', count: 1 },
+  ]);
+  const { listReferenceTool: tool } = await import(
+    '../../src/mcp-server/tools/definitions/list-reference.tool.js'
+  );
+  const { detailSourceLabel } = await import('../../src/services/open-archives/reference.js');
+  expect(detailSourceLabel('other:Gevangenisregister')).toBe('Prison register');
+  const result = await runToolContract(tool, { topic: 'source_types', filter: 'prison' });
+  expectParity(result);
+  expect(tool.output.parse(result.structuredContent).data).toEqual([
+    { value: 'Gevangenisregister', label_en: 'Prison register', count: 18 },
+  ]);
+  expect(detailSourceLabel('Gevangenisregister')).toBe('Prison register');
+  expect(detailSourceLabel('Dossier')).toBe('Publisher label');
+});
+
 it('describes what the VA, Connecticut and Open Archives place filters match', async () => {
   mockFetch(() => new Response(null, { status: 404 }));
-  const result = await runToolContract(listReferenceTool, { topic: 'sources' });
-  expectParity(result);
-  expect(result.structuredContent).toMatchObject({
+  const data: Record<string, unknown>[] = [];
+  for (const filter of ['US', 'NL']) {
+    const result = await runToolContract(listReferenceTool, { topic: 'sources', filter });
+    expectParity(result);
+    data.push(...listReferenceTool.output.parse(result.structuredContent).data);
+  }
+  expect({ data }).toMatchObject({
     data: expect.arrayContaining([
       expect.objectContaining({
         id: 'va_gravesites',
@@ -263,7 +323,8 @@ it('keeps the live record caps and the limits of the other tools', async () => {
   expect(await limitRows()).toEqual(
     expect.arrayContaining([
       { tool: 'genealogy_search_profiles', default: 10, maximum: 100 },
-      { tool: 'genealogy_get_profiles', batch: 100, categories: 10 },
+      { tool: 'genealogy_get_profiles', batch: 100, categories: 10, photos: 10 },
+      { tool: 'genealogy_get_record', applies_to: 'persons and citation links', default: 100 },
       {
         tool: 'genealogy_get_relatives',
         default: 25,
@@ -315,6 +376,7 @@ it('lists one explicit page cap for every record source and the discovery and co
         maximum: 100,
         max_surnames: 3,
         max_detail_reads: 10,
+        max_birth_year_reads: 20,
       },
       {
         tool: 'genealogy_match_profiles',
@@ -390,7 +452,8 @@ it('returns every archive and source type with its fields when no filter is give
     topic: 'source_types',
     data: sourceTypeRows.map(({ sourcetype, sourcetypeenglish, count }) => ({
       value: sourcetype,
-      ...(sourcetypeenglish !== null && { label_en: sourcetypeenglish }),
+      label_en:
+        sourcetypeenglish ?? 'Deaths in hospitals, plague houses, workhouses and spinning houses',
       count,
     })),
     as_of: expect.any(String),
@@ -406,7 +469,11 @@ it.each([
   ['archives', 'BELGIË', ['abh']],
   ['archives', 'preussischer', ['sbb']],
   ['archives', 'Études', ['ins']],
-  ['source_types', 'DEATH', ['BS Overlijden', 'Memories van Successie']],
+  [
+    'source_types',
+    'DEATH',
+    ['BS Overlijden', 'Memories van Successie', 'Overledenen Gast-, Pest-, Werk- en Spinhuis'],
+  ],
   ['source_types', 'overlijden', ['BS Overlijden', 'Overlijdensberichten']],
   ['source_types', 'spinhuis', ['Overledenen Gast-, Pest-, Werk- en Spinhuis']],
   ['source_types', 'notariele', ['Notariële archieven']],
@@ -534,7 +601,10 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
     ['Sweden', sweden],
     ['SE', sweden],
     ['spain', ['es_catalonia_trials', 'es_basque_civil_war']],
-    ['DE', ['de_ww1_casualties']],
+    ['DE', ['de_ww1_casualties', 'us_german_arrivals']],
+    ['Ireland', ['us_irish_famine_arrivals']],
+    ['IT', ['us_italian_arrivals']],
+    ['RU', ['us_russian_arrivals']],
     ['Romania', ['ro_war_dead']],
     [
       'ZA',
@@ -618,10 +688,29 @@ it('exposes group on every record source in topic=sources and documents 85-year 
   expect(byId.get('santa_clara_naturalizations')?.group).toBe('migration');
   expect(byId.get('es_catalonia_trials')?.group).toBe('court');
   expect(byId.get('se_soldiers')?.group).toBe('military');
+  expect(byId.get('us_army_enlistments')).toMatchObject({
+    group: 'military',
+    country: ['US'],
+    year_from: 1938,
+    year_to: 1946,
+  });
+  expect(byId.get('us_irish_famine_arrivals')).toMatchObject({
+    group: 'migration',
+    country: ['US', 'IE'],
+    year_from: 1846,
+    year_to: 1851,
+  });
   expect(byId.get('openarchieven')?.group).toBe('other');
   expect(byId.get('ct_library_index')?.group).toBe('other');
   expect(byId.get('african_names')?.group).toBe('other');
 
+  async function detailed(id: string) {
+    const result = await runToolContract(listReferenceTool, { topic: 'sources', filter: id });
+    expectParity(result);
+    return listReferenceTool.output
+      .parse(result.structuredContent)
+      .data.find((row) => row.id === id);
+  }
   const marriageCutoff = new Date().getUTCFullYear() - 85;
   const birthCutoff = new Date().getUTCFullYear() - 101;
   for (const id of [
@@ -634,7 +723,7 @@ it('exposes group on every record source in topic=sources and documents 85-year 
     'macoupin_marriages',
     'hi_marriages',
   ]) {
-    expect(byId.get(id)?.privacy_year_to, id).toBe(marriageCutoff);
+    expect((await detailed(id))?.privacy_year_to, id).toBe(marriageCutoff);
   }
   for (const id of [
     'se_births',
@@ -647,7 +736,7 @@ it('exposes group on every record source in topic=sources and documents 85-year 
     'vic_teachers',
     'qld_immigration',
   ]) {
-    expect(byId.get(id)?.privacy_year_to, id).toBe(birthCutoff);
+    expect((await detailed(id))?.privacy_year_to, id).toBe(birthCutoff);
   }
 
   const privacyResult = await runToolContract(listReferenceTool, { topic: 'privacy_levels' });

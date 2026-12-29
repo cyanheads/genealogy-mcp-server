@@ -1053,6 +1053,18 @@ it('routes se_medelstad_court and se_vastra_harad_court through genealogy_get_re
     ],
   });
 
+  const medPage = await runToolContract(getRecordTool, {
+    record_id: 'se_medelstad_court:668002',
+    limit: 1,
+    offset: 1,
+  });
+  expectParity(medPage);
+  expect(medPage.structuredContent).toMatchObject({
+    persons_total: 2,
+    links_total: 0,
+    persons: [{ name: 'Sven Månsson' }],
+  });
+
   const vastraHit = await runToolContract(getRecordTool, {
     record_id: 'se_vastra_harad_court:1700-01-22_30',
   });

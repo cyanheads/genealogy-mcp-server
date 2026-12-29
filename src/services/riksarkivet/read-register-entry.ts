@@ -127,6 +127,15 @@ export async function readRegisterRecord(
   try {
     entry = await readRegisterEntry(id, signal);
   } catch (e) {
+    if (e instanceof McpError && e.data?.status === 400)
+      throw invalidParams(
+        'Riksarkivet rejected the register identifier.',
+        {
+          reason: 'invalid_identifier',
+          field: 'record_id',
+        },
+        { cause: e },
+      );
     if (e instanceof McpError && e.code === JsonRpcErrorCode.NotFound)
       return missing(
         'Search genealogy_search_records with source=se_births or source=se_marriages for another record ID.',
@@ -140,6 +149,9 @@ export async function readRegisterRecord(
       `Historical privacy filtering withholds this record. It shows known event years through ${cutoff}.`,
     );
   const volume = volumeUrl(entry.image);
+  const attributes = Object.entries(entry)
+    .filter(([field]) => !placedFields.has(field))
+    .map(([field, value]) => [field, labeled(value)]);
   return {
     source,
     record_id: `${source}:${id}`,
@@ -159,11 +171,7 @@ export async function readRegisterRecord(
       ...(entry.dateRefersTo && { date_refers_to: labeled(entry.dateRefersTo) }),
       ...(entry.parish && { place: entry.parish }),
       ...(entry.note && { remarks: entry.note }),
-      attributes: Object.fromEntries(
-        Object.entries(entry)
-          .filter(([field]) => !placedFields.has(field))
-          .map(([field, value]) => [field, labeled(value)]),
-      ),
+      ...(attributes.length && { attributes: Object.fromEntries(attributes) }),
     },
     persons: people.flatMap(([role, fields]) => {
       const found = Object.entries(fields).flatMap(([key, field]) => {

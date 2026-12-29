@@ -665,6 +665,8 @@ it.each(['riksarkivet:HcyoTestA1', 'https://data.riksarkivet.se/register/HcyoTes
       source: 'riksarkivet',
       record_id: 'riksarkivet:HcyoTestA1',
       found: true,
+      persons_total: 3,
+      links_total: 0,
       citation: {
         institution: 'Riksarkivet',
         archive: 'Näsums kyrkoarkiv (SE/LLA/13290)',
@@ -711,6 +713,22 @@ it.each(['riksarkivet:HcyoTestA1', 'https://data.riksarkivet.se/register/HcyoTes
     ]);
   },
 );
+
+it('continues a register entry with more people than links', async () => {
+  mockFetch(() => birthEntry);
+  const result = await runToolContract(getRecordTool, {
+    record_id: 'riksarkivet:HcyoTestA1',
+    limit: 1,
+    offset: 1,
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    persons: [{ name: 'Månsdotter, Gunnel' }],
+    persons_total: 3,
+    links_total: 0,
+    next_offset: 2,
+  });
+});
 
 it('reads both spouses of a marriage entry', async () => {
   mockFetch(() => ({

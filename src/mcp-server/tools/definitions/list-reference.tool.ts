@@ -10,6 +10,7 @@ import {
 } from '../../../services/genealogy/match-profiles.js';
 import {
   matchRecordsDefaultLimit,
+  matchRecordsMaxBirthYearReads,
   matchRecordsMaxDetailReads,
   matchRecordsMaxLimit,
   matchRecordsMaxSurnames,
@@ -82,10 +83,10 @@ export const listReferenceTool = tool('genealogy_list_reference', {
     topic: z
       .enum(topics)
       .describe(
-        'Use sources for coverage, supported filters and availability, limits for pagination, or another topic for its accepted values and conventions.',
+        'Use sources for a coverage summary or add filter for full source details and supported filters, limits for pagination, or another topic for its accepted values and conventions.',
       ),
     filter: optionalText.describe(
-      'Text to find, ignoring case and accents, in source IDs, kinds, publishers, and descriptions (topic=sources, where a country code or name lists that country’s sources instead), archive codes and names (topic=archives), or source type values and English labels (topic=source_types). Other topics reject it.',
+      'Return full source details by matching text, ignoring case and accents, in source IDs, kinds, publishers, and descriptions (topic=sources, where a country code or name lists that country’s sources instead), archive codes and names (topic=archives), or source type values and English labels (topic=source_types). Other topics reject it.',
     ),
   }),
   output: z.object({
@@ -191,15 +192,30 @@ export const listReferenceTool = tool('genealogy_list_reference', {
       const data = await Promise.all(
         matched.map(async (s) => {
           const status = s.access === 'mirror' ? mirrorStatus(s.id) : undefined;
+          const coverage = recordYearCoverage(s);
+          const group = s.id === profileSource.id ? {} : { group: recordSource(s.id).group };
+          const availability = s.access === 'mirror' ? { ready: Boolean(status) } : {};
+          if (filter === undefined)
+            return {
+              id: s.id,
+              kind: s.kind,
+              ...group,
+              country: s.country,
+              ...(coverage.year_from !== undefined && { year_from: coverage.year_from }),
+              ...(coverage.year_to !== undefined && { year_to: coverage.year_to }),
+              publisher: s.publisher,
+              access: s.access,
+              ...availability,
+            };
           const liveAsOf =
             s.access === 'live'
               ? await recordAsOf(s.id, ctx.signal).catch(() => undefined)
               : undefined;
           return {
             ...s,
-            ...(s.id !== profileSource.id && { group: recordSource(s.id).group }),
-            ...recordYearCoverage(s),
-            ready: s.access === 'mirror' ? Boolean(status) : undefined,
+            ...group,
+            ...coverage,
+            ...availability,
             loaded_rows: status?.total,
             as_of: status?.as_of ?? liveAsOf ?? s.as_of,
           };
@@ -211,7 +227,9 @@ export const listReferenceTool = tool('genealogy_list_reference', {
         data,
         notices: [
           'WikiTree covers a worldwide shared tree. Documentary records cover participating archives and selected indexes from the countries listed. A missing match cannot exclude a record elsewhere.',
-          'year_from and year_to summarize catalogue coverage, with published_year_to retaining the original end when privacy lowers year_to. searchable_year_from and searchable_year_to identify verified indexed event-year bounds where available. privacy_year_to is the policy cutoff. group classifies each record source for genealogy_find_person kinds.',
+          filter === undefined
+            ? 'Use filter with a source ID, country, kind or publisher for full details, supported filters and coverage bounds. The group field gives the kind to use in genealogy_find_person.'
+            : 'year_from and year_to summarize catalogue coverage, with published_year_to retaining the original end when privacy lowers year_to. searchable_year_from and searchable_year_to identify verified indexed event-year bounds where available. privacy_year_to is the policy cutoff. group classifies each record source for genealogy_find_person kinds.',
           ...(filter !== undefined && !data.length
             ? [
                 `No source matches the filter text. Omit filter to list all ${allSources.length} sources.`,
@@ -235,7 +253,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
             {
               source: 'openarchieven',
               identifiers:
-                'Copy archive_code:identifier or the Open Archives record URL from a search row. Archive codes are case-insensitive. Record URLs can include a /nl, /en, /de or /fr suffix. For transcriptions, copy the opaque page ID.',
+                'Copy archive_code:identifier or the Open Archives record URL from a search row. Archive codes are case-insensitive. Older openarch.nl links, including show.php?archive=…&identifier=…, also work. Record URLs can include a /nl, /en, /de or /fr suffix. For transcriptions, copy the opaque page ID.',
             },
             ...recordProviders.flatMap(({ provider, identifiers }) =>
               identifiers ? [{ source: provider, identifiers }] : [],
@@ -303,7 +321,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
             {
               source: 'openarchieven',
               records:
-                "A & B pairs people on one record. * matches several characters, ? one, ~name phonetic, $ records with a scan. Use a year or year range for event dates. Surnames distinguish apostrophes and spaces (try O'Brien, OBrien, and O Brien separately). Place filters match the exact spelling and capitalization recorded by the holding archive (for example, 's-Gravenhage rather than Den Haag).",
+                "In query, A & B pairs people on one record and Jansen -Piet excludes Piet. A hyphen inside a name acts as a space. * matches several characters, ? one, ~name phonetic, $ records with a scan. Use a year or year range for event dates. Surnames distinguish apostrophes and spaces (try O'Brien, OBrien, and O Brien separately). Place filters match the exact spelling and capitalization recorded by the holding archive (for example, 's-Gravenhage rather than Den Haag).",
             },
             {
               source: 'openarchieven',
@@ -329,7 +347,12 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               note: 'Default maximum is 10 per source; when kinds or sources is set, each active source scales up to floor(100 / active sources) (minimum 10, capped by each source’s own limit).',
             },
             { tool: 'genealogy_search_profiles', default: 10, maximum: 100 },
-            { tool: 'genealogy_get_profiles', batch: 100, categories: 10 },
+            { tool: 'genealogy_get_profiles', batch: 100, categories: 10, photos: 10 },
+            {
+              tool: 'genealogy_get_record',
+              applies_to: 'persons and citation links',
+              default: 100,
+            },
             {
               tool: 'genealogy_get_relatives',
               default: 25,
@@ -350,6 +373,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               maximum: matchRecordsMaxLimit,
               max_surnames: matchRecordsMaxSurnames,
               max_detail_reads: matchRecordsMaxDetailReads,
+              max_birth_year_reads: matchRecordsMaxBirthYearReads,
             },
             {
               tool: 'genealogy_match_profiles',
