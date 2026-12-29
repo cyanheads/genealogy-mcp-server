@@ -27,6 +27,8 @@ export const readOnly = {
 };
 const linkLabels = new Map([
   ['scan_url', 'Scan'],
+  ['photo_url', 'Profile photo'],
+  ['image_url', 'Full image'],
   ['homepage', 'Archive homepage'],
   ['metadata_url', 'Dataset metadata'],
 ]);
@@ -42,7 +44,7 @@ const rawFields = new Set([
 
 /** Keep the exact JSON visible and link to published citations outside the evidence block. */
 export function formatData(result: unknown) {
-  const json = JSON.stringify(result, null, 2);
+  const json = JSON.stringify(result);
   let longest = 2;
   for (const match of json.matchAll(/`+/gu)) longest = Math.max(longest, match[0].length);
   const fence = '`'.repeat(longest + 1);

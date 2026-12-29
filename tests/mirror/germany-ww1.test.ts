@@ -789,7 +789,18 @@ describe('end-to-end ZIP sync, SQLite FTS search, formatting, and drift errors',
       limit: 10,
       offset: 0,
     });
-    expect(grabowskiDated).toEqual({ total: 0, rows: [] });
+    expect(grabowskiDated).toEqual({ total: 0, rows: [], undated: 1 });
+    expect(grabowski).not.toHaveProperty('undated');
+    expect(
+      executeSearchQuery({
+        path: dbPath,
+        match: ftsTerm('last_name', 'Grabowski'),
+        yearFrom: 1914,
+        birthYearTo: 1900,
+        offset: 0,
+        limit: 10,
+      }),
+    ).toEqual({ total: 0, rows: [] });
 
     // 2. Literal `"` in `Reg. o.ä.` (`S.M.S. "Magdeburg"`) and `{korr.: ...}` name matching.
     for (const [first, last] of [
@@ -1107,7 +1118,13 @@ describe('end-to-end ZIP sync, SQLite FTS search, formatting, and drift errors',
     });
     const denseBytes = Buffer.byteLength(formatData(denseFullPage)[0]!.text, 'utf8');
     expect(denseBytes).toBeLessThan(1_048_576);
-    expect(denseBytes).toBeGreaterThan(700_000);
+    // The same dense fixture exceeded 700 KB when indented. Preserve every row in compact form.
+    expect(Buffer.byteLength(JSON.stringify(denseFullPage, null, 2), 'utf8')).toBeGreaterThan(
+      700_000,
+    );
+    const denseJson = formatData(denseFullPage)[0]!.text.split('\n')[1];
+    expect(denseJson).toBe(JSON.stringify(denseFullPage));
+    expect(JSON.parse(denseJson ?? '').records).toHaveLength(800);
   });
 
   it('rejects layout header drift, missing members, column mismatch, MD5 drift, and abort with typed errors', async () => {
