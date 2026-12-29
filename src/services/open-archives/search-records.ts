@@ -142,9 +142,14 @@ export async function searchArchiveRecords(
       'Narrow the query and restart at offset 0. Open Archives accepts record starts through 10000.',
       { reason: 'page_out_of_range' },
     );
-  let name = input.query ?? [input.first_name, input.last_name].filter(Boolean).join(' ');
+  // A leading minus is an exclusion in free queries. Within a name (Marie-Louise, J.-B.) it is punctuation.
+  let name =
+    input.query !== undefined
+      ? input.query.replace(/(?<=[\p{L}\p{M}.])-(?=\p{L})/gu, ' ')
+      : [input.first_name, input.last_name].filter(Boolean).join(' ').replaceAll('-', ' ');
+  const queryYear = input.query !== undefined && /\b\d{4}\b/u.test(input.query);
   if (input.year_from !== undefined || input.year_to !== undefined) {
-    if (input.query && /\b\d{4}\b/u.test(input.query))
+    if (queryYear)
       throw invalidParams('Use years in the query or the structured year fields, once.', {
         reason: 'conflicting_filters',
       });
@@ -239,6 +244,10 @@ export async function searchArchiveRecords(
   const next = input.offset + records.length;
   const has_more = records.length > 0 && next < response.number_found && next <= 10000;
   const notices: string[] = [...placeNotices];
+  if (queryYear || input.year_from !== undefined || input.year_to !== undefined)
+    notices.push(
+      'Event years exclude undated entries. Search without years and with sort: 4 to list undated entries first.',
+    );
   if (!records.length)
     notices.push(
       response.number_found

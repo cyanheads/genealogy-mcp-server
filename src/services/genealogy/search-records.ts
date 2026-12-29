@@ -82,8 +82,13 @@ const countryNames = new Map<string, readonly string[]>([
   ['CA', ['CANADA']],
   ['DE', ['GERMANY', 'DEUTSCHLAND']],
   ['ES', ['SPAIN', 'ESPANA', 'ESPANYA']],
+  ['FR', ['FRANCE']],
+  ['GB', ['UNITED KINGDOM', 'GREAT BRITAIN', 'ENGLAND', 'SCOTLAND', 'WALES']],
+  ['IE', ['IRELAND']],
+  ['NL', ['NETHERLANDS', 'THE NETHERLANDS', 'NEDERLAND', 'PAYS-BAS']],
   ['RO', ['ROMANIA']],
   ['SE', ['SWEDEN', 'SVERIGE']],
+  ['SR', ['SURINAME', 'SURINAM']],
   ['US', ['US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA']],
   ['ZA', ['SOUTH AFRICA']],
 ]);
@@ -98,6 +103,15 @@ const foldPlaceName = (name: string) =>
     .trim()
     .toUpperCase();
 
+/** ISO code for a country stated explicitly in a record or subject place. */
+export function countryCode(value: string) {
+  const name = foldPlaceName(value);
+  for (const [code, names] of countryNames) {
+    if (name === code || names.includes(name)) return code;
+  }
+  return;
+}
+
 type OwnRegionResult =
   { kind: 'whole' } | { kind: 'place'; place: string } | { kind: 'recorded_place'; place: string };
 
@@ -108,11 +122,15 @@ type OwnRegionResult =
  */
 function withoutOwnRegion(id: string, place: string): OwnRegionResult {
   const { descriptor, region = [], recordedPlaces = [] } = recordSource(id);
-  const [country] = descriptor.country;
+  // Arrival collections are discoverable by country of origin too. Only the destination is common to all entries.
+  const country =
+    descriptor.kind === 'passenger arrival' && descriptor.country.includes('US')
+      ? 'US'
+      : descriptor.country.length === 1
+        ? descriptor.country[0]
+        : undefined;
   const regionSet = new Set(region);
-  const countrySet = new Set(
-    (descriptor.country.length === 1 && country && countryNames.get(country)) || [],
-  );
+  const countrySet = new Set((country && countryNames.get(country)) || []);
   const own = new Set([...regionSet, ...countrySet]);
   const recorded = new Set(recordedPlaces);
   const parts = place
@@ -273,6 +291,14 @@ export async function searchRecords(
     (scoped) => registered.provider.search(input, scoped, cutoff),
   );
   if (resolvedPlace?.notice) page.notices = [resolvedPlace.notice, ...(page.notices ?? [])];
+  if (!page.total && q.first_name) {
+    const [first, middle] = q.first_name.trim().split(/\s+/u, 2);
+    if (first && middle)
+      page.notices = [
+        ...(page.notices ?? []),
+        `Try first_name "${first}" alone. Some records omit middle names.`,
+      ];
+  }
   if (!page.total && (input.place || input.event_place) && source.place_filter)
     page.notices = [...(page.notices ?? []), `Place matched against ${source.place_filter}.`];
   if (!page.total && outsideYears(input, source.year_from, source.year_to))

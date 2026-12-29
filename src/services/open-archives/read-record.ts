@@ -1,6 +1,7 @@
 /** @fileoverview Normalize A2A singleton/array nodes without inventing person-event links. */
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { archiveLinkKey } from './archive-link-key.js';
 import { archiveReply, publicUrl } from './client.js';
 import { displayText } from './display-text.js';
 import { recordDate } from './record-date.js';
@@ -89,15 +90,9 @@ function label(value: unknown, vocabulary: ReadonlyMap<string, string>) {
   return translated ? { value: term, label_en: translated } : { value: term };
 }
 export function recordKey(input: string) {
-  let id = input.trim();
-  const u = URL.parse(id);
-  if (
-    u?.protocol === 'https:' &&
-    ['www.openarchieven.nl', 'www.openarchieven.be', 'www.openarchieven.eu'].includes(u.hostname) &&
-    !u.username &&
-    !u.password
-  )
-    id = u.pathname.slice(1).replace(/\/(?:nl|en|de|fr)$/u, '');
+  const key = input.trim();
+  const url = URL.parse(key);
+  const id = (url && archiveLinkKey(url)) ?? key;
   const m = /^([a-z0-9_-]+):([A-Za-z0-9._~-]+)$/iu.exec(id);
   if (!m?.[1] || !m[2])
     throw invalidParams(
@@ -107,6 +102,9 @@ export function recordKey(input: string) {
   const archive = m[1].toLowerCase();
   return { id: `${archive}:${m[2]}`, archive, identifier: m[2] };
 }
+/** Complete, unpaged evidence available after a successful lookup. */
+export type ArchiveRecord = Extract<Awaited<ReturnType<typeof readArchiveRecord>>, { found: true }>;
+
 export async function readArchiveRecord(input: string, signal: AbortSignal) {
   const { id, archive, identifier } = recordKey(input);
   const source = 'openarchieven' as const;
@@ -123,7 +121,7 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
       return {
         source,
         record_id: id,
-        found: false,
+        found: false as const,
         guidance:
           'Search genealogy_search_records with source=openarchieven for another record ID.',
       };
@@ -208,7 +206,7 @@ export async function readArchiveRecord(input: string, signal: AbortSignal) {
   return {
     source,
     record_id: canonicalId,
-    found: true,
+    found: true as const,
     citation,
     event: events[0],
     additional_events: events.slice(1),

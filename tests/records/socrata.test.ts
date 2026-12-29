@@ -154,11 +154,27 @@ it.each([
   },
 );
 
+it.each(['Mary-Ann', 'Mary Ann', 'Mary–Ann'])(
+  'compares separators on both sides of a given name %s',
+  async (first_name) => {
+    const fetch = mockFetch((url) =>
+      url.pathname.startsWith('/api/views/')
+        ? new Response(null, { status: 404 })
+        : [{ matches: '0' }],
+    );
+    await search({ source: 'nyc_deaths', first_name, last_name: 'Smith' });
+    const where = resourceCalls(fetch)[0]?.[0].searchParams.get('$where');
+    expect(where).toContain("replace(upper(trim(first_name)),'-',' ') = 'MARY ANN'");
+    expect(where).toContain("length('MARY ANN ')");
+  },
+);
+
 it('compares the literal given-name term and trims padded index name fields', async () => {
   const fetch = mockFetch((url) => {
     if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     const where = url.searchParams.get('$where');
-    const literalPrefix = "substring(upper(trim(decedent_fn)),1,length('A_%'' ')) = 'A_%'' '";
+    const literalPrefix =
+      "substring(replace(upper(trim(decedent_fn)),'-',' '),1,length('A_%'' ')) = 'A_%'' '";
     const paddedNameMatches =
       where?.includes(literalPrefix) &&
       where.includes('unaccent(upper(trim(decedent_ln)))') &&
@@ -301,20 +317,20 @@ it.each(cases)(
       const where = url.searchParams.get('$where');
       const surname = endpoint.startsWith('data.cityofnewyork.us/') ? last : `trim(${last})`;
       expect(where).toContain(
-        `(upper(trim(${first})) = 'ADA' OR substring(upper(trim(${first})),1,length('ADA ')) = 'ADA ')`,
+        `(replace(upper(trim(${first})),'-',' ') = 'ADA' OR substring(replace(upper(trim(${first})),'-',' '),1,length('ADA ')) = 'ADA ')`,
       );
       expect(where).toContain(`unaccent(upper(${surname}))`);
       expect(where).toContain("'OFIXTURE'");
       if (place) expect(where).toContain(`upper(${place}) = '${placeValue.toUpperCase()}'`);
       if (source === 'ct_marriages') {
         expect(where).toContain(
-          "substring(upper(trim(groom_first_name)),1,length('ADA ')) = 'ADA ')",
+          "substring(replace(upper(trim(groom_first_name)),'-',' '),1,length('ADA ')) = 'ADA ')",
         );
         expect(where).toContain('unaccent(upper(trim(groom_surname)))');
       }
       if (source === 'ct_divorces') {
         expect(where).toContain(
-          "substring(upper(trim(husb_first_name_s)),1,length('ADA ')) = 'ADA ')",
+          "substring(replace(upper(trim(husb_first_name_s)),'-',' '),1,length('ADA ')) = 'ADA ')",
         );
         expect(where).toContain('unaccent(upper(trim(husband_surname)))');
       }
@@ -615,7 +631,7 @@ it('combines a given name and Soundex and requires scope for a nameless certific
   const fetch = mockFetch((url) => {
     if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     const where = url.searchParams.get('$where');
-    expect(where).toContain("upper(trim(first_name)) = 'ADA'");
+    expect(where).toContain("replace(upper(trim(first_name)),'-',' ') = 'ADA'");
     expect(where).toContain("upper(soundex) = 'K400'");
     expect(where).not.toContain('last_name');
     return url.searchParams.has('$offset')
@@ -737,8 +753,8 @@ it('folds Socrata surname punctuation, accents, spaces, and trailing suffixes wh
     first_name: 'José',
     last_name: 'García',
   });
-  expect(wheres[0]).toContain("upper(trim(first_name)) = 'JOSE'");
-  expect(wheres[0]).toContain("upper(trim(first_name)) = 'JOSÉ'");
+  expect(wheres[0]).toContain("replace(upper(trim(first_name)),'-',' ') = 'JOSE'");
+  expect(wheres[0]).toContain("replace(upper(trim(first_name)),'-',' ') = 'JOSÉ'");
   expect(wheres[0]).toContain("'GARCIA'");
   expect(wheres[0]).toContain("OR upper(last_name) = 'GARCÍA'");
 });

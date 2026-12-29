@@ -57,10 +57,10 @@ function givenNameClause(normalized: string, value: string) {
 
 /** A given-name column that equals a name or starts with it as a whole word. */
 export function matchesGivenName(column: string, name: string) {
-  const trimmed = name.trim();
+  const trimmed = name.replace(/\p{Pd}/gu, ' ').trim();
   const folded = foldLatin(trimmed.replace(/[’‘]/gu, "'"));
   const rawUpper = trimmed.toUpperCase();
-  const normalized = `upper(trim(${column}))`;
+  const normalized = `replace(upper(trim(${column})),'-',' ')`;
   const primary = givenNameClause(normalized, folded);
   if (rawUpper !== folded) return `(${primary} OR ${givenNameClause(normalized, rawUpper)})`;
   return primary;

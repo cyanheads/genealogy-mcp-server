@@ -3,7 +3,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { archiveJson, publicUrl } from './client.js';
 import { displayText } from './display-text.js';
-import { sourceLabels } from './source-labels.js';
+import { missingSourceLabels, sourceLabels } from './source-labels.js';
 
 const relationPairs = [
   ['Begravene', 'Buried'],
@@ -22,10 +22,10 @@ const relationPairs = [
   ['Moeder van de bruidegom', 'Mother of groom'],
   ['Overledene', 'Deceased'],
   ['Partner', 'Partner'],
-  ['Passagier', 'Passagier'],
-  ['Reiziger', 'Travelers'],
+  ['Passagier', 'Passenger'],
+  ['Reiziger', 'Traveler'],
   ['Relatie', 'Relation'],
-  ['Tewerkgestelde', 'Tewerkgestelde'],
+  ['Tewerkgestelde', 'Forced labourer'],
   ['Vader', 'Father'],
   ['Vader van de bruid', 'Father of bride'],
   ['Vader van de bruidegom', 'Father of groom'],
@@ -105,7 +105,7 @@ export function detailSourceLabel(value: string) {
   const last = cache.get('source_types');
   const translated = last
     ? last.entries.find((entry) => displayText(entry.value) === term)?.label_en
-    : sourceLabels.get(term);
+    : (sourceLabels.get(term) ?? missingSourceLabels.get(term));
   const label = translated && displayText(translated).trim();
   return label && label !== term ? label : undefined;
 }
@@ -125,7 +125,8 @@ export async function archiveReference(topic: 'archives' | 'source_types', signa
           }))
         : sourceList.parse(await archiveJson('stats/sources', {}, signal)).map((x) => ({
             value: x.sourcetype,
-            label_en: x.sourcetypeenglish ?? undefined,
+            label_en:
+              x.sourcetypeenglish?.trim() || missingSourceLabels.get(displayText(x.sourcetype)),
             count: x.count,
           }));
     signal.throwIfAborted();
@@ -154,7 +155,8 @@ export function resolveLabel(
     (e) => e.label_en !== undefined && labelKey(e.label_en) === match,
   );
   if (candidates.length === 1 && candidates[0]) return candidates[0].value;
-  if (candidates.length === 0 && topic === 'relation_types') return term;
+  if (candidates.length === 0 && topic === 'relation_types')
+    return match === 'travelers' ? 'Reiziger' : term;
   throw invalidParams(
     `Unknown or ambiguous label. Consult genealogy_list_reference with topic=${topic}.`,
     { reason: 'unknown_reference_value' },

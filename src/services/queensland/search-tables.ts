@@ -12,6 +12,7 @@ import {
   cutoffNotice,
   estimatedBirthNotice,
   toRecordPage,
+  undatedFilterNotice,
   yearRangeText,
 } from '../genealogy/record-page.js';
 import type {
@@ -279,6 +280,7 @@ function toRecord(group: TableGroup, table: Table, row: Row): GenealogyRecord {
   const { columns, place } = table;
   const { descriptor } = group.source;
   const event = columns.span ? fileDate(row, columns.span) : eventDate(row, columns);
+  if (event && columns.date === 'Date of Conviction') event.status = 'date of conviction';
   const item =
     /(\d+)$/u.exec(cell(row, columns.link))?.[1] ??
     (row['Item ID'] !== undefined ? /(\d+)$/u.exec(cell(row, 'Item ID'))?.[1] : undefined);
@@ -333,6 +335,8 @@ export async function searchTables(
       : 0);
   const notices: string[] = [];
   if (cutoff !== undefined) notices.push(cutoffNotice(cutoff));
+  if (input.year_from !== undefined || input.year_to !== undefined)
+    notices.push(undatedFilterNotice);
   if (birth.length) notices.push(estimatedBirthNotice);
   return toRecordPage(input, {
     total,

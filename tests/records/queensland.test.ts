@@ -640,6 +640,32 @@ it('registers all 14 Queensland sources with expected groups, caps, privacy flag
   expect(summary.reduce((sum, item) => sum + item.tables, 0)).toBe(55);
 });
 
+it('retains the conviction year on a Moreton Bay entry without a full date', async () => {
+  const requests = serve([
+    [
+      0,
+      {
+        'LAST Name': 'ALEXANDER',
+        'Given Names': 'Daniel',
+        Year: 1839,
+        'Date of Conviction': null,
+        Age: null,
+        Ship: null,
+        'Item ID Source': null,
+        'Digital Image ID Source': null,
+      },
+    ],
+  ]);
+  const page = await search({ source: 'qld_convicts', last_name: 'Alexander', year_from: 1839 });
+  expect(page.records[0]?.event_date).toEqual({
+    raw: '1839',
+    year: 1839,
+    status: 'date of conviction',
+  });
+  expect(page.notices).toContainEqual(expect.stringContaining('undated'));
+  expect(requests[0]).toContain("y BETWEEN '1839'");
+});
+
 it('returns dated and undated Moreton Bay convicts from qld_convicts', async () => {
   serve([
     [
@@ -692,7 +718,13 @@ it('returns dated and undated Moreton Bay convicts from qld_convicts', async () 
     {
       record_type: 'convict record',
       persons: [{ name: 'Abel SMITH', role: 'convict' }],
-      event_date: { raw: '1827-03-15', year: 1827, month: 3, day: 15 },
+      event_date: {
+        raw: '1827-03-15',
+        year: 1827,
+        month: 3,
+        day: 15,
+        status: 'date of conviction',
+      },
       event_place: 'Moreton Bay, Queensland',
       details: {
         publisher: 'Queensland State Archives',

@@ -13,6 +13,9 @@ export function undatedNotice(count: number) {
 export const cutoffNotice = (cutoff: number) =>
   `Historical privacy filtering includes known event years through ${cutoff}.`;
 
+/** A filter rule, independent of whether any matching entries lack a date. */
+export const undatedFilterNotice = 'Event-year filters exclude undated entries.';
+
 export const recordedBirthNotice =
   'Birth-year filtering excludes index rows without a recorded birth year.';
 

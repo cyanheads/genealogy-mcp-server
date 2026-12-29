@@ -17,6 +17,7 @@ import {
   estimatedBirthNotice,
   recordedBirthNotice,
   toRecordPage,
+  undatedFilterNotice,
   yearRangeText,
 } from '../genealogy/record-page.js';
 import type {
@@ -306,6 +307,8 @@ export async function searchSeries(
   const byBirth = input.birth_year_from !== undefined || input.birth_year_to !== undefined;
   const notices: string[] = [];
   if (cutoff !== undefined) notices.push(cutoffNotice(cutoff));
+  if (input.year_from !== undefined || input.year_to !== undefined)
+    notices.push(undatedFilterNotice);
   if (byBirth) notices.push(series.age ? estimatedBirthNotice : recordedBirthNotice);
   const { last_name: last } = input;
   if (last && response.docs.some((doc) => !statesSurname(series, doc, last)))

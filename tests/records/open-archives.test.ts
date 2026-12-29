@@ -304,7 +304,10 @@ it('normalizes a filtered Open Archives match and reads its original A2A citatio
 it.each([
   ['dOPELING', 'Dopeling', 'Baptized', 'Doop', 'Baptism'],
   ['Buried', 'Begravene', 'Buried', 'Begraven', 'Burial'],
-  ['Travelers', 'Reiziger', 'Travelers', 'Vertrek', 'Departure'],
+  ['Travelers', 'Reiziger', 'Traveler', 'Vertrek', 'Departure'],
+  ['Traveler', 'Reiziger', 'Traveler', 'Vertrek', 'Departure'],
+  ['Passenger', 'Passagier', 'Passenger', 'Vertrek', 'Departure'],
+  ['Forced labourer', 'Tewerkgestelde', 'Forced labourer', 'Registratie', 'Registration'],
   ['Relatie', 'Relatie', 'Relation', 'Immigratie', undefined],
   ['Father of bride', 'Vader van de bruid', 'Father of bride', 'Huwelijk', 'Marriage'],
 ])(
@@ -574,7 +577,7 @@ it('normalizes A2A dates and birthplaces while preserving source attributes and 
         birth_date: { raw: 'omstreeks 1880', year: 1880 },
         birth_place: { Place: 'Birth village' },
         roles: [{ value: 'Kind', label_en: 'Child' }],
-        attributes: { BirthDate: birth, BirthPlace: { Place: 'Birth village' } },
+        attributes: { BirthDate: birth },
       },
       {
         id: 'P2',
@@ -1032,10 +1035,12 @@ it('cleans displayed A2A names and resolves a prefixed source type without a cat
       type: { value: 'other:Bidprentjesverzameling', label_en: 'Prayer card collection' },
       institution: 'Archief & collectie',
       collection: 'Déjà  vu',
-      source_metadata: Source,
+      source_metadata: {
+        SourceReference: { InstitutionName: Source.SourceReference.InstitutionName },
+      },
     },
     persons: [
-      { id: 'P1', name: 'Jantje Keizer', name_parts, attributes: { PersonName: name_parts } },
+      { id: 'P1', name: 'Jantje Keizer', name_parts },
       { id: 'P2', name: 'A  &  B < 3', name_parts: 'A  &  B < 3' },
     ],
   });
@@ -1089,7 +1094,7 @@ it('keeps the location of the source document out of the death event', async () 
   const detail = getRecordTool.output.parse(result.structuredContent);
   expect(detail.event?.place).toBeUndefined();
   expect(detail.additional_events?.[0]?.place).toEqual({ Place: 'Leiden' });
-  expect(detail.citation?.source_metadata).toEqual(Source);
+  expect(detail.citation?.source_metadata).toEqual({ SourcePlace: Source.SourcePlace });
 });
 
 it('preserves word boundaries and unfinished literal text in archival remarks', async () => {
