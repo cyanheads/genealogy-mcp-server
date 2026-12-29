@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.6.0](changelog/0.6.x/0.6.0.md) — 2026-12-29 · ⚠️ Breaking
+
+Adds Irish famine arrivals and Second World War Army enlistments (92 record sources), WikiTree photos, and birth-year record matching. Large records are returned in pages, and the source list is brief unless filtered.
+
 ## [0.5.1](changelog/0.5.x/0.5.1.md) — 2026-12-28
 
 Adds Range resume and item-keyed host routing for Internet Archive mirror downloads, sends Accept-Encoding: identity on mirror requests, fixes Minnesota mn_2019 Windows-1252 decoding, and fixes empty-chunk stall tracking and error-path body cancellation.

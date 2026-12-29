@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-28 23:48:36
+Generated on: 2026-12-29 17:58:54
 
 ```text
 genealogy-mcp-server/
@@ -29,6 +29,7 @@ genealogy-mcp-server/
 │   ├── 0.3.x/
 │   ├── 0.4.x/
 │   ├── 0.5.x/
+│   ├── 0.6.x/
 │   └── template.md
 ├── docs/
 │   ├── design.md
@@ -173,6 +174,7 @@ genealogy-mcp-server/
 │   │   │   ├── record-providers.ts
 │   │   │   ├── records.ts
 │   │   │   ├── search-records.ts
+│   │   │   ├── select-record-sources.ts
 │   │   │   ├── source-date.ts
 │   │   │   ├── tool-fields.ts
 │   │   │   └── upstream.ts
@@ -189,8 +191,12 @@ genealogy-mcp-server/
 │   │   │   ├── germany/
 │   │   │   │   └── ww1-casualties.ts
 │   │   │   ├── nara/
+│   │   │   │   ├── army-codes.ts
+│   │   │   │   ├── army.ts
 │   │   │   │   ├── arrivals.ts
-│   │   │   │   └── code-tables.ts
+│   │   │   │   ├── code-tables.ts
+│   │   │   │   ├── fixed-records.ts
+│   │   │   │   └── irish.ts
 │   │   │   ├── new-south-wales/
 │   │   │   │   ├── convicts.ts
 │   │   │   │   ├── estates.ts
@@ -247,6 +253,9 @@ genealogy-mcp-server/
 │   │   │   ├── search-table.ts
 │   │   │   └── tables.ts
 │   │   ├── open-archives/
+│   │   │   ├── archive-link-key.ts
+│   │   │   ├── archive-record-page.ts
+│   │   │   ├── birth-year-records.ts
 │   │   │   ├── client.ts
 │   │   │   ├── display-text.ts
 │   │   │   ├── open-archives-provider.ts
@@ -290,6 +299,7 @@ genealogy-mcp-server/
 │   │       ├── profile.ts
 │   │       ├── read-family.ts
 │   │       ├── read-people.ts
+│   │       ├── read-photos.ts
 │   │       ├── search-profiles.ts
 │   │       ├── walk-pedigree.ts
 │   │       └── wiki-request.ts
@@ -309,6 +319,7 @@ genealogy-mcp-server/
 │   │   ├── mirror.test.ts
 │   │   ├── named-indexes.test.ts
 │   │   ├── nara-arrivals.test.ts
+│   │   ├── nara-fixed.test.ts
 │   │   ├── projection.test.ts
 │   │   ├── publisher-files.test.ts
 │   │   ├── reader.test.ts
@@ -325,14 +336,19 @@ genealogy-mcp-server/
 │   ├── records/
 │   │   ├── discovery.test.ts
 │   │   ├── fixtures.ts
+│   │   ├── match-compare.test.ts
 │   │   ├── match-records.test.ts
+│   │   ├── matching-queries.test.ts
 │   │   ├── odwb.test.ts
 │   │   ├── open-archives.test.ts
 │   │   ├── prov.test.ts
 │   │   ├── queensland.test.ts
+│   │   ├── record-detail-page.test.ts
+│   │   ├── record-identifiers.test.ts
 │   │   ├── record-sources.test.ts
 │   │   ├── reference.test.ts
 │   │   ├── riksarkivet.test.ts
+│   │   ├── search-scope.test.ts
 │   │   ├── socrata-sources.test.ts
 │   │   ├── socrata.test.ts
 │   │   ├── source-date.test.ts
@@ -341,6 +357,7 @@ genealogy-mcp-server/
 │       ├── fixtures.ts
 │       ├── match-profiles.test.ts
 │       ├── pedigree.test.ts
+│       ├── photos.test.ts
 │       └── profiles.test.ts
 ├── .dockerignore
 ├── .env.example
