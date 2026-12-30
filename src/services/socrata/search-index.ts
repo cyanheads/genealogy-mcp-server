@@ -19,6 +19,7 @@ import { overlapsYears, type ReadDate, readColumnDate } from '../genealogy/sourc
 import { requestJson } from '../genealogy/upstream.js';
 import { detailField, type Index, type Party, type WholeName } from './index-definition.js';
 import { datasetMetadataUrl, indexes } from './indexes.js';
+import { addMarriageParties } from './nyc-marriages.js';
 import { cell, type Row, rowSchema, surnameCell } from './socrata-row.js';
 import {
   birthDateYearPredicate,
@@ -41,6 +42,10 @@ const pacers = new Map(
 const metadataSchema = z.object({ rowsUpdatedAt: z.number().finite().positive() });
 
 const countSchema = z.tuple([z.object({ matches: z.string().regex(/^\d+$/) })]);
+const ageGroups = z.array(
+  z.object({ year: z.string(), age: z.string(), matches: z.string().regex(/^\d+$/) }),
+);
+const projectionPage = 50_000;
 /** Rows read per request when a source's rows are filtered here. */
 const scanPage = 5000;
 
@@ -505,6 +510,18 @@ function rowPredicate(index: Index, input: RecordQuery) {
 function birthPredicate(index: Index, input: RecordQuery, latest: number | undefined) {
   const { birth_year_from: from, birth_year_to: to } = input;
   const parts: string[] = [];
+  if (index.id === 'nyc_deaths' && (from !== undefined || to !== undefined)) {
+    /**
+     * Narrow common surnames on the portal. Forward every irregular age to the full local
+     * reader, including compound values and month counts spanning more than a year.
+     */
+    const years = "split_part(age,' ',1)";
+    const digit = (n: number) => `substring(${years},${n},1) between '0' and '9'`;
+    const simple = `age = ${years} || ' y' AND length(${years}) between 1 and 3 AND ${digit(1)} AND (length(${years}) < 2 OR ${digit(2)}) AND (length(${years}) < 3 OR ${digit(3)})`;
+    parts.push(
+      `age is not null AND case(${simple}, year - ${years}::number between ${from ?? 1} and ${(to ?? 9999) + 1}, true, true)`,
+    );
+  }
   if (index.birthDate && (from !== undefined || to !== undefined))
     parts.push(
       birthDateYearPredicate(
@@ -592,11 +609,8 @@ export async function searchIndex(
     (index.rowYears && (lower !== undefined || upper !== undefined)) ||
     (index.age && !index.age.sql && (byBirth || latestBirth !== undefined)) ||
     (protectedMode && index.withholdRow !== undefined);
-  const where = [
-    ...rowPredicate(index, input),
-    ...yearPredicate(index, lower, upper),
-    ...birthPredicate(index, input, latestBirth),
-  ].join(' AND ');
+  const baseFilters = [...rowPredicate(index, input), ...yearPredicate(index, lower, upper)];
+  const where = [...baseFilters, ...birthPredicate(index, input, latestBirth)].join(' AND ');
   const columns = new Set<string>([
     ...[...index.parties, ...(index.relatives ?? [])].flatMap((party) =>
       'name' in party
@@ -614,11 +628,11 @@ export async function searchIndex(
   // A failed read ends the search, so it also stops the concurrent read instead of leaving it retrying.
   const abandon = new AbortController();
   const reads = AbortSignal.any([signal, abandon.signal]);
-  const page = (offset: number, take: number) =>
+  const page = (offset: number, take: number, projection = [...columns].join(',')) =>
     read(
       index,
       {
-        $select: [...columns].join(','),
+        $select: projection,
         $where: where,
         $order: ':id',
         $limit: String(take),
@@ -637,8 +651,12 @@ export async function searchIndex(
       birth: { from: input.birth_year_from, to: input.birth_year_to },
     };
     let undated = 0;
-    for (let at = 0; ; at += scanPage) {
-      const batch = await page(at, scanPage);
+    for (let at = 0; ; ) {
+      // Only year and age affect the NYC count. Keep the same row order across projections.
+      const skip = input.offset - total;
+      const countOnly = index.id === 'nyc_deaths' && skip >= scanPage;
+      const take = countOnly ? Math.min(projectionPage, skip) : scanPage;
+      const batch = await page(at, take, countOnly ? 'year,age' : undefined);
       for (const row of batch) {
         if (!matchesNames(index, row, input)) continue;
         if (protectedMode && index.withholdRow?.(row, latestVisibleBirth())) continue;
@@ -648,7 +666,35 @@ export async function searchIndex(
         if (total >= input.offset && rows.length < limit) rows.push(row);
         total++;
       }
-      if (batch.length < scanPage) break;
+      if (batch.length < take) break;
+      if (index.id === 'nyc_deaths' && rows.length === limit) {
+        // Count the whole selection by age and year instead of reading the remaining names.
+        let count = 0;
+        for (let offset = 0; ; offset += projectionPage) {
+          const groups = ageGroups.parse(
+            await read(
+              index,
+              {
+                $select: 'year,age,count(*) as matches',
+                $where: [...baseFilters, 'age is not null', 'year is not null'].join(' AND '),
+                $group: 'year,age',
+                $order: 'year,age',
+                $limit: String(projectionPage),
+                $offset: String(offset),
+              },
+              reads,
+            ),
+          );
+          for (const group of groups)
+            if (matchesYears(index, group, filter) === true) count += Number(group.matches);
+          if (groups.length < projectionPage) break;
+        }
+        if (!Number.isSafeInteger(count) || count < total)
+          throw serializationError('The NYC age counts disagree with the death index page.');
+        total = count;
+        break;
+      }
+      at += take;
     }
     if (undated && !index.protectedEvent) notices.push(undatedNotice(undated));
   } else {
@@ -667,9 +713,16 @@ export async function searchIndex(
       : undefined;
   if (vaVeterans?.degraded) notices.push(vaVeteranDegradedNotice);
   else if (vaVeterans?.omitted) notices.push(vaVeteranOmittedNotice);
+  const records = rows.map((row) => normalize(index, row, protectedMode, vaVeterans?.verified));
+  if (index.id === 'nyc_marriages' && rows.length) {
+    const notice = await addMarriageParties(rows, records, cutoff, signal, (params, active) =>
+      read(index, params, active),
+    );
+    if (notice) notices.push(notice);
+  }
   return toRecordPage(input, {
     total,
-    records: rows.map((row) => normalize(index, row, protectedMode, vaVeterans?.verified)),
+    records,
     asOf: await asOfPromise,
     notices,
   });

@@ -66,7 +66,7 @@ export const cataloniaIndexes: Index[] = [
     window: 'lifetime',
     catalogueYears: [1936, 1978],
     description:
-      'People tried by Franco-era military courts in Catalonia, 1938–1978, most of them in 1938–1942. Years are the year the case opened. The archive reference identifies the file to request. Text is in Catalan.',
+      'People tried by Franco-era military courts in Catalonia, 1938–1978, most of them in 1938–1942. Years are the year the case opened. The archive reference identifies the file to request. Places and court terms are in Catalan. Given names often appear in Spanish. Try José as well as Josep.',
     parties: [{ role: 'defendant', first: 'nom', last: 'cognoms', wholeWords: true }],
     date: 'any_inicial',
     year: 'any_inicial',

@@ -3,7 +3,7 @@ import type { SourceDescriptor } from '../genealogy/records.js';
 import { readTerminalYear } from '../genealogy/source-date.js';
 import { burialIndexes } from './burial-indexes.js';
 import { cataloniaIndexes } from './catalonia-indexes.js';
-import { countyIndexes } from './county-indexes.js';
+import { countyIndexes, yearsOfAge } from './county-indexes.js';
 import type { Index } from './index-definition.js';
 import { novaScotiaIndexes } from './nova-scotia-indexes.js';
 import { cell, type Row } from './socrata-row.js';
@@ -33,7 +33,6 @@ const nycPlaces = new Map(
   ),
 );
 const nycAllBoroughs = new Set(['NEW YORK', 'NEW YORK CITY', 'NYC']);
-const nycTailPattern = /,\s*(?:NY|NEW YORK|NYC|NEW YORK CITY)\s*$/iu;
 
 export type NycPlaceResolution = { kind: 'county'; county: string } | { kind: 'all_boroughs' };
 
@@ -42,13 +41,27 @@ export type NycPlaceResolution = { kind: 'county'; county: string } | { kind: 'a
  * recognize `New York` / `New York City` / `NYC` as all five boroughs.
  */
 export function resolveNycPlace(place: string): NycPlaceResolution | undefined {
-  const trimmed = place.trim();
-  const stripped = trimmed.replace(nycTailPattern, '').trim();
-  const upper = stripped.toUpperCase();
-  const direct = nycPlaces.get(upper);
-  if (direct) return { kind: 'county', county: direct.county };
-  if (nycAllBoroughs.has(upper)) return { kind: 'all_boroughs' };
-  return undefined;
+  const parts = place
+    .toUpperCase()
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  while (parts.length > 1) {
+    const tail = parts.at(-1);
+    if (!tail || (tail !== 'NY' && !nycAllBoroughs.has(tail))) break;
+    parts.pop();
+  }
+  const last = parts.pop();
+  if (!last) return;
+  if (!parts.length && nycAllBoroughs.has(last)) return { kind: 'all_boroughs' };
+  const borough = nycPlaces.get(last);
+  if (!borough) return;
+  // A neighborhood can precede its borough, but two different boroughs cannot agree.
+  for (const part of parts) {
+    const other = nycPlaces.get(part);
+    if (other && other.county !== borough.county) return;
+  }
+  return { kind: 'county', county: borough.county };
 }
 
 const nycPlaceValues = [
@@ -134,6 +147,21 @@ export const indexes: Index[] = [
     date: 'dateof_death',
     year: 'data_year',
     numericYear: true,
+    sparseBirthYears: true,
+    age: {
+      read: (row) => {
+        const age = cell(row, 'decedent_age');
+        const unit = cell(row, 'age_units');
+        if (!age || !unit || !/^\d{1,3}$/u.test(age) || !/^(?:Yrs|Mon|Day|Hrs|Min)$/u.test(unit))
+          return;
+        return yearsOfAge(`${age} ${unit}`);
+      },
+      year: (row) => readTerminalYear(cell(row, 'data_year') ?? '').date.year,
+      sql: {
+        year: 'data_year',
+        age: "case(trim(age_units)='Yrs' AND decedent_age between 0 and 120, decedent_age, trim(age_units)='Mon' AND decedent_age between 0 and 999, floor(decedent_age/12), trim(age_units) in ('Day','Hrs','Min') AND decedent_age between 0 and 364, 0)",
+      },
+    },
     places: [],
     detail: ['data_year', 'stfileno', 'decedent_age', 'age_units', 'gender', 'residence_code'],
   },
@@ -147,6 +175,11 @@ export const indexes: Index[] = [
     description: 'New York City index to digitized death certificates.',
     searchableYears: [1862, 1948],
     numericYear: true,
+    sparseBirthYears: true,
+    age: {
+      read: (row) => yearsOfAge(cell(row, 'age')),
+      year: (row) => readTerminalYear(cell(row, 'year') ?? '').date.year,
+    },
     detail: [...nyc.detail, 'age'],
   },
   {
@@ -201,7 +234,8 @@ export const indexes: Index[] = [
     pageLimit: 1600,
     dataset: 'j62e-7maa',
     kind: 'marriage',
-    description: 'New York City marriage certificate index, one party per row.',
+    description:
+      'New York City marriage certificate index, one registered person per row. Other names sharing the certificate number, borough and year are shown when available. Ambiguous groups do not establish a spouse.',
     searchableYears: [1866, 1937],
     protectedEvent: true,
   },

@@ -583,21 +583,23 @@ it('rejects impossible venue and year scopes before any provider request', async
 });
 
 it('finds both marriage rows by certificate and normalizes Brooklyn for count and page', async () => {
+  const names = [
+    { first_name: 'Ada', last_name: 'Fixture' },
+    { first_name: 'Ada', last_name: 'Example' },
+  ].map((name) => ({ ...name, year: '1866', number: '39A', county: 'KINGS' }));
   const fetch = mockFetch((url) => {
     if (url.pathname.startsWith('/api/views/')) return new Response(null, { status: 404 });
     const where = url.searchParams.get('$where');
+    if (where?.includes('number in')) return names;
     expect(where).toContain("number = '39A'");
     expect(where).toContain("upper(county) = 'KINGS'");
     expect(where).toContain("year between '1866' and '1866'");
     expect(where).not.toContain('first_name');
     if (!url.searchParams.has('$offset')) return [{ matches: '2' }];
-    const names = [
-      { first_name: 'Ada', last_name: 'Fixture' },
-      { first_name: 'Ada', last_name: 'Example' },
-    ];
-    return names
-      .map((name) => ({ ...name, year: '1866', number: '39A', county: 'KINGS' }))
-      .slice(Number(url.searchParams.get('$offset')), Number(url.searchParams.get('$offset')) + 1);
+    return names.slice(
+      Number(url.searchParams.get('$offset')),
+      Number(url.searchParams.get('$offset')) + 1,
+    );
   });
   const args = {
     source: 'nyc_marriages',
@@ -614,7 +616,14 @@ it('finds both marriage rows by certificate and normalizes Brooklyn for count an
     has_more: true,
     next_offset: 1,
     records: [
-      { event_place: 'KINGS', details: { number: '39A' }, persons: [{ name: 'Ada Fixture' }] },
+      {
+        event_place: 'KINGS',
+        details: { number: '39A' },
+        persons: [
+          { name: 'Ada Fixture' },
+          { name: 'Ada Example', role: 'shares certificate number' },
+        ],
+      },
     ],
   });
   const second = await runToolContract(searchRecordsTool, { ...args, offset: 1 });
@@ -622,9 +631,16 @@ it('finds both marriage rows by certificate and normalizes Brooklyn for count an
   expect(second.structuredContent).toMatchObject({
     total: 2,
     has_more: false,
-    records: [{ persons: [{ name: 'Ada Example' }] }],
+    records: [
+      {
+        persons: [
+          { name: 'Ada Example' },
+          { name: 'Ada Fixture', role: 'shares certificate number' },
+        ],
+      },
+    ],
   });
-  expect(resourceCalls(fetch)).toHaveLength(4);
+  expect(resourceCalls(fetch)).toHaveLength(6);
 });
 
 it('combines a given name and Soundex and requires scope for a nameless certificate request', async () => {
@@ -890,7 +906,7 @@ it('filters VA gravesites by birth_year_from and birth_year_to across all stored
   );
   expectInvalid(
     await runToolContract(searchRecordsTool, {
-      source: 'nyc_deaths',
+      source: 'ct_deaths',
       last_name: 'Fixture',
       birth_year_from: 1900,
     }),

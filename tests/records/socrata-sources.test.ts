@@ -596,6 +596,11 @@ it.each([
   ['about 21yrs', 21],
   ['62yr 5mo 18days', 62],
   ['1mos11days', 0],
+  ['18 months', 1],
+  ['54 weeks', 1],
+  ['1da y', undefined],
+  ['4 1/2', undefined],
+  ['4-5 yrs', undefined],
   ['0yr 1mo', 0],
   // Two ages, no age, and an impossible one.
   ['18 or 19', undefined],

@@ -12,14 +12,36 @@ const read = (column: string, reading: DateReading) => (row: Row) => {
   return raw === undefined ? undefined : readDate(raw, reading);
 };
 
-/** Whole years in an age such as `62`, `abt 60`, `62yr 5mo 18days` or `4 mos`. Two ages state neither. */
+/** Whole years in NYC, state and inquest ages such as `62`, `18 m`, `1y3m12 d` or `62yr 5mo 18days`. */
 export function yearsOfAge(text: string | undefined) {
-  const match = /^(?:abt\.?|about) ?(\d{1,3}) ?([a-z]?)|^(\d{1,3}) ?([a-z]?)/iu.exec(text ?? '');
-  const age = match?.[1] ?? match?.[3];
-  const unit = (match?.[2] ?? match?.[4] ?? '').toLowerCase();
-  if (age === undefined || Number(age) > 120) return;
-  if (unit === '' || unit === 'y') return Number(age);
-  return 'mdhw'.includes(unit) ? 0 : undefined;
+  if (!text) return;
+  const age = text.trim().replace(/^(?:abt\.?|about)\s*/iu, '');
+  if (/^\d{1,3}$/u.test(age)) return Number(age) <= 120 ? Number(age) : undefined;
+  /**
+   * Consume all components in descending order. A leading number alone would accept “1da y”,
+   * a range or a fraction, and the m in “min” must not be read as months.
+   */
+  const part =
+    /(\d{1,3})\s*(years?|yrs?|y|minutes?|mins?|months?|mons?|mos?|m|weeks?|wks?|w|days?|d|hours?|hrs?|h)\.?,?\s*/iuy;
+  let years = 0;
+  let days = 0;
+  let previous = -1;
+  while (part.lastIndex < age.length) {
+    const match = part.exec(age);
+    const unit = match?.[2]?.toLowerCase();
+    if (!unit) return;
+    const rank = unit.startsWith('mi') ? 5 : 'ymwdh'.indexOf(unit[0] ?? '');
+    if (rank <= previous) return;
+    previous = rank;
+    const amount = Number(match?.[1]);
+    if (rank === 0) years = amount;
+    if (rank === 1) years += Math.floor(amount / 12);
+    if (rank === 2) days += amount * 7;
+    if (rank === 3) days += amount;
+  }
+  if (previous < 0 || Math.floor(days / 365) !== Math.floor(days / 366)) return;
+  years += Math.floor(days / 365);
+  return years <= 120 ? years : undefined;
 }
 
 const collectionName = (row: Row) => {

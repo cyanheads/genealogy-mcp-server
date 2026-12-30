@@ -75,6 +75,17 @@ const liveCaps = {
   be_seneffe_marriages: 1600,
   be_namur_burials: 1300,
 };
+
+it('distinguishes the court language from the spelling of Catalan defendants’ given names', async () => {
+  mockFetch(() => new Response(null, { status: 404 }));
+  const result = await runToolContract(listReferenceTool, {
+    topic: 'sources',
+    filter: 'es_catalonia_trials',
+  });
+  expectParity(result);
+  expect(resultText(result)).toContain('José');
+  expect(resultText(result)).toContain('Josep');
+});
 const mirrorCaps = {
   va_birls: 1000,
   ny_deaths_pre1957: 1300,
