@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-30 04:21:20
+Generated on: 2026-12-30 04:33:25
 
 ```text
 genealogy-mcp-server/
@@ -30,6 +30,7 @@ genealogy-mcp-server/
 │   ├── 0.4.x/
 │   ├── 0.5.x/
 │   ├── 0.6.x/
+│   ├── 0.7.x/
 │   └── template.md
 ├── docs/
 │   ├── design.md

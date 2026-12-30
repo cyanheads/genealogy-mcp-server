@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "genealogy-mcp-server",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Research family history across WikiTree, Open Archives, and public birth, marriage, death, burial, military, court, and immigration records from Europe, Africa, the Americas, and Australia via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",

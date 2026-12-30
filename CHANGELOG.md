@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.7.0](changelog/0.7.x/0.7.0.md) — 2026-12-29 · ⚠️ Breaking
+
+Record matching distinguishes namesakes using exact dates, family roles and NYC marriage certificates.
+
 ## [0.6.0](changelog/0.6.x/0.6.0.md) — 2026-12-29 · ⚠️ Breaking
 
 Adds Irish famine arrivals and Second World War Army enlistments (92 record sources), WikiTree photos, and birth-year record matching. Large records are returned in pages, and the source list is brief unless filtered.
