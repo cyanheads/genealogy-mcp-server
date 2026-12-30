@@ -1420,58 +1420,66 @@ describe('genealogy_find_common_ancestors', () => {
     });
   });
 
-  it('caps a page at 2,000 shared ancestors and continues across every page', async () => {
-    const fetchMock = mockSharedPedigree(11);
-    const input = { a: 1, b: 2, generations: 12, limit: 3000 };
-    const capNotice = ['The requested page size was capped at 2,000 shared ancestors.'];
-    const first = comparison(await runToolContract(findCommonAncestorsTool, input));
-    expect(first).toMatchObject({
-      limit: 2000,
-      common_total: 4094,
-      has_more: true,
-      next_offset: 2000,
-      notices: capNotice,
-      nearest: [
-        { id: 110000, generations_from_a: 2, generations_from_b: 1 },
-        { id: 110001, generations_from_a: 2, generations_from_b: 1 },
-      ],
-    });
-    expect(first.common).toHaveLength(2000);
-    expect(first.common?.[1999]).toMatchObject({
-      id: 20977,
-      generations_from_a: 11,
-      generations_from_b: 10,
-    });
+  // Derive the complete order from the fixture. Every page must have exactly its share of all 4,094 IDs.
+  const expectedAncestors = Array.from({ length: 11 }, (_, index) => {
+    const generation = index + 1;
+    const width = 2 ** generation;
+    const base = (12 - generation) * 10_000;
+    // The first quarter of each generation from the grandparents on also descends via the mother.
+    const viaMother = new Set<number>();
+    if (generation >= 2) {
+      for (let i = 0; i < width / 4; i++) viaMother.add((3 * i) % width);
+    }
+    return Array.from({ length: width }, (_, i) => ({
+      id: base + i,
+      generations_from_a: generation + (viaMother.has(i) ? 0 : 1),
+      generations_from_b: generation,
+    })).sort((a, b) => a.generations_from_a - b.generations_from_a || a.id - b.id);
+  }).flat();
 
-    const second = comparison(
-      await runToolContract(findCommonAncestorsTool, { ...input, offset: first.next_offset }),
-    );
-    expect(second).toMatchObject({ offset: 2000, next_offset: 4000, notices: capNotice });
-    expect(second.common).toHaveLength(2000);
-    expect(second.common?.[0]).toMatchObject({ id: 20978 });
-    expect(second.common?.[1999]).toMatchObject({ id: 11953 });
-
-    const third = comparison(
-      await runToolContract(findCommonAncestorsTool, { ...input, offset: second.next_offset }),
-    );
-    expect(third).toMatchObject({ offset: 4000, has_more: false, notices: capNotice });
-    expect(third).not.toHaveProperty('next_offset');
-    expect(third.common).toHaveLength(94);
-    expect(third.common?.[0]).toMatchObject({ id: 11954 });
-    expect(third.common?.at(-1)).toMatchObject({
-      id: 12047,
-      generations_from_a: 12,
-      generations_from_b: 11,
-    });
-
-    const all = [...(first.common ?? []), ...(second.common ?? []), ...(third.common ?? [])];
-    expect(new Set(ids(all)).size).toBe(4094);
-    // Distance-major keys: with unique IDs, a sorted sequence is strictly ordered with no overlap or gap.
-    const keys = all.map((row) => (row.generations_from_a + row.generations_from_b) * 1e6 + row.id);
-    expect(keys).toEqual([...keys].sort((left, right) => left - right));
-    // Five upstream pages per walk, two walks per call, three calls.
-    expect(fetchMock).toHaveBeenCalledTimes(30);
-  });
+  it.each([
+    [0, 2000, 110000, 20977],
+    [2000, 4000, 20978, 11953],
+    [4000, undefined, 11954, 12047],
+  ] as const)(
+    'caps a page at 2,000 shared ancestors and continues across every page at offset %i',
+    async (offset, next, first, last) => {
+      const fetchMock = mockSharedPedigree(11);
+      const result = comparison(
+        await runToolContract(findCommonAncestorsTool, {
+          a: 1,
+          b: 2,
+          generations: 12,
+          limit: 3000,
+          ...(offset && { offset }),
+        }),
+      );
+      expect(result).toMatchObject({
+        limit: 2000,
+        offset,
+        common_total: 4094,
+        has_more: next !== undefined,
+        notices: ['The requested page size was capped at 2,000 shared ancestors.'],
+        nearest: [
+          { id: 110000, generations_from_a: 2, generations_from_b: 1 },
+          { id: 110001, generations_from_a: 2, generations_from_b: 1 },
+        ],
+      });
+      if (next === undefined) expect(result).not.toHaveProperty('next_offset');
+      else expect(result.next_offset).toBe(next);
+      expect(result.common?.[0]?.id).toBe(first);
+      expect(result.common?.at(-1)?.id).toBe(last);
+      expect(
+        result.common?.map(({ id, generations_from_a, generations_from_b }) => ({
+          id,
+          generations_from_a,
+          generations_from_b,
+        })),
+      ).toEqual(expectedAncestors.slice(offset, next));
+      // Five upstream pages for each of the two walks.
+      expect(fetchMock).toHaveBeenCalledTimes(10);
+    },
+  );
 
   it.each([
     [{ limit: 0 }, 'limit'],

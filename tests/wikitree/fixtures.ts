@@ -39,5 +39,6 @@ export function expectParity(
   const text = resultText(result);
   const json = /^(`{3,})json\n([\s\S]*?)\n\1(?:\n|$)/u.exec(text)?.[2];
   expect(json).toBeDefined();
-  expect(JSON.parse(json ?? '')).toEqual(JSON.parse(JSON.stringify(result.structuredContent)));
+  // The formatter writes compact JSON. Compare the wire bytes even for multi-thousand-person pages.
+  expect(json).toBe(JSON.stringify(result.structuredContent));
 }
