@@ -425,6 +425,48 @@ it('matches bhi:78a37833 linked Van Gogh family, flags Van_Gogh-79 chronology co
   expect(wtCalls.filter((r) => r.searchParams.action === 'getPeople')).toHaveLength(0);
 });
 
+it('retains prefixed family roles alongside officials and skips only the lone official', async () => {
+  stubFetchByHost((url) => {
+    if (url.origin === 'https://api.openarchieven.nl')
+      return {
+        ...bhiVincentBirth,
+        Person: [...bhiVincentBirth.Person, { '@pid': 'official', PersonName: 'Piet Bakker' }],
+        RelationEP: [
+          { PersonKeyRef: 'Person:father', RelationType: 'other:Notaris' },
+          { PersonKeyRef: 'Person:father', RelationType: 'other:Vader kind' },
+          { PersonKeyRef: 'Person:mother', RelationType: 'other:Moeder kind' },
+          { PersonKeyRef: 'Person:mother', RelationType: 'other:Getuige' },
+          { PersonKeyRef: 'Person:child', RelationType: 'Kind' },
+          { PersonKeyRef: 'official', RelationType: 'other:Notaris' },
+        ],
+      };
+    if (url.searchParams.get('action') === 'getRelatives') return [{ status: 0, items: [] }];
+    const matches = [wtTheodorus77, wtAnnaCarbentus1].filter(
+      (p) => p.FirstName === url.searchParams.get('FirstName'),
+    );
+    return [{ status: 0, start: 0, limit: 10, total: matches.length, matches }];
+  });
+  for (const include_witnesses of [false, true]) {
+    const result = await runToolContract(matchProfilesTool, {
+      record_id: 'bhi:mixed',
+      include_witnesses,
+    });
+    expectParity(result);
+    const data = matchProfilesTool.output.parse(result.structuredContent);
+    expect(data.skipped_persons?.map((p) => p.role) ?? []).toEqual(
+      include_witnesses ? [] : ['other:Notaris'],
+    );
+    expect(data.persons?.map((p) => p.role)).toEqual(
+      expect.arrayContaining(['other:Vader kind', 'other:Moeder kind']),
+    );
+    expect(data.unmatched).toContainEqual(
+      expect.objectContaining({
+        relationship: 'child of Theodorus van Gogh & Anna Cornelia Carbentus',
+      }),
+    );
+  }
+});
+
 it('skips all four Getuige witnesses on hga:0919CF97 by default, uses parent/age queries, and includes them when include_witnesses is true', async () => {
   const { requests: defaultReqs } = stubFetchByHost((url) => {
     if (url.origin === 'https://api.openarchieven.nl') return hgaMarriage1851;

@@ -215,5 +215,15 @@ export async function readFamily(key: string, withholdLiving: boolean, signal: A
     openEnds.push(...details.openEnds);
     return { ...details.person, roles: [...roles] };
   });
-  return { root: summarize(root), people, openEnds, marriages };
+  // Keep structured names off the public relative rows. Only visible relatives reach this map.
+  const nameParts = (id: number) => {
+    const row = relatives.get(id)?.row;
+    if (!row) return;
+    return {
+      first: row.FirstName || row.RealName || undefined,
+      middle: row.MiddleName || undefined,
+      surnames: [row.LastNameAtBirth || undefined, row.LastNameCurrent || undefined],
+    };
+  };
+  return { root: summarize(root), people, openEnds, marriages, nameParts };
 }

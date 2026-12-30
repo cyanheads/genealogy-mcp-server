@@ -2,6 +2,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { birthDateRestricted, searchProfiles } from '../wikitree/search-profiles.js';
+import { requireSearchTerms } from './name-folding.js';
 import type { RecordGroup, RecordQuery, SourceDescriptor } from './records.js';
 import {
   historicalYearTo,
@@ -179,6 +180,7 @@ type PlannedRecord =
     };
 
 export async function discover(q: PersonQuery, callerSignal: AbortSignal) {
+  requireSearchTerms(q, 'first_name', 'last_name', 'place');
   if (!q.first_name && !q.last_name)
     throw invalidParams('Supply at least one first or last name.', { reason: 'name_required' });
   if (q.birth_year !== undefined && q.death_year !== undefined && q.birth_year > q.death_year)

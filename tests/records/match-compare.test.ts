@@ -1,15 +1,154 @@
 /** @fileoverview Documentary place, chronology and family comparisons shared by matching tools. */
 import { expect, it } from 'vitest';
 import {
+  compareDates,
   compareSubjectWithRecord,
   deriveBirthDateFromAge,
   parseComparableDate,
-  parseFlatName,
 } from '../../src/services/genealogy/match-compare.js';
+import {
+  buildStructuredName,
+  compareNames,
+  firstGivenAndSurname,
+  parseFlatName,
+} from '../../src/services/genealogy/match-name.js';
 import { recordSource } from '../../src/services/genealogy/search-records.js';
 
 const date = parseComparableDate;
 const wedding = date('1851-05-21');
+
+it.each([
+  ['before', '1875', 'agrees'],
+  ['before', '1869', 'conflicts'],
+  ['after', '1869', 'agrees'],
+  ['after', '1872', 'conflicts'],
+  ['guess', '1873-01-14', 'agrees'],
+  ['guess', '1874-01-14', 'conflicts'],
+] as const)(
+  'compares a birth %s %s against a recorded age in either direction',
+  (qualifier, value, status) => {
+    const bound = date(value, qualifier);
+    const estimate = deriveBirthDateFromAge(39, date('1910-01-15'));
+    for (const result of [
+      compareDates('birth_date', bound, estimate),
+      compareDates('birth_date', estimate, bound),
+    ]) {
+      expect(result?.status).toBe(status);
+      expect(result?.note).not.toContain('Exact age');
+    }
+  },
+);
+
+it('accounts for uncertainty in the event year when estimating birth', () => {
+  const estimate = deriveBirthDateFromAge(39, date('1910-01-15', 'guess'));
+  expect(compareDates('birth_date', date('1868'), estimate)?.status).toBe('agrees');
+  expect(compareDates('birth_date', date('1867'), estimate)?.status).toBe('conflicts');
+});
+
+it('keeps the spelling evidence alongside partial and preferred matches', () => {
+  const partial = compareNames('child', parseFlatName('Arnoud'), parseFlatName('Aarnoud Six'));
+  expect(partial?.note).toContain('spelled differently');
+  expect(partial?.note).toContain('surname absent');
+  const preferred = buildStructuredName({
+    first: 'Jan',
+    preferred: ['Aarnoud'],
+    surnames: ['Six'],
+  });
+  const alternate = compareNames('name', preferred, parseFlatName('Arnoud Six'));
+  expect(alternate?.note).toContain('preferred');
+  expect(alternate?.note).toContain('spelled differently');
+});
+
+it('retains both initial and spelling evidence with omitted middle names', () => {
+  const a = parseFlatName('Frans J. Johann Six');
+  const b = parseFlatName('Frans Julius Albert Johan Six');
+  expect(compareNames('father', a, b)?.note).toContain('initial');
+  expect(compareNames('father', b, a)?.note).toContain('spelled differently');
+});
+
+it.each([' Jr.', ' sR', ' II', ' III', ' IV', ', Jr.', ',Jr.', ' J.R.'])(
+  'recognizes the suffix %s',
+  (suffix) => {
+    const raw = `Jan van der Meer${suffix}`;
+    expect(parseFlatName(raw)).toMatchObject({ raw, given: ['JAN'], surnames: ['van der Meer'] });
+    expect(parseFlatName('II')).toMatchObject({ given: ['II'], surnames: [] });
+  },
+);
+
+it.each([
+  'Baron',
+  'Barones',
+  'Baronesse',
+  'Jonkheer',
+  'Jonkvrouw',
+  'Jhr.',
+  'Jkvr',
+  'Freule',
+  'Graaf',
+  'Gravin',
+])('keeps %s out of comparisons and paired queries', (title) => {
+  for (const raw of [`${title} Jan Six`, `Jan (${title}) Six`, `Jan Six (${title})`]) {
+    const name = parseFlatName(raw);
+    expect(name).toMatchObject({ raw, given: ['JAN'], surnames: ['Six'] });
+    expect(firstGivenAndSurname(name)).toEqual({ firstGiven: 'Jan', surname: 'Six' });
+  }
+});
+
+it.each([
+  ['Aarnoud', 'Arnoud'],
+  ['Elisabeth', 'Elizabeth'],
+  ['Joseph', 'Jozef'],
+  ['Gijsbert', 'Gysbert'],
+  ['Christina', 'Kristina'],
+  ['Catharina', 'Katarina'],
+  ['Johann', 'Johan'],
+  ['Frederick', 'Frederik'],
+  ['Raphaella', 'Rafaela'],
+  ['Frans J. Johann', 'Frans Julius Johan'],
+])('notes spelling variants in %s and %s', (a, b) => {
+  const subject = `${a} Six`;
+  const record = `${b} Six`;
+  expect(compareNames('name', parseFlatName(subject), parseFlatName(record))).toMatchObject({
+    subject,
+    record,
+    status: 'agrees',
+    note: expect.stringContaining('spelled differently'),
+  });
+  expect(compareNames('name', parseFlatName(`Jan ${a}`), parseFlatName(`Jan ${b}`))?.status).toBe(
+    'conflicts',
+  );
+});
+
+it.each([
+  ['Jan de Graaf', 'de Graaf, Jan'],
+  ['Anna Maria Baron', 'Baron, Anna M'],
+  ['Jan Graaf', 'Graaf, Jan'],
+  ['Friedrich Hofjr', 'Hofjr, Friedrich'],
+  ['Jan van der Meer', 'J. van der Meer'],
+])('preserves the name in %s against %s', (left, right) => {
+  expect(compareNames('name', parseFlatName(left), parseFlatName(right))).toMatchObject({
+    status: 'agrees',
+    subject: left,
+    record: right,
+  });
+});
+
+it.each([
+  ['Cornelis', 'Cornelia'],
+  ['Hendrik', 'Hendrika'],
+  ['John', 'Joan'],
+  ['Hanna', 'Anna'],
+  ['Eliza', 'Elisha'],
+  ['René', 'Renée'],
+  ['Anna', 'Anne'],
+  ['Eliz', 'Ellis'],
+  ['Bella', 'Bela'],
+  ['John C', 'John K'],
+  ['Jan Marie Anna', 'Jan Anna Marie'],
+])('keeps distinct given names %s and %s apart', (left, right) => {
+  const result = compareNames('name', parseFlatName(`${left} Six`), parseFlatName(`${right} Six`));
+  expect(result?.status).toBe('conflicts');
+});
 
 it('permits a parent who died before the wedding and rejects birth after the wedding', () => {
   for (const [birth, status] of [

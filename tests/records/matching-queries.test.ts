@@ -326,3 +326,37 @@ it('lets another archive search through while it reads birth-year links', async 
   await vi.advanceTimersByTimeAsync(15_000);
   expect((await matching).structuredContent).toMatchObject({ sources: [{ compared: 21 }] });
 });
+
+it.each(['NL', 'BE', undefined])(
+  'checks a supplemental registration against its scoped search (%s)',
+  async (country) => {
+    vi.useFakeTimers();
+    const f = mockFetch((url) => {
+      if (url.pathname.endsWith('/match.json'))
+        return resultPage([{ uri: 'https://www.openarchieven.nl/abc:one' }]);
+      if (url.pathname.endsWith('/show.json'))
+        return { Source: {}, Event: { EventType: 'Registratie' }, Person: named('a', 'Jan', 1851) };
+      const params = url.searchParams;
+      return resultPage(
+        params.get('country_code') === 'nl' && params.get('name') === 'Jan Bakker 1851'
+          ? [{ ...hit, eventtype: 'Registratie' }]
+          : [],
+      );
+    });
+    const pending = runToolContract(matchRecordsTool, {
+      person: { ...person, birth_date: '1851' },
+      sources,
+      country,
+    });
+    // Drain the shared pacer's queue, including any start gap left by a prior fake clock.
+    await vi.runAllTimersAsync();
+    const result = await pending;
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      matches: country === 'BE' ? [] : [{ record_id: 'abc:one' }],
+    });
+    expect(
+      f.mock.calls.filter(([u]) => u.searchParams.get('name') === 'Jan Bakker 1851'),
+    ).toHaveLength(country ? 1 : 0);
+  },
+);

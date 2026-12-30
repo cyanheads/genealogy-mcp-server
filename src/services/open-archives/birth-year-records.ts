@@ -4,24 +4,31 @@
  */
 import { z } from '@cyanheads/mcp-ts-core';
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
-import { countryCode } from '../genealogy/search-records.js';
+import { countryCode, recordLimit } from '../genealogy/search-records.js';
 import { archiveLinkKey } from './archive-link-key.js';
 import { archiveJson } from './client.js';
 import { readArchiveRecord } from './read-record.js';
+import { archiveSource, searchArchiveRecords } from './search-records.js';
 
 const matchPage = z.object({
   response: z.object({
     number_found: z.int().nonnegative(),
-    docs: z.array(z.object({ uri: z.string() })).optional(),
+    docs: z.array(z.object({ uri: z.string(), eventtype: z.unknown().optional() })).optional(),
   }),
 });
 
 /** Every caller shares the Open Archives queue, so optional reads take only a few places at a time. */
 const readsAtOnce = 3;
 
+interface BirthYearLink {
+  event?: string;
+  id: string;
+  surnames: Set<string>;
+}
+
 function recordCountry(place: unknown) {
   if (place && typeof place === 'object' && 'Country' in place && typeof place.Country === 'string')
-    return countryCode(place.Country);
+    return place.Country.trim() || undefined;
   return;
 }
 
@@ -43,7 +50,7 @@ async function optionalRead<T>(signal: AbortSignal, read: () => Promise<T>) {
   }
 }
 
-/** The match endpoint ignores country_code. Require explicit documentary evidence when scoped. */
+/** The match endpoint ignores country_code. Only detail or a scoped search can verify it. */
 export async function birthYearRecords(
   subject: {
     searchGiven?: string | undefined;
@@ -52,12 +59,13 @@ export async function birthYearRecords(
   },
   country: string | undefined,
   existing: ReadonlyMap<string, unknown>,
+  include: (key: string, event: string | undefined) => boolean,
   limit: number,
   signal: AbortSignal,
   optional: AbortSignal,
 ) {
   const notices = new Set<string>();
-  const names = new Map<string, { id: string; surnames: Set<string> }>();
+  const names = new Map<string, BirthYearLink>();
   let truncated = false;
   const given = subject.searchGiven;
   const birthyear = subject.birthDate?.year;
@@ -97,7 +105,13 @@ export async function birthYearRecords(
         }
         const key = id.toLowerCase();
         if (existing.has(key)) continue;
-        const entry = names.get(key) ?? { id, surnames: new Set<string>() };
+        const event = typeof doc.eventtype === 'string' ? doc.eventtype : undefined;
+        if (event && !include(key, event)) continue;
+        const entry = names.get(key) ?? {
+          id,
+          surnames: new Set<string>(),
+          ...(event && { event }),
+        };
         entry.surnames.add(surname);
         names.set(key, entry);
       }
@@ -109,20 +123,21 @@ export async function birthYearRecords(
       `Read ${limit} of ${names.size} additional birth-year links. Narrow the subject's surnames.`,
     );
   }
-  const readLink = async (entry: { id: string; surnames: Set<string> }) => {
+  const readLink = async (entry: BirthYearLink) => {
     const full = await optionalRead(signal, () => readArchiveRecord(entry.id, supplemental));
     if (!full?.found) {
       notices.add('An additional birth-year record could not be read.');
       return;
     }
-    if (country) {
-      const recorded =
-        recordCountry(full.event?.place) ??
-        recordCountry(full.citation?.source_metadata.SourcePlace);
-      if (!recorded) notices.add('Omitted birth-year records whose country could not be verified.');
-      if (recorded !== country.toUpperCase()) return;
+    if (!include(full.record_id.toLowerCase(), full.event?.type?.value ?? entry.event)) return;
+    const recorded =
+      recordCountry(full.event?.place) ?? recordCountry(full.citation.source_metadata.SourcePlace);
+    if (country && recorded) {
+      const code = countryCode(recorded);
+      if (!code) notices.add('Omitted birth-year records whose country could not be verified.');
+      if (code !== country.toUpperCase()) return;
     }
-    return { full, surnames: entry.surnames };
+    return { full, surnames: entry.surnames, recorded };
   };
   const links = [...names.values()].slice(0, limit);
   const reads: Awaited<ReturnType<typeof readLink>>[] = [];
@@ -132,5 +147,36 @@ export async function birthYearRecords(
         links.slice(reads.length, reads.length + readsAtOnce).map((entry) => readLink(entry)),
       )),
     );
-  return { records: reads.filter((r) => r !== undefined), truncated, notices };
+  const records = reads.filter((r) => r !== undefined);
+  if (!country || !given || !birthyear) return { records, truncated, notices };
+
+  // One page per unresolved name within the existing deadline. An absent ID proves nothing.
+  const missing = new Set(records.flatMap((r) => (r.recorded ? [] : [...r.surnames])));
+  const pages = await Promise.all(
+    [...missing].map((surname) =>
+      optionalRead(signal, () =>
+        searchArchiveRecords(
+          {
+            source: archiveSource.id,
+            first_name: given,
+            last_name: surname,
+            country,
+            year_from: birthyear,
+            year_to: birthyear,
+            offset: 0,
+            limit: recordLimit(archiveSource),
+          },
+          supplemental,
+        ),
+      ),
+    ),
+  );
+  signal.throwIfAborted();
+  const verified = new Set(
+    pages.flatMap((page) => page?.records.map((r) => r.record_id?.toLowerCase()) ?? []),
+  );
+  const scoped = records.filter((r) => r.recorded || verified.has(r.full.record_id.toLowerCase()));
+  if (scoped.length !== records.length)
+    notices.add('Omitted birth-year records whose country could not be verified.');
+  return { records: scoped, truncated, notices };
 }

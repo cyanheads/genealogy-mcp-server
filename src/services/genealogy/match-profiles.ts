@@ -22,11 +22,10 @@ import {
 } from '../wikitree/profile.js';
 import { wikiRequest, withWikiTreeDeadline } from '../wikitree/wiki-request.js';
 import {
-  buildStructuredName,
+  archiveRole,
   type CanonicalEventKind,
   type CanonicalRole,
   type ComparableDate,
-  type ComparableName,
   classifyEventKind,
   classifyRole,
   compareProfileCandidates,
@@ -38,11 +37,11 @@ import {
   isWitnessOrOfficialRole,
   parseAgeYears,
   parseComparableDate,
-  parseFlatName,
   profileCandidatesOrdering,
   type RecordPersonFacts,
   type SubjectFacts,
 } from './match-compare.js';
+import { archiveName, buildStructuredName, type ComparableName } from './match-name.js';
 import { historicalYearTo } from './search-records.js';
 import { blankAsUnset, pageLimit } from './tool-fields.js';
 import { unavailableHint, withCallDeadline } from './upstream.js';
@@ -370,66 +369,9 @@ function addSpouseLink(
   if (!b.spouseIdxs.includes(aIdx)) b.spouseIdxs.push(aIdx);
 }
 
-function splitNameForSearch(
-  nameParts: unknown,
-  rawName: string | undefined,
-): {
-  comparable?: ComparableName | undefined;
-  firstName?: string | undefined;
-  lastName?: string | undefined;
-} {
-  if (nameParts && typeof nameParts === 'object' && !Array.isArray(nameParts)) {
-    const n = nameParts as Record<string, unknown>;
-    const str = (key: string) =>
-      typeof n[key] === 'string' && n[key].trim() ? n[key].trim() : undefined;
-    const firstName =
-      [str('PersonNameFirstName'), str('PersonNamePatronym')].filter(Boolean).join(' ') ||
-      undefined;
-    const lastName =
-      [str('PersonNamePrefixLastName'), str('PersonNameLastName')].filter(Boolean).join(' ') ||
-      undefined;
-    if (firstName || lastName) {
-      return {
-        firstName,
-        lastName,
-        comparable: buildStructuredName({
-          first: firstName,
-          surnames: lastName ? [lastName] : undefined,
-          raw: rawName,
-        }),
-      };
-    }
-  }
-  const trimmed = rawName?.trim();
-  if (!trimmed) return {};
-  const comma = trimmed.indexOf(',');
-  if (comma > 0) {
-    const lastName = trimmed.slice(0, comma).trim() || undefined;
-    const firstName = trimmed.slice(comma + 1).trim() || undefined;
-    return {
-      firstName,
-      lastName,
-      comparable: buildStructuredName({
-        first: firstName,
-        surnames: lastName ? [lastName] : undefined,
-        raw: trimmed,
-      }),
-    };
-  }
-  const parsed = parseFlatName(trimmed);
-  if (!parsed) return {};
-  const lastName = parsed.surnames[0];
-  let firstName: string | undefined;
-  if (parsed.given.length > 0) {
-    if (lastName && trimmed.toLowerCase().endsWith(lastName.toLowerCase())) {
-      firstName = trimmed.slice(0, trimmed.length - lastName.length).trim() || undefined;
-    } else if (!lastName) {
-      firstName = trimmed;
-    } else {
-      firstName = parsed.given.join(' ');
-    }
-  }
-  return { firstName, lastName, comparable: parsed };
+function splitNameForSearch(nameParts: unknown, rawName: string | undefined) {
+  const comparable = archiveName(nameParts, rawName);
+  return { comparable, firstName: comparable?.givenText, lastName: comparable?.surnames[0] };
 }
 
 function wireStandardRelationships(
@@ -587,10 +529,8 @@ function parseOpenArchivesRecord(
 
   const persons: ExtractedPerson[] = rawPersons.map((p, index) => {
     const roleValues = (p.roles ?? []).map((r) => r.value).filter(Boolean);
-    const nonWitnessRole = roleValues.find((r) => !isWitnessOrOfficialRole(r));
-    const roleRaw = nonWitnessRole ?? roleValues[0] ?? 'Registered';
-    const isWitnessOnly =
-      roleValues.length > 0 && roleValues.every((r) => isWitnessOrOfficialRole(r));
+    const roleRaw = archiveRole(roleValues) ?? 'Registered';
+    const isWitnessOnly = isWitnessOrOfficialRole(roleRaw);
     const role = classifyRole(roleRaw);
     const { firstName, lastName, comparable } = splitNameForSearch(p.name_parts, p.name);
     const directBirth = parseComparableDate(p.birth_date);

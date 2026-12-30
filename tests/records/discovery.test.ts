@@ -16,6 +16,7 @@ beforeEach(() => {
   vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', undefined);
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -86,6 +87,7 @@ it('fans out only to covered sources and keeps profile evidence independent of a
 });
 
 it('searches every source for five matches by default and continues each at its own next_offset', async () => {
+  vi.useFakeTimers();
   const deaths = Array.from({ length: 7 }, (_, i) => ({
     first_name: 'Ada',
     year: String(1940 + i),
@@ -108,7 +110,9 @@ it('searches every source for five matches by default and continues each at its 
       ? deaths.slice(offset, offset + Number(url.searchParams.get('$limit')))
       : [];
   });
-  const result = await runToolContract(findPersonTool, { first_name: 'Ada' });
+  const pending = runToolContract(findPersonTool, { first_name: 'Ada' });
+  await vi.runAllTimersAsync();
+  const result = await pending;
   expectParity(result);
   const data = findPersonTool.output.parse(result.structuredContent);
   expect(data.query).toEqual({ first_name: 'Ada', limit: 5 });
@@ -994,25 +998,21 @@ it.each([
   },
 );
 
-it('skips the sources that need a letter in each name or place and still searches the others', async () => {
-  mockFetch((url) => {
-    if (url.origin === 'https://api.wikitree.com')
-      return [{ status: 0, start: 0, limit: 5, total: 0, matches: [] }];
-    if (url.hostname === 'api.openarchieven.nl') return { response: { number_found: 0, docs: [] } };
-    return url.searchParams.get('$select')?.startsWith('count(') ? [{ matches: '0' }] : [];
-  });
-  const result = await runToolContract(findPersonTool, { first_name: '*', last_name: 'Fixture' });
-  expectParity(result);
-  const { records } = findPersonTool.output.parse(result.structuredContent);
-  const status = (source: string) => records.find((entry) => entry.source === source);
-  expect(status('openarchieven')).toMatchObject({ status: 'ok' });
-  expect(status('ct_deaths')).toMatchObject({ status: 'ok' });
-  expect(status('vic_probate')).toMatchObject({
-    status: 'skipped',
-    reason: 'empty_term',
-    notices: [expect.stringContaining('letter or digit')],
-  });
-});
+it.each(['first_name', 'last_name', 'place'])(
+  'rejects a punctuation-only %s before discovery fanout',
+  async (field) => {
+    const fetch = mockFetch(() => ({}));
+    const result = await runToolContract(findPersonTool, {
+      first_name: 'Jean',
+      last_name: 'Fixture',
+      [field]: '*',
+    });
+    expectInvalid(result, 'letter or digit', 'empty_term');
+    expect(result.structuredContent).toMatchObject({ error: { data: { field } } });
+    expect(resultText(result)).toContain(field);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
 
 it('filters discovery by kinds and omits unselected sources and WikiTree with zero WikiTree I/O', async () => {
   const origins: string[] = [];
@@ -1158,7 +1158,10 @@ it('scales the dynamic per-source limit cap for filtered calls and clamps at 10 
   expectParity(many);
   const manyData = findPersonTool.output.parse(many.structuredContent);
   expect(manyData.records.length).toBeGreaterThanOrEqual(10);
-  expect(manyData.notices).toEqual(['The requested limit was capped at 10 matches per source.']);
+  expect(manyData.notices).toEqual([
+    'Open Archives (openarchieven) holds mixed record kinds. Include other in kinds to search it.',
+    'The requested limit was capped at 10 matches per source.',
+  ]);
   for (const outcome of manyData.records.filter((r) => r.status === 'ok'))
     expect(outcome.applied_filters).toMatchObject({ limit: 10 });
 });

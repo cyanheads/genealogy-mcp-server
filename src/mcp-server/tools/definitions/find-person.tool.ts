@@ -56,6 +56,14 @@ export const findPersonTool = tool('genealogy_find_person', {
   annotations: readOnly,
   errors: [
     {
+      reason: 'empty_term',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'A supplied name or place contains no letter or digit.',
+      recovery: 'Include at least one letter or digit in each name or place, or omit the field.',
+      retryable: false,
+      thrownBy: 'service',
+    },
+    {
       reason: 'name_required',
       code: JsonRpcErrorCode.InvalidParams,
       when: 'Neither first_name nor last_name is supplied.',
@@ -111,7 +119,7 @@ export const findPersonTool = tool('genealogy_find_person', {
       .min(1)
       .optional()
       .describe(
-        'Restrict search to these record groups: birth, marriage (includes divorces), death (includes burials and inquests), probate (includes wills), migration (arrivals, departures, naturalizations), court (trials, prison, convict), military, or other (multi-kind archives such as openarchieven and ct_library_index, plus seafarer, hospital, orphanage, ward, teacher, land, tax, directory, petition, emancipation, and slavery indexes; see topic=sources for each source’s group). Skips WikiTree and omits unselected sources.',
+        'Restrict search to these record groups: birth, marriage (includes divorces), death (includes burials and inquests), probate (includes wills), migration (arrivals, departures, naturalizations), court (trials, prison, convict), military, or other (multi-kind archives such as openarchieven and ct_library_index, plus seafarer, hospital, orphanage, ward, teacher, land, tax, directory, petition, emancipation, and slavery indexes; see topic=sources for each source’s group). Skips WikiTree and omits unselected sources. Use genealogy_match_records to filter events within Open Archives.',
       ),
     sources: z
       .array(z.enum(discoverySourceIds))

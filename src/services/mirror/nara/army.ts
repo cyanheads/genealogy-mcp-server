@@ -74,6 +74,19 @@ function militaryCode(
 const tripleSurname = /^(?:DE LA|VAN DE|VAN DER|VAN DEN|VON DER) /u;
 const doubleSurname = /^(?:MC|MAC|VAN|VON|DE|DEL|DELLA|DES|DI|DA|DU|ST|LA|LE|LES|TEN|TER|FITZ|O) /u;
 
+/** Share the card's surname boundary between indexing and comparison. */
+export function splitArmyName(name: string) {
+  const searchable = name.replace(/ +(JR|SR|II|III|IV|3RD)$/u, '').replace(/ +/gu, ' ');
+  const parts = searchable.split(' ');
+  const split =
+    parts.length > 3 && tripleSurname.test(searchable)
+      ? 3
+      : parts.length > 2 && doubleSurname.test(searchable)
+        ? 2
+        : 1;
+  return { last: parts.slice(0, split).join(' '), first: parts.slice(split).join(' ') };
+}
+
 /** Each card keeps its own archive ordinal, including repeated Army serial numbers. */
 export function projectCard(
   line: string,
@@ -115,16 +128,7 @@ export function projectCard(
     return;
   const name = line.slice(8, 32).trim();
   if (!/[A-Z]/u.test(name)) return;
-  const searchable = name.replace(/ +(JR|SR|II|III|IV|3RD)$/u, '').replace(/ +/gu, ' ');
-  const parts = searchable.split(' ');
-  const split =
-    parts.length > 3 && tripleSurname.test(searchable)
-      ? 3
-      : parts.length > 2 && doubleSurname.test(searchable)
-        ? 2
-        : 1;
-  const last = parts.slice(0, split).join(' ');
-  const first = parts.slice(split).join(' ');
+  const { first, last } = splitArmyName(name);
   const stateCode = line.slice(32, 34);
   const countyCode = line.slice(34, 37);
   const state = codes.residenceStates.get(stateCode);

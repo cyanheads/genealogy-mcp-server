@@ -5,7 +5,8 @@
  */
 import { z } from '@cyanheads/mcp-ts-core';
 import { usStateCodes } from '../socrata/us-state-codes.js';
-import { foldSurname, foldWords } from './name-folding.js';
+import { type ComparableName, compareNames } from './match-name.js';
+import { foldWords } from './name-folding.js';
 import { birthYearRange } from './record-page.js';
 import type { GenealogyDate, SourceDescriptor } from './records.js';
 import { countryCode, recordSource, resolveRecordPlace } from './search-records.js';
@@ -57,7 +58,7 @@ export const addedFactSchema = z
 export type AddedFact = z.infer<typeof addedFactSchema>;
 
 export const recordMatchesOrdering =
-  'Ordered by fewest conflicting fields, then most agreeing fields, then earliest event date, then source and record identifier.';
+  'Ordered by fewest conflicting fields, then most agreeing fields, then exact birth or death date agreement, then earliest event date, source and record identifier.';
 export const profileCandidatesOrdering =
   'Ordered by fewest conflicting fields, then family-link corroborated candidates first, then most agreeing fields, then numeric WikiTree ID.';
 
@@ -106,13 +107,6 @@ export interface ComparableDate {
   year?: number | undefined;
 }
 
-export interface ComparableName {
-  given: string[];
-  preferred?: string[] | undefined;
-  raw: string;
-  surnames: string[];
-}
-
 export interface SubjectFacts {
   birthDate?: ComparableDate | undefined;
   birthPlace?: string | undefined;
@@ -149,64 +143,6 @@ export interface RecordPersonFacts {
   spouse?: ComparableName | undefined;
 }
 
-const titlePrefixes = new Set([
-  'DS',
-  'DR',
-  'MR',
-  'MRS',
-  'MS',
-  'IR',
-  'PROF',
-  'REV',
-  'SIR',
-  'LADY',
-  'HON',
-  'JR',
-  'SR',
-]);
-
-const multiWordParticles: readonly string[] = [
-  'VAN DER',
-  'VAN DEN',
-  'VAN DE',
-  'VAN HET',
-  'VAN T',
-  'VON DER',
-  'DE LA',
-  'DE LE',
-  'OP DE',
-  'OP DEN',
-  'IN T',
-  'IN HET',
-  'AAN DE',
-  'AAN DEN',
-  'UIT DE',
-  'UIT DEN',
-];
-
-const singleWordParticles = new Set([
-  'VAN',
-  'VON',
-  'DE',
-  'DEN',
-  'DER',
-  'DES',
-  'TEN',
-  'TER',
-  'TE',
-  'DEL',
-  'DELLA',
-  'DI',
-  'DA',
-  'DU',
-  'LA',
-  'LE',
-  'LES',
-  'ST',
-  'VANDER',
-  'VANDEN',
-]);
-
 const placeAliases = new Map<string, string>([
   ['S GRAVENHAGE', 'DEN HAAG'],
   ['SGRAVENHAGE', 'DEN HAAG'],
@@ -237,6 +173,10 @@ const witnessOnlyRoles = new Set([
 
 const registeredRoles = new Set([
   'geregistreerde',
+  'bevolkingsregister geregistreerde',
+  'persoon in bevolkingsregister',
+  'militieregister geregistreerde',
+  'militie, landstorm of landweer geregistreerde',
   'registered',
   'registered person',
   'person',
@@ -273,9 +213,26 @@ const registeredRoles = new Set([
   'woman',
 ]);
 
+function roleKey(value: string) {
+  const key = value.trim().toLowerCase();
+  return key.startsWith('other:') ? key.slice(6).trimStart() : key;
+}
+
 /** Whether a role string refers to a witness or official rather than a family principal. */
 export function isWitnessOrOfficialRole(role: string): boolean {
-  return witnessOnlyRoles.has(role.trim().toLowerCase());
+  return witnessOnlyRoles.has(roleKey(role));
+}
+
+/** Preserve the original role spelling. An official can also have a family role in the same record. */
+export function archiveRole(roles: readonly string[]) {
+  let fallback: string | undefined;
+  for (const role of roles) {
+    const kind = classifyRole(role);
+    if (kind === 'witness' || kind === 'baptism_witnesses') continue;
+    if (kind !== 'other' && kind !== 'registered') return role;
+    fallback ??= role;
+  }
+  return fallback ?? roles[0];
 }
 
 /** Whether a role string is Swedish unstructured `witnessOfBaptism` prose. */
@@ -313,7 +270,8 @@ export function classifyEventKind(value: string | undefined): CanonicalEventKind
     norm.includes('INQUEST')
   )
     return 'death';
-  if (norm.includes('BEGRAV') || norm.includes('BURIAL')) return 'burial';
+  if (norm.includes('BEGRAV') || norm === 'BEGRAAFINSCHRIJVING' || norm.includes('BURIAL'))
+    return 'burial';
   if (norm.includes('PROBATE') || norm.includes('WILL') || norm.includes('SUCCESSIE'))
     return 'probate';
   if (
@@ -340,10 +298,7 @@ export function classifyEventKind(value: string | undefined): CanonicalEventKind
 /** Map Dutch or English person-event role strings to a canonical role. */
 export function classifyRole(value: string | undefined): CanonicalRole {
   if (!value) return 'other';
-  const lower = value
-    .trim()
-    .toLowerCase()
-    .replace(/[\u2018\u2019\u2032]/gu, "'");
+  const lower = roleKey(value).replace(/[\u2018\u2019\u2032]/gu, "'");
   if (lower === 'baptism witnesses') return 'baptism_witnesses';
   if (
     lower === 'vader van de bruidegom' ||
@@ -363,8 +318,22 @@ export function classifyRole(value: string | undefined): CanonicalRole {
     return 'mother_of_bride';
   if (lower === 'kind' || lower === 'dopeling' || lower === 'child' || lower === 'baptized')
     return 'child';
-  if (lower === 'vader' || lower === 'father' || lower === 'late father') return 'father';
-  if (lower === 'moeder' || lower === 'mother' || lower === 'late mother') return 'mother';
+  if (
+    lower === 'vader' ||
+    lower === 'vader kind' ||
+    lower === 'vader overledene' ||
+    lower === 'father' ||
+    lower === 'late father'
+  )
+    return 'father';
+  if (
+    lower === 'moeder' ||
+    lower === 'moeder kind' ||
+    lower === 'moeder overledene' ||
+    lower === 'mother' ||
+    lower === 'late mother'
+  )
+    return 'mother';
   if (lower === 'bruidegom' || lower === 'groom') return 'groom';
   if (lower === 'bruid' || lower === 'bride') return 'bride';
   if (
@@ -379,6 +348,10 @@ export function classifyRole(value: string | undefined): CanonicalRole {
   if (
     lower === 'echtgenoot' ||
     lower === 'echtgenote' ||
+    lower === 'echtgenoot van' ||
+    lower === 'echtgenote van' ||
+    lower === 'echtgeno(o)t(e)' ||
+    lower === 'vrouw van' ||
     lower === 'partner' ||
     lower === 'relatie' ||
     lower === 'spouse' ||
@@ -393,7 +366,7 @@ export function classifyRole(value: string | undefined): CanonicalRole {
   )
     return 'spouse';
   if (registeredRoles.has(lower)) return 'registered';
-  if (isWitnessOrOfficialRole(lower)) return 'witness';
+  if (witnessOnlyRoles.has(lower)) return 'witness';
   return 'other';
 }
 
@@ -490,6 +463,11 @@ export function parseAgeYears(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
   if (!trimmed || /^\d{4}(?:-\d{2})?/u.test(trimmed)) return undefined;
+  const compound =
+    /^(\d{1,3})\s+(?:(?:de\s+)?ani|(?:years?|år)(?:\s+\d{1,3}\s+(?:months?|weeks?|days?|[mvd]))+)$/iu.exec(
+      trimmed,
+    );
+  if (compound) return Number(compound[1]) <= 120 ? Number(compound[1]) : undefined;
   const yearsMatch =
     /^(?:(?:ca\.?|circa|abt\.?|about|ongeveer|omstreeks)\s*)?(\d{1,3})\s*(?:jaar|jaren|jr\.?|years?|yrs?\.?|år)?(?:\s*[,;]|\s+en\s+|\s*$)/iu.exec(
       trimmed,
@@ -525,213 +503,6 @@ export function deriveBirthDateFromAge(
   };
 }
 
-/** Parse a flat name string (`Surname, Given`, `Given van Surname`, or single given name). */
-export function parseFlatName(raw: string | undefined): ComparableName | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const comma = trimmed.indexOf(',');
-  if (comma > 0) {
-    const surnamePart = trimmed.slice(0, comma).trim();
-    const givenPart = trimmed.slice(comma + 1).trim();
-    const given = splitGivenTokens(givenPart);
-    const surnames = surnamePart ? [surnamePart] : [];
-    if (!given.length && !surnames.length) return undefined;
-    return { raw: trimmed, given, surnames };
-  }
-  const words = trimmed
-    .split(/\s+/u)
-    .map((w) => w.trim())
-    .filter(Boolean);
-  if (!words.length) return undefined;
-  // Drop leading honorific prefixes (e.g. `ds. Theodorus van Gogh`).
-  while (words.length > 1 && titlePrefixes.has(foldWords(words[0] ?? ''))) words.shift();
-  if (words.length === 1) {
-    const token = foldWords(words[0] ?? '');
-    return token ? { raw: trimmed, given: [token], surnames: [] } : undefined;
-  }
-  const folded = words.map((w) => foldWords(w));
-  let surnameStart = words.length - 1;
-  // Check 2-word surname particles immediately before the final word (`van der Gaag`).
-  if (words.length >= 3) {
-    const pair = `${folded[words.length - 3]} ${folded[words.length - 2]}`;
-    if (multiWordParticles.includes(pair) && words.length > 3) {
-      surnameStart = words.length - 3;
-    } else if (singleWordParticles.has(folded[words.length - 2] ?? '') && words.length > 2) {
-      surnameStart = words.length - 2;
-    }
-  } else if (words.length === 2 && singleWordParticles.has(folded[0] ?? '')) {
-    // Two-word bare surname like `van Gogh`.
-    return { raw: trimmed, given: [], surnames: [words.join(' ')] };
-  }
-  const given = splitGivenTokens(words.slice(0, surnameStart).join(' '));
-  const surname = words.slice(surnameStart).join(' ');
-  return { raw: trimmed, given, surnames: surname ? [surname] : [] };
-}
-
-/** Build a ComparableName from structured name fields without guessing boundaries. */
-export function buildStructuredName(parts: {
-  first?: string | undefined;
-  middle?: string | undefined;
-  surnames?: readonly (string | undefined)[] | undefined;
-  preferred?: readonly (string | undefined)[] | undefined;
-  raw?: string | undefined;
-}): ComparableName | undefined {
-  const givenText = [parts.first, parts.middle].filter(Boolean).join(' ').trim();
-  const given = splitGivenTokens(givenText);
-  const surnames = dedupeStrings(parts.surnames ?? []);
-  const preferred = dedupeStrings(parts.preferred ?? []).flatMap((p) => splitGivenTokens(p));
-  const raw = parts.raw?.trim() || [givenText, surnames[0]].filter(Boolean).join(' ').trim();
-  if (!given.length && !surnames.length) return undefined;
-  return {
-    raw,
-    given,
-    surnames,
-    ...(preferred.length ? { preferred } : {}),
-  };
-}
-
-function splitGivenTokens(text: string | undefined): string[] {
-  if (!text) return [];
-  return foldWords(text)
-    .split(' ')
-    .filter((token) => token.length > 0 && !titlePrefixes.has(token));
-}
-
-function dedupeStrings(values: readonly (string | undefined)[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const value of values) {
-    const trimmed = value?.trim();
-    if (!trimmed) continue;
-    const key = foldSurname(trimmed);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(trimmed);
-  }
-  return out;
-}
-
-/** Extract the first given token and primary surname for concise search queries. */
-export function firstGivenAndSurname(name: ComparableName | undefined): {
-  firstGiven?: string | undefined;
-  surname?: string | undefined;
-} {
-  if (!name) return {};
-  const rawWithoutComma = name.raw.includes(',')
-    ? name.raw.slice(name.raw.indexOf(',') + 1).trim()
-    : name.raw.trim();
-  const words = rawWithoutComma.split(/\s+/u).filter(Boolean);
-  while (words.length > 1 && titlePrefixes.has(foldWords(words[0] ?? ''))) words.shift();
-  const firstGiven = name.given.length > 0 ? words[0] : undefined;
-  return { firstGiven, surname: name.surnames[0] };
-}
-
-function givenTokensMatch(
-  a: readonly string[],
-  b: readonly string[],
-): { agrees: boolean; note?: string } {
-  if (!a.length || !b.length) return { agrees: true };
-  if (a.length === b.length && a.every((token, i) => token === b[i])) return { agrees: true };
-  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
-  // First given name must match (or match by initial), and remaining tokens must appear in order.
-  const firstShort = shorter[0] ?? '';
-  const firstLong = longer[0] ?? '';
-  const tokenMatches = (s: string, l: string) =>
-    s === l || (s.length === 1 && l.startsWith(s)) || (l.length === 1 && s.startsWith(l));
-  if (!tokenMatches(firstShort, firstLong)) return { agrees: false };
-  let cursor = 0;
-  let usedInitial = firstShort !== firstLong;
-  for (const token of shorter) {
-    let found = -1;
-    for (let i = cursor; i < longer.length; i++) {
-      const candidate = longer[i] ?? '';
-      if (tokenMatches(token, candidate)) {
-        if (token !== candidate) usedInitial = true;
-        found = i;
-        break;
-      }
-    }
-    if (found < 0) return { agrees: false };
-    cursor = found + 1;
-  }
-  return {
-    agrees: true,
-    ...(usedInitial && { note: 'Given name matches by initial.' }),
-  };
-}
-
-/** Compare two person names across accents, Dutch particles, middle names, and alternate surnames. */
-export function compareNames(
-  field: 'name' | 'father' | 'mother' | 'spouse' | 'child',
-  subject: ComparableName | undefined,
-  record: ComparableName | undefined,
-): FieldComparison | undefined {
-  if (!subject && !record) return undefined;
-  if (!subject) return { field, status: 'not_recorded', record: record?.raw };
-  if (!record) return { field, status: 'not_recorded', subject: subject.raw };
-
-  const subSurnames = new Set(subject.surnames.map(foldSurname).filter(Boolean));
-  const recSurnames = new Set(record.surnames.map(foldSurname).filter(Boolean));
-  const bothHaveSurnames = subSurnames.size > 0 && recSurnames.size > 0;
-  if (bothHaveSurnames) {
-    const sharesSurname = [...recSurnames].some((s) => subSurnames.has(s));
-    if (!sharesSurname) {
-      return {
-        field,
-        status: 'conflicts',
-        subject: subject.raw,
-        record: record.raw,
-        note: 'Surnames do not match.',
-      };
-    }
-  }
-
-  if (subject.given.length > 0 && record.given.length > 0) {
-    const direct = givenTokensMatch(subject.given, record.given);
-    if (direct.agrees) {
-      const note = !bothHaveSurnames
-        ? 'Matched on given name; surname absent on one side.'
-        : direct.note;
-      return {
-        field,
-        status: 'agrees',
-        subject: subject.raw,
-        record: record.raw,
-        ...(note && { note }),
-      };
-    }
-    // Check preferred/nickname variants before calling a conflict.
-    const altMatches =
-      (subject.preferred?.some((alt) => givenTokensMatch([alt], record.given).agrees) ?? false) ||
-      (record.preferred?.some((alt) => givenTokensMatch(subject.given, [alt]).agrees) ?? false);
-    if (altMatches) {
-      return {
-        field,
-        status: 'agrees',
-        subject: subject.raw,
-        record: record.raw,
-        note: 'Matched on recorded preferred or alternate given name.',
-      };
-    }
-    return {
-      field,
-      status: 'conflicts',
-      subject: subject.raw,
-      record: record.raw,
-      note: 'Given names differ.',
-    };
-  }
-
-  return {
-    field,
-    status: 'agrees',
-    subject: subject.raw,
-    record: record.raw,
-    note: 'Matched on surname; given name absent on one side.',
-  };
-}
-
 function exactAgeOnDate(birth: ComparableDate, event: ComparableDate): number | undefined {
   if (!birth.year || !event.year) return undefined;
   let age = event.year - birth.year;
@@ -741,6 +512,23 @@ function exactAgeOnDate(birth: ComparableDate, event: ComparableDate): number | 
       age -= 1;
   }
   return age;
+}
+
+/** Compare completed ages against the years a date permits, including one-sided bounds. */
+function yearBounds(date: ComparableDate): readonly [number, number] | undefined {
+  if (date.decade !== undefined) return [date.decade, date.decade + 9];
+  if (date.ageDerivation) {
+    const { eventDate, ageYears } = date.ageDerivation;
+    const years = yearBounds(eventDate);
+    if (!years) return;
+    return [years[0] - ageYears - 1, years[1] - ageYears];
+  }
+  if (date.year === undefined) return;
+  const slack = date.approximate ? 2 : 0;
+  return [
+    date.qualifier === 'before' ? -Infinity : date.year - slack,
+    date.qualifier === 'after' ? Infinity : date.year + slack,
+  ];
 }
 
 /** Compare two dates with partial precision, decades, qualifiers, and age-derived birth years. */
@@ -761,36 +549,26 @@ export function compareDates(
       : undefined;
   if (ageSide) {
     const { derived, other } = ageSide;
-    const eventYear = derived.eventDate.year;
-    if (eventYear !== undefined && other.year !== undefined) {
-      if (other.month && derived.eventDate.month) {
-        const actualAge = exactAgeOnDate(other, derived.eventDate);
-        if (actualAge === derived.ageYears) {
-          return {
-            field,
-            status: 'agrees',
-            subject: subject.raw,
-            record: record.raw,
-            note: `Exact age ${derived.ageYears} on ${derived.eventDate.raw}.`,
-          };
-        }
-        return {
-          field,
-          status: 'conflicts',
-          subject: subject.raw,
-          record: record.raw,
-          note: `Recorded birth yields age ${actualAge} on ${derived.eventDate.raw}, not ${derived.ageYears}.`,
-        };
-      }
-      const minYear = eventYear - derived.ageYears - 1;
-      const maxYear = eventYear - derived.ageYears;
-      if (other.year >= minYear && other.year <= maxYear) {
+    const event = derived.eventDate;
+    if (
+      other.year &&
+      event.year &&
+      other.month &&
+      event.month &&
+      !other.approximate &&
+      !event.approximate &&
+      (!other.qualifier || other.qualifier === 'certain') &&
+      (!event.qualifier || event.qualifier === 'certain') &&
+      (other.month !== event.month || (other.day && event.day))
+    ) {
+      const actualAge = exactAgeOnDate(other, derived.eventDate);
+      if (actualAge === derived.ageYears) {
         return {
           field,
           status: 'agrees',
           subject: subject.raw,
           record: record.raw,
-          note: `Birth year ${other.year} fits age ${derived.ageYears} in ${eventYear}.`,
+          note: `Exact age ${derived.ageYears} on ${derived.eventDate.raw}.`,
         };
       }
       return {
@@ -798,20 +576,19 @@ export function compareDates(
         status: 'conflicts',
         subject: subject.raw,
         record: record.raw,
-        note: `Birth year ${other.year} falls outside ${minYear}–${maxYear} for age ${derived.ageYears} in ${eventYear}.`,
+        note: `Recorded birth yields age ${actualAge} on ${derived.eventDate.raw}, not ${derived.ageYears}.`,
       };
     }
-    if (eventYear !== undefined && other.decade !== undefined) {
-      const est = eventYear - derived.ageYears;
-      const fits = est >= other.decade - 1 && est <= other.decade + 10;
+    const left = yearBounds(subject);
+    const right = yearBounds(record);
+    if (left && right) {
+      const fits = left[0] <= right[1] && right[0] <= left[1];
       return {
         field,
         status: fits ? 'agrees' : 'conflicts',
         subject: subject.raw,
         record: record.raw,
-        note: fits
-          ? 'Age-derived birth year fits recorded decade.'
-          : 'Age-derived birth year falls outside recorded decade.',
+        note: `Birth date ${fits ? 'fits' : 'conflicts with'} age ${derived.ageYears} at the event (${event.raw}).`,
       };
     }
   }
@@ -1015,6 +792,8 @@ export function comparePlaces(
     if (namesAnotherRegion(source, subject)) return differ;
     if (source.place_values) {
       const recorded = resolveRecordPlace(source, record);
+      // Free-text containment would accept Manhattan, Kansas against the NYC borough.
+      if (!resolved && recorded?.place) return differ;
       if (resolved?.place && recorded?.place)
         return resolved.place === recorded.place
           ? { ...base, status: 'agrees', note: extraNote }
@@ -1269,6 +1048,15 @@ export function checkLifespan(
   // Death check: actors who must be alive at the event cannot have died earlier.
   if (deathYear !== undefined) {
     const deathSlack = deathDate?.approximate ? 2 : 0;
+    if (deathDate?.qualifier !== 'before' && deathYear - eventYear > 120 + deathSlack) {
+      return {
+        field: 'lifespan',
+        status: 'conflicts',
+        subject: subjectSpan,
+        record: recordEvent,
+        note: `Event in ${eventYear} is ${deathYear - eventYear} years before death in ${deathYear}.`,
+      };
+    }
     const posthumousAllowed =
       (eventKind === 'birth' || eventKind === 'baptism') && role === 'father';
     const mayBeDeceased =
@@ -1276,7 +1064,7 @@ export function checkLifespan(
       eventKind === 'burial' ||
       (isParentRole && (eventKind === 'marriage' || eventKind === 'death')) ||
       (role === 'spouse' && eventKind === 'death');
-    if (!mayBeDeceased) {
+    if (!mayBeDeceased && deathDate?.qualifier !== 'after') {
       const limitYear = posthumousAllowed ? deathYear + 1 + deathSlack : deathYear + deathSlack;
       if (eventYear > limitYear) {
         return {
@@ -1300,6 +1088,11 @@ export function checkLifespan(
   };
 }
 
+function exactDay(date: ComparableDate | undefined) {
+  if (date?.approximate || date?.qualifier === 'before' || date?.qualifier === 'after') return;
+  return exactIsoDate(date);
+}
+
 /**
  * Compare a subject (WikiTree profile or caller-supplied person) against a record person.
  * Returns field comparisons and any facts in the record absent from the subject.
@@ -1312,6 +1105,7 @@ export function compareSubjectWithRecord(
   agreesCount: number;
   comparison: FieldComparison[];
   conflictsCount: number;
+  exactVital: boolean;
 } {
   const comparison: FieldComparison[] = [];
   const adds: AddedFact[] = [];
@@ -1468,30 +1262,35 @@ export function compareSubjectWithRecord(
   if (record.residence) adds.push({ field: 'residence', value: record.residence });
   if (record.age) adds.push({ field: 'age', value: record.age });
 
-  const agreesCount = comparison.filter((c) => c.status === 'agrees').length;
-  const conflictsCount = comparison.filter((c) => c.status === 'conflicts').length;
-  return { comparison, adds, agreesCount, conflictsCount };
+  let agreesCount = 0;
+  let conflictsCount = 0;
+  for (const { status } of comparison) {
+    if (status === 'agrees') agreesCount++;
+    if (status === 'conflicts') conflictsCount++;
+  }
+  const birth = exactDay(recBirthDate);
+  const death = exactDay(recDeathDate);
+  const exactVital =
+    (birth !== undefined && birth === exactDay(subject.birthDate)) ||
+    (death !== undefined && death === exactDay(subject.deathDate));
+  return { comparison, adds, agreesCount, conflictsCount, exactVital };
 }
 
-/** Deterministic comparator for `genealogy_match_records`: fewest conflicts -> most agrees -> earliest date -> source -> ID. */
-export function compareRecordMatches(
-  a: {
-    conflictsCount: number;
-    agreesCount: number;
-    dateSort: string;
-    source: string;
-    idKey: string;
-  },
-  b: {
-    conflictsCount: number;
-    agreesCount: number;
-    dateSort: string;
-    source: string;
-    idKey: string;
-  },
-): number {
+/** Ordering fields shared by individual records and cross-archive groups. */
+export interface RecordOrder {
+  agreesCount: number;
+  conflictsCount: number;
+  dateSort: string;
+  exactVital: boolean;
+  idKey: string;
+  source: string;
+}
+
+/** An exact vital date breaks an evidence tie before chronological ordering. */
+export function compareRecordMatches(a: RecordOrder, b: RecordOrder): number {
   if (a.conflictsCount !== b.conflictsCount) return a.conflictsCount - b.conflictsCount;
   if (a.agreesCount !== b.agreesCount) return b.agreesCount - a.agreesCount;
+  if (a.exactVital !== b.exactVital) return a.exactVital ? -1 : 1;
   if (a.dateSort !== b.dateSort) return a.dateSort.localeCompare(b.dateSort);
   if (a.source !== b.source) return a.source.localeCompare(b.source);
   return a.idKey.localeCompare(b.idKey);

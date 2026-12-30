@@ -3,13 +3,16 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { findPersonTool } from '../../src/mcp-server/tools/definitions/find-person.tool.js';
 import { matchRecordsTool } from '../../src/mcp-server/tools/definitions/match-records.tool.js';
+import { searchProfilesTool } from '../../src/mcp-server/tools/definitions/search-profiles.tool.js';
+import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
+import { checkLifespan, parseComparableDate } from '../../src/services/genealogy/match-compare.js';
 import {
   recordSource,
   recordSources,
   resolveRecordPlace,
 } from '../../src/services/genealogy/search-records.js';
 import { formatData } from '../../src/services/genealogy/tool-fields.js';
-import { expectInvalid, expectParity, mockFetch, search } from './fixtures.js';
+import { expectInvalid, expectParity, mockFetch, resultText, search } from './fixtures.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -17,6 +20,154 @@ afterEach(() => {
 });
 
 const person = { first_name: 'Jean-Baptiste', last_name: 'Du-Pont' };
+
+it('rejects unusable structured search terms before any provider sees the request', async () => {
+  const fetch = mockFetch(() => ({}));
+  for (const field of [
+    'first_name',
+    'last_name',
+    'last_name_current',
+    'real_name',
+    'father_first_name',
+    'father_last_name',
+    'mother_first_name',
+    'mother_last_name',
+    'birth_location',
+    'death_location',
+  ]) {
+    const result = await runToolContract(searchProfilesTool, { ...person, [field]: '...' });
+    expectInvalid(result, 'letter or digit', 'empty_term');
+    expect(result.structuredContent).toMatchObject({ error: { data: { field } } });
+    expect(resultText(result)).toContain(field);
+  }
+  for (const field of ['first_name', 'last_name', 'place', 'event_place', 'birth_place', 'ship']) {
+    const source = field === 'ship' ? 'se_seafarers' : 'openarchieven';
+    const result = await runToolContract(searchRecordsTool, { ...person, source, [field]: '— !' });
+    expectInvalid(result, 'letter or digit', 'empty_term');
+    expect(result.structuredContent).toMatchObject({ error: { data: { field } } });
+    expect(resultText(result)).toContain(field);
+  }
+  for (const field of ['first_name', 'last_name', 'birth_surname']) {
+    const result = await runToolContract(matchRecordsTool, {
+      person: { ...person, [field]: '---' },
+      sources: ['nyc_deaths'],
+    });
+    expectInvalid(result, 'letter or digit', 'empty_term');
+    expect(result.structuredContent).toMatchObject({ error: { data: { field } } });
+    expect(resultText(result)).toContain(field);
+  }
+  const mirror = await runToolContract(searchRecordsTool, {
+    source: 'oh_births',
+    last_name: '---',
+  });
+  expectInvalid(mirror, 'last_name', 'empty_term');
+  expect(mirror.structuredContent).toMatchObject({ error: { data: { field: 'last_name' } } });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['1777', undefined, 'conflicts'],
+  ['1778', undefined, 'agrees'],
+  ['1777', 'guess', 'agrees'],
+  ['1775', 'guess', 'conflicts'],
+  ['1614', 'before', 'agrees'],
+  ['1614', 'after', 'conflicts'],
+] as const)('checks an event in %s against a %s death year', (event, qualifier, status) => {
+  expect(
+    checkLifespan(
+      undefined,
+      parseComparableDate('1898', qualifier),
+      parseComparableDate(event),
+      'other',
+      'other',
+    )?.status,
+  ).toBe(status);
+});
+
+it('ranks an exact death above plausible lifespan ties before limiting the page', async () => {
+  mockFetch((url) => {
+    if (url.hostname === 'data.ct.gov')
+      return ['1614', '1802'].map((date) => ({
+        surname: 'Smith',
+        given_name: 'John',
+        date,
+        collection: { description: 'State Library', url: 'https://example.org/collection' },
+      }));
+    if (url.searchParams.get('$select')?.startsWith('count(')) return [{ matches: '1' }];
+    return [
+      {
+        first_name: 'John',
+        last_name: 'Smith',
+        year: '1898',
+        month: 'JAN',
+        day: '4',
+        county: 'kings',
+        number: '222',
+      },
+    ];
+  });
+  const input = {
+    person: { first_name: 'John', last_name: 'Smith', death_date: '1898-01-04' },
+    sources: ['ct_library_index', 'nyc_deaths'],
+  };
+  for (const limit of [1, 3]) {
+    const result = await runToolContract(matchRecordsTool, { ...input, limit });
+    expectParity(result);
+    const { matches, truncated } = matchRecordsTool.output.parse(result.structuredContent);
+    expect(matches?.map((m) => m.event_date)).toEqual(
+      ['1898-01-04', '1802', '1614'].slice(0, limit),
+    );
+    expect(truncated).toBe(limit === 1);
+    if (limit === 3)
+      expect(matches?.[2]?.comparison).toContainEqual(
+        expect.objectContaining({ field: 'lifespan', status: 'conflicts' }),
+      );
+  }
+});
+
+it('keeps real words and Open Archives expressions intact', async () => {
+  const fetch = mockFetch(() => ({ response: { number_found: 0, docs: [] } }));
+  const source = 'openarchieven';
+  for (const first_name of ['جرجس', 'J.', '李', 'Á.', '3', '   ']) {
+    await search({ source, first_name, last_name: "O'Neill" });
+  }
+  await search({ source, query: '? Bakker $' });
+  expect(fetch.mock.calls.map(([url]) => url.searchParams.get('name'))).toEqual([
+    "جرجس O'Neill",
+    "J. O'Neill",
+    "李 O'Neill",
+    "Á. O'Neill",
+    "3 O'Neill",
+    "O'Neill",
+    '? Bakker $',
+  ]);
+});
+
+it('keeps a death match first when only its NYC death index is selected', async () => {
+  mockFetch((url) =>
+    url.searchParams.get('$select')?.startsWith('count(')
+      ? [{ matches: '1' }]
+      : [
+          {
+            first_name: 'John',
+            last_name: 'Smith',
+            year: '1898',
+            month: 'JAN',
+            day: '4',
+            county: 'kings',
+            number: '222',
+          },
+        ],
+  );
+  const result = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'John', last_name: 'Smith', death_date: '1898-01-04' },
+    sources: ['nyc_deaths'],
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    matches: [{ event_date: '1898-01-04', conflicts_count: 0 }],
+  });
+});
 
 it('keeps page markup, line breaks and unique image links outside compact JSON', () => {
   const row = {

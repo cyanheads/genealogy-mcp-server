@@ -20,6 +20,14 @@ export const searchProfilesTool = tool('genealogy_search_profiles', {
   annotations: readOnly,
   errors: [
     {
+      reason: 'empty_term',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'A supplied name or place contains no letter or digit.',
+      recovery: 'Include at least one letter or digit in each name or place, or omit the field.',
+      retryable: false,
+      thrownBy: 'service',
+    },
+    {
       reason: 'search_name_required',
       code: JsonRpcErrorCode.InvalidParams,
       when: 'WikiTree reports that the search has no usable name.',

@@ -3,6 +3,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
+import { requireSearchTerms } from '../genealogy/name-folding.js';
 import { blankAsUnset } from '../genealogy/tool-fields.js';
 import {
   isVisible,
@@ -156,6 +157,19 @@ export async function searchProfiles(
   signal: AbortSignal,
   caller: 'search' | 'discovery' = 'search',
 ): Promise<z.infer<typeof searchProfilesOutput>> {
+  requireSearchTerms(
+    query,
+    'first_name',
+    'last_name',
+    'real_name',
+    'last_name_current',
+    'father_first_name',
+    'father_last_name',
+    'mother_first_name',
+    'mother_last_name',
+    'birth_location',
+    'death_location',
+  );
   const withholdLiving = getServerConfig().withholdLiving;
   const params: Record<string, string> = { fields: profileFields };
   for (const [key, parameter] of Object.entries(parameters)) {
