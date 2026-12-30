@@ -13,6 +13,7 @@ import {
   sqliteMirrorStore,
 } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
+import { expandLatin } from '../../genealogy/name-folding.js';
 import type { RecordQuery } from '../../genealogy/records.js';
 import { retryPause, SourceIdentityError } from '../download.js';
 import type { MirrorQuery } from '../mirror-query-worker.js';
@@ -101,12 +102,11 @@ export async function verifySsdiStore(
 /** Plain folded Unicode alphanumeric tokens matching FTS5 `unicode61 remove_diacritics 2`. */
 function plainWordTokens(value: string): string[] {
   return (
-    value
+    expandLatin(value)
       .replace(/\p{M}/gu, '')
       .normalize('NFKD')
       .toLowerCase()
       .replace(/\p{M}/gu, '')
-      .replaceAll('ß', 'ss')
       .match(/[\p{L}\p{N}]+/gu) ?? []
   );
 }
@@ -147,7 +147,7 @@ export function buildSsdiQuery(input: RecordQuery, dbPath: string): MirrorQuery 
   let stateCodes: number[] | undefined;
   if (input.place !== undefined) {
     requiredPlainTokens(input.place, 'place');
-    stateCodes = resolveSsaStateCodes(input.place);
+    stateCodes = resolveSsaStateCodes(expandLatin(input.place));
   }
   return {
     mode: 'search',

@@ -139,6 +139,7 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
     place: 'new town',
   };
   const downloadsBeforeSearch = archive.downloads.length;
+  // Exercise the actual worker once, then run the same FTS queries without repeated process startup.
   for (const [offset, name] of [
     [0, "Éva-Marie O'North"],
     [1, 'Marie Éva O’North'],
@@ -162,8 +163,10 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
         },
       ],
     });
-    if (offset === 0) expect(result.structuredContent).toHaveProperty('next_offset', 1);
-    else expect(result.structuredContent).not.toHaveProperty('next_offset');
+    if (offset === 0) {
+      expect(result.structuredContent).toHaveProperty('next_offset', 1);
+      queryInProcess();
+    } else expect(result.structuredContent).not.toHaveProperty('next_offset');
   }
   const past = await runToolContract(searchRecordsTool, { ...query, offset: 4, limit: 3000 });
   expectParity(past);
@@ -181,7 +184,8 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
   expect(resultText(empty)).toContain('widening the year range');
   expectInvalid(
     await runToolContract(searchRecordsTool, { ...ohio, last_name: '---' }),
-    'letter or number',
+    'at least one letter or digit',
+    'empty_term',
   );
   expectInvalid(await runToolContract(searchRecordsTool, { ...ohio, offset: -1 }), 'offset');
   expectInvalid(
@@ -236,6 +240,7 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
     found: true,
   });
 
+  vi.mocked(reader.readMirrorRows).mockRestore();
   const ssdiHit = await runToolContract(searchRecordsTool, {
     source: 'us_ssdi',
     last_name: 'Doe',
@@ -573,6 +578,14 @@ it('searches the Swedish registers by either spelling, by county and by ship (#6
   expect(all.records.map(({ details }) => details.entry_id)).toEqual(['1', '2', '4']);
   const ship = await search({ ...olof, ship: 'carl JOHAN' });
   expect(ship.records.map(({ details }) => details.entry_id)).toEqual(['2']);
+  expect(
+    await search({ ...olof, first_name: 'Øłøf', last_name: 'Jønsson', ship: 'Carł Jøhan' }),
+  ).toEqual(ship);
+  expect(
+    (await search({ source: 'se_deaths', last_name: 'Perssøn', place: 'Øfferđal, Jämtland' }))
+      .total,
+  ).toBe(1);
+  expect((await search({ ...olof, last_name: 'Jønsen', ship: 'Carł Jøhan' })).total).toBe(0);
   // A ship's name never matches as a place, nor a place as a ship.
   expect((await search({ ...olof, place: 'Vestkust' })).total).toBe(0);
   expect((await search({ ...olof, ship: 'Visby' })).total).toBe(0);
@@ -707,7 +720,17 @@ it('attaches details.publisher to mirrored search results on existing snapshots 
 }, 15_000);
 
 it('keeps 0.4.2 snapshots readable with accurate hi_marriages privacy_year_to 1925 until selective rebuild (#50, #53, #85)', async () => {
-  const archive = fixtureArchive();
+  queryInProcess();
+  const archive = fixtureArchive(
+    'hi_marriages',
+    'mn_deaths',
+    'vt_deaths',
+    'se_deaths',
+    'va_birls',
+    'oh_births',
+    'mo_births',
+    'se_seafarers',
+  );
   await buildMirror('refresh', signal());
   // Simulate a 0.4.2 manifest: global cutoff 1926, no per-source cutoff/parentCutoff/sourceVersion.
   const activeGen = readJson(join(mirrorRoot(), 'active.json')) as string;
@@ -751,7 +774,7 @@ it('keeps 0.4.2 snapshots readable with accurate hi_marriages privacy_year_to 19
     'years_outside_privacy',
   );
 
-  // buildMirror('init') rebuilds ONLY hi_marriages, mn_deaths, vt_deaths, and se_deaths — reusing va_birls and all other 14 stores!
+  // The four unchanged stores must be reused alongside the four selective rebuilds.
   const downloadsBefore = archive.downloads.length;
   const publisherReadsBefore = archive.publisherReads.length;
   const rebuilt = await buildMirror('init', signal());

@@ -4,6 +4,7 @@ import { getServerConfig } from '../../config/server-config.js';
 import { mirrorStatus } from '../mirror/mirror-service.js';
 import { resolveNycPlace } from '../socrata/indexes.js';
 import { searchProfilesInput } from '../wikitree/search-profiles.js';
+import { requireSearchTerms } from './name-folding.js';
 import { recordProviders } from './record-providers.js';
 import { historicalCutoffYear, type RecordQuery, type SourceDescriptor } from './records.js';
 import { unavailableHint, withCallDeadline } from './upstream.js';
@@ -225,6 +226,7 @@ export async function searchRecords(
         `Filter ${key} is unsupported for ${source.id}. Available filters: ${source.filters.join(', ')}.`,
         { reason: 'unsupported_filter', field: key },
       );
+  requireSearchTerms(q, 'first_name', 'last_name', 'place', 'event_place', 'birth_place', 'ship');
   const resolvedPlace =
     options?.resolvedPlace !== undefined
       ? options.resolvedPlace

@@ -84,7 +84,7 @@ function wordsOf(columns: readonly string[]) {
 /** Columns containing one of the values as whole words. */
 export function containsWords(columns: readonly string[], values: readonly string[]) {
   const words = wordsOf(columns);
-  const terms = [...new Set(values.map(requiredWords))];
+  const terms = [...new Set(values.map((value) => requiredWords(value)))];
   return `(${terms.map((term) => `${words} like ${literal(`% ${term} %`)}`).join(' OR ')})`;
 }
 

@@ -522,6 +522,10 @@ describe('us_ssdi end-to-end build, zero-SSN sentinel audit, and worker queries'
       );
     }
     expect(runSearch({ last_name: 'Weis' })).toEqual({ total: 0, rows: [] });
+    expect(runSearch({ last_name: "Ø'Brien" })).toEqual(obrien);
+    expect(runSearch({ first_name: 'Jøhn', last_name: 'Smiþ', place: 'Norþ Carolina' })).toEqual(
+      smithNC,
+    );
 
     // Boundaries: unrecognized place, offset past end, empty result, invalid input
     expect(runSearch({ last_name: 'Smith', place: 'Atlantis' })).toEqual({

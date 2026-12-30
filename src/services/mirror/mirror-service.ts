@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { internalError, invalidParams, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
-import { foldLatin } from '../genealogy/name-folding.js';
+import { expandLatin, foldLatin } from '../genealogy/name-folding.js';
 import { undatedNotice } from '../genealogy/record-page.js';
 import { type RecordPage, type RecordQuery, recordSchema } from '../genealogy/records.js';
 import type { MirrorQuery } from './mirror-query-worker.js';
@@ -74,29 +74,21 @@ function requiredTokens(tokens: string[], field: string): string[] {
   return tokens;
 }
 
-const foldSharpS = (value: string) => value.replace(/[ßẞ]/gu, 'ss');
-
 const phrase = (tokens: string[]) => `place : "${tokens.join(' ')}"`;
 
-function phraseWithSharpS(
-  raw: string,
-  tokenize: (value: string) => string[],
-  field: string,
-): string {
+function spelledPhrase(raw: string, tokenize: (value: string) => string[], field: string): string {
   const tokens = requiredTokens(tokenize(raw), field);
-  if (!/[ßẞ]/u.test(raw)) return phrase(tokens);
-  const folded = tokenize(foldSharpS(raw));
-  return folded.join(' ') === tokens.join(' ')
-    ? phrase(tokens)
-    : `(${phrase(tokens)} OR ${phrase(folded)})`;
+  const expanded = expandLatin(raw);
+  return expanded === raw ? phrase(tokens) : `(${phrase(tokens)} OR ${phrase(tokenize(expanded))})`;
 }
 
 type NameField = 'first_name' | 'last_name';
 
-/** A name as spelled (with German `ß`/`ẞ` matching both `ß` and `ss`). A surname also matches its words joined, as `O'North` and `ONorth`. */
+/** Add plain spellings at query time so existing indexes still match the original letters. */
 function spelledName(field: NameField, name: string): string {
   const tokens = requiredTokens(nameTokens(name), field);
-  const foldedTokens = /[ßẞ]/u.test(name) ? nameTokens(foldSharpS(name)) : tokens;
+  const expanded = expandLatin(name);
+  const foldedTokens = expanded === name ? tokens : nameTokens(expanded);
   const words = tokens
     .map((token, index) => {
       const folded = foldedTokens[index];
@@ -141,24 +133,13 @@ function buildSearch(input: RecordQuery, multiParty: boolean): Search {
   const { place, ship, voyage_id, manifest_id } = input;
   const filters: string[] = [];
   if (place !== undefined) {
-    const parts = (hasSeveralPlaces(input.source) ? place.split(',') : [place])
-      .map((part) => ({ raw: part, tokens: nameTokens(part) }))
-      .filter(({ tokens }) => tokens.length > 0);
-    requiredTokens(
-      parts.flatMap(({ tokens }) => tokens),
-      'place',
-    );
-    filters.push(
-      ...parts.map(({ raw, tokens }) => {
-        if (!/[ßẞ]/u.test(raw)) return phrase(tokens);
-        const folded = nameTokens(foldSharpS(raw));
-        return folded.join(' ') === tokens.join(' ')
-          ? phrase(tokens)
-          : `(${phrase(tokens)} OR ${phrase(folded)})`;
-      }),
-    );
+    const parts = hasSeveralPlaces(input.source)
+      ? place.split(',').filter((part) => nameTokens(part).length)
+      : [place];
+    for (const part of parts.length ? parts : [place])
+      filters.push(spelledPhrase(part, nameTokens, 'place'));
   }
-  if (ship !== undefined) filters.push(phraseWithSharpS(ship, shipTokens, 'ship'));
+  if (ship !== undefined) filters.push(spelledPhrase(ship, shipTokens, 'ship'));
   if (voyage_id !== undefined)
     filters.push(phrase(requiredTokens(voyageTokens(voyage_id), 'voyage_id')));
   if (manifest_id !== undefined)

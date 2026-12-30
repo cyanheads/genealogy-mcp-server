@@ -17,15 +17,25 @@ const nonNfdLatin: ReadonlyArray<readonly [RegExp, string]> = [
   [/œ/gu, 'oe'],
   [/Þ/gu, 'TH'],
   [/þ/gu, 'th'],
-  [/ß/gu, 'ss'],
+  [/[ßẞ]/gu, 'ss'],
 ];
+/** Expand Latin letters that Unicode decomposition leaves intact, preserving all other scripts. */
+export function expandLatin(value: string): string {
+  if (/^[ -~]*$/u.test(value)) return value;
+  let out = value;
+  for (const [pattern, replacement] of nonNfdLatin) out = out.replace(pattern, replacement);
+  return out;
+}
+
 /** Uppercase text without accents, as `upper(unaccent(...))` gives it on the portal. */
 export function foldLatin(value: string): string {
   if (/^[ -~]*$/u.test(value)) return value.toUpperCase();
-  let out = value;
-  for (const [pattern, replacement] of nonNfdLatin) out = out.replace(pattern, replacement);
   // Marks are dropped before NFD as well as after, which keeps the fold linear in the caller's text.
-  return out.replace(/\p{M}/gu, '').normalize('NFD').replace(/\p{M}/gu, '').toUpperCase();
+  return expandLatin(value)
+    .replace(/\p{M}/gu, '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toUpperCase();
 }
 /** A surname without case, accents, spaces or punctuation. */
 export function foldSurname(value: string): string {
@@ -41,13 +51,25 @@ export function foldWords(value: string) {
 }
 
 /** `foldWords` of caller text that must hold at least one letter or digit. */
-export function requiredWords(value: string) {
+export function requiredWords(value: string, field?: string) {
   const words = foldWords(value);
   if (!words)
-    throw invalidParams('Each name or place needs at least one letter or digit.', {
+    throw invalidParams(`${field ?? 'Each name or place'} needs at least one letter or digit.`, {
       reason: 'empty_term',
+      ...(field && { field }),
     });
   return words;
+}
+
+/** Reject empty structured terms before a provider can silently ignore a filter. */
+export function requireSearchTerms<K extends string>(
+  query: Partial<Record<K, string | undefined>>,
+  ...fields: K[]
+) {
+  for (const field of fields) {
+    const term = query[field];
+    if (term !== undefined) requiredWords(term, field);
+  }
 }
 
 /** `requiredWords` with each apostrophe read as a space, so `O'Brien` is two words. */

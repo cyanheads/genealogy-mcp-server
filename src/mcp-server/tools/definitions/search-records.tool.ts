@@ -39,10 +39,10 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     year_from: year.describe('Earliest event year, inclusive.'),
     year_to: year.describe('Latest event year, inclusive.'),
     birth_year_from: year.describe(
-      `Earliest birth year, inclusive, supported on ${birthYearSources}. Excludes rows without a known birth year.`,
+      `Earliest birth year, inclusive, supported on ${birthYearSources}. Requires a recorded birth year or an overlapping estimate from age.`,
     ),
     birth_year_to: year.describe(
-      `Latest birth year, inclusive, supported on ${birthYearSources}. Excludes rows without a known birth year.`,
+      `Latest birth year, inclusive, supported on ${birthYearSources}. Requires a recorded birth year or an overlapping estimate from age.`,
     ),
     place: optionalText.describe(
       'Place, matched against what the source records: an event town on most, a cemetery on the city burial registers, a home or birth parish on Swedish registers, a residence on vic_probate and nsw_estates. genealogy_list_reference with topic=sources says which, in place_filter or the description. Trailing state, province or country names are accepted. VA gravesites also takes a state alone, and New York City searches all five boroughs. se_births and se_marriages need å, ä and ö, Belgian sources the French spelling, and Open Archives the holding archive’s spelling and capitalization.',
@@ -112,8 +112,9 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     {
       reason: 'empty_term',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'A mirror name or place search term contains no letter or number.',
-      recovery: 'Supply a name or place containing at least one letter or digit.',
+      when: 'A name, ship or place filter contains no letter or digit.',
+      recovery:
+        'Include a letter or digit in each name or place. Use query for Open Archives operators.',
       retryable: false,
       thrownBy: 'service',
     },
