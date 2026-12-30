@@ -73,11 +73,13 @@ Most sources cover one region or office, and some hold events outside the publis
 
 The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a family, checking a relationship against archival records, and following a transcription back to its source. MCP clients can read it at `skill://genealogy-guide/SKILL.md`.
 
+Each structured name or place filter needs at least one letter or digit. Leave unknown fields blank. Use `query` for Open Archives expressions.
+
 ### `genealogy_find_person` <sub>tool</sub>
 
 - Supply `first_name` or `last_name`. Optional `birth_year` and `death_year` derive per-source event windows (±2 years for birth, death, and burial; `birth_year + 10` on for marriage/divorce; `death_year - 2` onward for probate/estate; full lifespan ±2 years for arrivals, service, courts, and Open Archives; plus `birth_year_from`/`birth_year_to` ±2 where non-sparse). Explicit `year_from`/`year_to` replace derived event years on record sources while WikiTree stays on life years
 - Narrow with two-letter `country` (scopes record sources; WikiTree stays worldwide), `place` (WikiTree birthplace or index-specific location), `kinds` (`birth`, `marriage`, `death`, `probate`, `migration`, `court`, `military`, `other`; skips WikiTree), or `sources` (exact source IDs). `limit` defaults to 5 per source, capped at 10 unfiltered or up to 100 divided across selected active sources when `kinds` or `sources` is set
-- Sources outside `country` are counted in a notice. Each selected source reports `status` (`ok`, `skipped`, or `unavailable`), `applied_filters`, `has_more`, and `next_offset` to continue in `genealogy_search_profiles` or `genealogy_search_records`. For a birth year from 1940 on, WikiTree searches without `birth_year` when `death_year` or `place` can still narrow it, otherwise reports `skipped` as `birth_date_restricted`. Fails as `name_required`, `reversed_years`, or `conflicting_filters`
+- Sources outside `country` are counted in a notice. Each selected source reports `status` (`ok`, `skipped`, or `unavailable`), `applied_filters`, `has_more`, and `next_offset` to continue in `genealogy_search_profiles` or `genealogy_search_records`. For a birth year from 1940 on, WikiTree searches without `birth_year` when `death_year` or `place` can still narrow it, otherwise reports `skipped` as `birth_date_restricted`. Fails as `name_required`, `empty_term`, `reversed_years`, or `conflicting_filters`
 
 ---
 
@@ -85,7 +87,7 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 
 - Supply `first_name` or `last_name`. Supply both `last_name` and `last_name_current` to search birth and current surnames respectively. The default then becomes `strict`. An explicit `last_name_match` takes precedence. Narrow the search with `real_name` (preferred given name), a birth or death year or date (`YYYY` or `YYYY-MM-DD`, with trailing `-00` or `-00-00` placeholders stripped) or place, `gender`, or a parent’s name. WikiTree compares dates by year, so a `YYYY-MM` date searches its year, with a notice. `date_spread_years` (1–20), `last_name_match`, `skip_variants`, `century_typo`, `date_include`, and `sort` tune matching
 - Up to 100 profiles per page (default 10), continued with `next_offset`; `total` is omitted when the privacy policy may have withheld matches. Summary rows include `birth_surname` when the birth and shown surnames differ, and `data_status` for disclosed dates or places marked `guess`, `before`, or `after`
-- Fails as `search_name_required`, `rate_limited`, or `birth_date_restricted` for a `birth_date` from 1940 on, which WikiTree searches only for logged-in members; `death_date` has no such limit
+- Fails as `search_name_required`, `empty_term`, `rate_limited`, or `birth_date_restricted` for a `birth_date` from 1940 on, which WikiTree searches only for logged-in members; `death_date` has no such limit
 
 ---
 
@@ -117,6 +119,8 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 - One `source` per call with a name and inclusive `year_from` / `year_to` on the event, plus source-supported filters (`birth_year_from`/`birth_year_to`, `place`, `birth_place`, `ship`, `relation_type`, NYC `soundex` and `certificate_number`, `african_names` `voyage_id`, NARA `manifest_id` on `us_german_arrivals`/`us_italian_arrivals`/`us_russian_arrivals`/`us_irish_famine_arrivals`, and Open Archives `query`, `archive_code`, `source_type`, `event_place`, `country`, `sort`). `voyage_id`, `manifest_id`, Open Archives `query`, and a borough-and-single-year NYC `certificate_number` work without a name
 - Pages up to 100 rows for Open Archives and 500–2,000 for other sources (caps in `genealogy_list_reference` `topic: "limits"`), continued with `next_offset`. Rows from Open Archives, `se_births`, `se_marriages`, `se_medelstad_court`, and `se_vastra_harad_court` carry a `record_id` for `genealogy_get_record`. Place filters accept trailing states/countries, while `ny_deaths_pre1957` treats `New York` as a recorded place entry (use `NY` or omit `place` for the whole state)
 - Hyphens within names work as spaces in Open Archives and in Socrata given names. In an Open Archives `query`, `Jansen -Piet` excludes Piet. Event-year filters omit undated entries. For Open Archives, remove years and pass `sort: 4` to see those first
+- On `nyc_marriages`, the page and total count registered people matching the search. Other names on the certificate appear in `persons`. Check the role before inferring a spouse. `shares certificate number` marks ambiguous entries, and a notice identifies incomplete lookups
+- On `nyc_deaths` and `ny_deaths`, explicit birth-year filters use the range estimated from age at death and exclude unknown ages. Discovery and matching retain rows with unknown ages
 - Fails as `name_required`, `conflicting_filters`, `reversed_years`, `empty_term`, `unsupported_filter`, `years_outside_coverage`, `years_outside_privacy`, `unsupported_place`, `certificate_scope_required`, `unknown_reference_value`, `page_out_of_range`, `mirror_disabled`, `mirror_not_ready`, `upstream_timeout`, or `mirror_timeout`
 
 ---
@@ -147,8 +151,9 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 
 - Supply a WikiTree `id` or a structured `person`, with optional `country`, `kinds`, `sources` (record sources only), and `limit` (default 25, max 100). Up to three surnames are searched. Birth indexes use the birth surname. Outside Open Archives, shorter given names and recorded alternatives can recover a record missing a middle name. They run after the full name, and a source notice lists any that time ruled out
 - Open Archives searches include paired relatives, undated entries and a supplemental lookup when the birth year is known. Up to ten regular and twenty additional birth-year records are read in full. If `truncated` is true, check the result limit for omitted groups and source notices for unread rows. Each notice carries the `genealogy_search_records` arguments that read the next ones
-- Returns `matches` ordered deterministically by fewest conflicts, most agreements, earliest event date, source, and ID (no scores or percentages). Each entry carries `comparison` (`agrees`, `conflicts`, `not_recorded`), `adds`, cross-archive `duplicate_records`, and `already_cited` in `id` mode, alongside per-source `sources` accounting. For a parent, a newly identified child goes in `adds` without a conflict. A missing or withheld WikiTree `id` returns `found: false`
-- Fails as `subject_required`, `conflicting_subject`, `name_required`, `reversed_years`, `conflicting_filters`, `upstream_timeout`, or `rate_limited`
+- Within Open Archives, `kinds` filters events. For example, `birth` includes baptisms and `death` includes burials. `other` selects remaining registrations and unclassified events. Omit `kinds` to include the full mix. A country filter keeps extra birth-year records only when the record or a country-scoped search confirms the country
+- Returns `matches` ordered deterministically by fewest conflicts, most agreements, exact birth or death date agreement, earliest event date, source, and ID (no scores or percentages). Each entry carries `comparison` (`agrees`, `conflicts`, `not_recorded`), `adds`, cross-archive `duplicate_records`, and `already_cited` in `id` mode, alongside per-source `sources` accounting. Use `document_number` on each entry or copy to identify its certificate, registration or file where available. For a parent, a newly identified child goes in `adds` without a conflict. A missing or withheld WikiTree `id` returns `found: false`
+- Fails as `subject_required`, `conflicting_subject`, `name_required`, `empty_term`, `reversed_years`, `conflicting_filters`, `upstream_timeout`, or `rate_limited`
 
 ---
 
@@ -157,6 +162,7 @@ The [genealogy-guide](skills/genealogy-guide/SKILL.md) walks through tracing a f
 - Pass an Open Archives or Swedish `riksarkivet:ID` `record_id` (same formats as `genealogy_get_record`; not mirrored court IDs), optional `include_witnesses` (default `false`), and `limit` candidates per person (default 5, max 10). Searches up to 12 people by role priority under a shared 45-second WikiTree deadline, reporting excluded roles in `skipped_persons` (Swedish `witnessOfBaptism` prose is always skipped) and overflow in `deferred_persons`
 - For a Swedish child without a recorded surname, the search can try both a patronymic and the father’s surname. Treat those as search terms, not recorded facts
 - Returns per-person WikiTree `candidates` ordered deterministically by fewest conflicts, family-link corroboration, most agrees, and numeric ID (no scores or percentages), plus `unmatched` and connected `family_corroboration` groups verified via returned `Father`/`Mother` IDs and one batched spousal check under active privacy rules. An unknown or withheld record returns `found: false`
+- Both matching tools keep the names as recorded. A spelling note marks agreement on a variant given name. Check dates and relationships before identifying the person
 - Fails as `invalid_identifier`, `unknown_reference_value`, `upstream_timeout`, `upstream_unavailable`, or `rate_limited`
 
 ---

@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-29 17:58:54
+Generated on: 2026-12-30 04:21:20
 
 ```text
 genealogy-mcp-server/
@@ -167,6 +167,7 @@ genealogy-mcp-server/
 │   │   │   ├── dataset-date.ts
 │   │   │   ├── discovery.ts
 │   │   │   ├── match-compare.ts
+│   │   │   ├── match-name.ts
 │   │   │   ├── match-profiles.ts
 │   │   │   ├── match-records.ts
 │   │   │   ├── name-folding.ts
@@ -253,6 +254,7 @@ genealogy-mcp-server/
 │   │   │   ├── search-table.ts
 │   │   │   └── tables.ts
 │   │   ├── open-archives/
+│   │   │   ├── archive-event-group.ts
 │   │   │   ├── archive-link-key.ts
 │   │   │   ├── archive-record-page.ts
 │   │   │   ├── birth-year-records.ts
@@ -287,6 +289,7 @@ genealogy-mcp-server/
 │   │   │   ├── index-definition.ts
 │   │   │   ├── indexes.ts
 │   │   │   ├── nova-scotia-indexes.ts
+│   │   │   ├── nyc-marriages.ts
 │   │   │   ├── search-index.ts
 │   │   │   ├── socrata-provider.ts
 │   │   │   ├── socrata-row.ts
@@ -338,7 +341,11 @@ genealogy-mcp-server/
 │   │   ├── fixtures.ts
 │   │   ├── match-compare.test.ts
 │   │   ├── match-records.test.ts
+│   │   ├── matching-archives.test.ts
+│   │   ├── matching-names.test.ts
 │   │   ├── matching-queries.test.ts
+│   │   ├── matching-vitals.test.ts
+│   │   ├── nyc-age-pages.test.ts
 │   │   ├── odwb.test.ts
 │   │   ├── open-archives.test.ts
 │   │   ├── prov.test.ts

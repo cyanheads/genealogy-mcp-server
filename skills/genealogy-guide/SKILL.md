@@ -4,7 +4,7 @@ description: Use genealogy_* tools to pick between discovery and matching, resol
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.5"
+  version: "1.6"
 ---
 
 ## Scope
@@ -47,6 +47,7 @@ Keep the source with every identifier. `genealogy_match_profiles` accepts Open A
 
 - Use `genealogy_find_person` for broad initial discovery across WikiTree and eligible indexes. Narrow by country, record groups (`kinds`), source IDs, or explicit event years. Only `kinds` or `sources` raises the per-source cap above ten, up to 100 divided across active sources. Continue one source in `genealogy_search_profiles` or `genealogy_search_records` using its `applied_filters` and `next_offset`.
 - Use `genealogy_match_records` when you already have a WikiTree profile ID or structured person facts and want field-by-field comparisons (`agrees`, `conflicts`, `not_recorded`), `adds`, cross-archive `duplicate_records`, relative-paired Open Archives queries, and biography `already_cited` status (in ID mode). If `truncated` is true, check which search pages or groups were cut. Pass the arguments printed in a source notice to `genealogy_search_records` to read the next rows. If a notice says time ran out before a given name was searched, repeat the call with that source alone.
+- For Dutch births, use `kinds: ["birth"]` in `genealogy_match_records` to include Open Archives births and baptisms. In `genealogy_find_person`, include `other` or select `openarchieven` alone to search that mixed collection. When matching, omit `kinds` to see every group.
 - Use `genealogy_match_profiles` when you have an Open Archives or Swedish birth/marriage `record_id` and want to match its named people to WikiTree profiles with verified parent-child and spousal `family_corroboration`. Witness and official roles are skipped by default (`skipped_persons`); Swedish `witnessOfBaptism` prose is always skipped. A Swedish child’s patronymic or paternal surname can lead to a match without being recorded on the entry.
 
 ### Trace a WikiTree family
@@ -56,6 +57,8 @@ Read chosen candidates with `genealogy_get_profiles` (batched up to 100) and req
 ### Query places, patronymics, and full records
 
 - **New York place trap:** On `ny_deaths_pre1957`, passing `New York` filters to literal New York entries (with a notice); pass `NY` or omit the place filter to search all of New York State. On NYC indexes (`nyc_births`, `nyc_marriages`, `nyc_deaths`), `New York`, `New York City`, or `NYC` searches all five boroughs with a notice, while a nameless certificate lookup requires one specific borough and a single year.
+- **NYC marriage certificates.** Use `document_number` from the match or `details.number` from the index row with its borough and year. If a name has the role `shares certificate number`, compare the dates and consult the certificate before linking a spouse.
+- For `es_catalonia_trials`, try Spanish given names alongside Catalan spellings, such as José and Josep. Keep Catalan place names.
 - **Regional place conventions:** Open Archives matches literal archive spellings (`'s-Gravenhage`, not `Den Haag`). `us_ssdi` matches the pre-June-25-2011 SSN `issuing_state` (state, territory, Railroad Retirement Board, or Enumeration at Entry), not place of death. `de_ww1_casualties` matches German `Ort` and `{korr.: ...}` corrections (the first 19 issues, pages 1–106, carry no date). `ro_war_dead` folds Romanian diacritics (`ă/â/î/ș/ț/ş/ţ`) and matches cemetery or campaign localities; many lists lack years. `za_cape_*` strips `Cape Colony`, `Cape of Good Hope`, and `South Africa` and matches districts, wards, farms, or origins.
 - **Swedish registers and court books:** `se_births` names children without surnames, so surname queries match the father (and patronymics such as `Nilsson` or `Nilsdotter` expand to the stem); search a parent's children via `relation_type`. Women usually kept their own patronymic after marriage. `se_births` and `se_marriages` respell common plain words to `å`, `ä`, and `ö` with a notice, while other places still need Swedish letters. Follow `se_medelstad_court:<Loepnr>` and `se_vastra_harad_court:<Paragraf.Id>` hits into `genealogy_get_record` for the full multi-person court case.
 
