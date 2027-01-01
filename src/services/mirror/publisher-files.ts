@@ -49,12 +49,51 @@ export function isPinnedWaybackUrl(url: string | URL): boolean {
  * direct file URLs (including full pinned Wayback URLs) are used as-is without mangling path bytes.
  */
 export function publisherFileUrl({ item, name }: Pick<MirrorFile, 'item' | 'name'>): URL {
-  if (item.endsWith('/')) return new URL(encodeURIComponent(name), item);
-  const encoded = encodeURIComponent(name);
-  if (item.endsWith(`/${encoded}`) || item.endsWith(`/${name}`) || isPinnedWaybackUrl(item)) {
-    return new URL(item);
+  const url = new URL(item);
+  return !url.search && url.pathname.endsWith('/') ? new URL(encodeURIComponent(name), url) : url;
+}
+
+const figshare = 'https://ndownloader.figshare.com';
+const dataWA = 'https://catalogue.data.wa.gov.au';
+const galway = 'https://opendata-galwaycoco.hub.arcgis.com';
+const replicas = 'https://services1.arcgis.com';
+const exportHosts = new Set([figshare, dataWA, galway]);
+
+/** These publishers issue short-lived GET links. Check each hop against the requested resource. */
+function exportDestination(from: URL, to: URL): boolean {
+  switch (from.origin) {
+    case figshare: {
+      const id = /^\/files\/(\d+)$/u.exec(from.pathname)?.[1];
+      return (
+        !!id &&
+        to.origin === 'https://s3-eu-west-1.amazonaws.com' &&
+        to.pathname.startsWith(`/pstorage-sheffield-5641355/${id}/`)
+      );
+    }
+    case dataWA: {
+      const resource = /\/resource\/([\da-f-]+)\/download\/([^/]+)$/u.exec(from.pathname);
+      return (
+        !!resource &&
+        to.origin === 'https://datawa-prod-storage.s3.ap-southeast-2.amazonaws.com' &&
+        to.pathname === `/resources/${resource[1]}/${resource[2]}`
+      );
+    }
+    case galway:
+      return (
+        to.origin === replicas &&
+        /^\/mJI7JYqAOKXPG7Hh\/arcgis\/rest\/services\/GCC_Burial_Download_View\/FeatureServer\/replicafilescache\/GCC_Burial_Download_View_-?\d+\.csv$/u.test(
+          to.pathname,
+        )
+      );
+    case replicas:
+      return (
+        to.origin === 'https://stg-arcgisazurecdataprod1.az.arcgis.com' &&
+        /^\/exportfiles-[\d-]+\//u.test(to.pathname) &&
+        to.pathname.split('/').at(-1) === from.pathname.split('/').at(-1)
+      );
+    default:
+      return false;
   }
-  return new URL(encoded, item);
 }
 
 /**
@@ -119,8 +158,12 @@ async function open(
   method?: 'HEAD',
 ): Promise<Response> {
   let url = initialUrl;
-  const maxRedirects = options?.acceptRedirects ? 5 : 0;
-  for (let redirect = 0; redirect <= maxRedirects; redirect++) {
+  const exporting = exportHosts.has(initialUrl.origin);
+  const maxRedirects = exporting || options?.acceptRedirects ? 5 : 0;
+  let redirects = 0;
+  let polls = 0;
+  for (;;) {
+    signal.throwIfAborted();
     await paceHost(url.hostname, options?.minGapMs, signal);
     const response = await request(url, signal, {
       fileName,
@@ -129,25 +172,43 @@ async function open(
     });
     if (response.status === 200) return response;
     await response.body?.cancel().catch(() => {});
-    if (!options?.acceptRedirects || ![301, 302, 303, 307, 308].includes(response.status)) {
+    if (
+      response.status === 429 &&
+      url === initialUrl &&
+      url.href === 'https://zenodo.org/api/records/3611322/files/warsampo.zip/content'
+    ) {
+      await retryPause(statusError(response, url.hostname, fileName), 0, signal);
+      url = new URL('https://zenodo.org/records/3611322/files/warsampo.zip');
+      continue;
+    }
+    if (response.status === 202 && url.origin === galway) {
+      if (polls === 5) throw new TransientSourceError('Galway export is still pending.');
+      await abortableDelay(1000 * 2 ** polls, signal);
+      polls++;
+      continue;
+    }
+    if (!maxRedirects || ![301, 302, 303, 307, 308].includes(response.status)) {
       throw statusError(response, url.hostname, fileName);
+    }
+    if (redirects === maxRedirects) {
+      throw new SourceIdentityError(`${initialUrl.hostname} exceeded the redirect limit.`);
     }
     const location = response.headers.get('location');
     if (!location) {
       throw new SourceIdentityError(`${url.hostname} redirect has no destination.`);
     }
-    const nextUrl = new URL(location, url);
+    const nextUrl = URL.parse(location, url);
     if (
-      nextUrl.protocol !== 'https:' ||
-      nextUrl.origin !== initialUrl.origin ||
+      nextUrl?.protocol !== 'https:' ||
+      (exporting ? !exportDestination(url, nextUrl) : nextUrl.origin !== initialUrl.origin) ||
       nextUrl.username ||
       nextUrl.password
     ) {
       throw new SourceIdentityError(`${url.hostname} redirected outside the reviewed origin.`);
     }
     url = nextUrl;
+    redirects++;
   }
-  throw new SourceIdentityError(`${initialUrl.hostname} exceeded the redirect limit.`);
 }
 
 /** Open a file's bytes. */
@@ -162,6 +223,16 @@ export async function openPublisherFile(
   return bodyChunks(response, file.name, signal, idle, url.hostname);
 }
 
+async function measureDownload(chunks: AsyncIterable<Uint8Array>) {
+  const hash = createHash('md5');
+  let bytes = 0;
+  for await (const chunk of chunks) {
+    bytes += chunk.length;
+    hash.update(chunk);
+  }
+  return { bytes, md5: hash.digest('hex') };
+}
+
 async function readIdentity(
   file: MirrorFile,
   signal: AbortSignal,
@@ -169,6 +240,20 @@ async function readIdentity(
 ): Promise<MirrorFile> {
   const url = publisherFileUrl(file);
   const pinnedWayback = isPinnedWaybackUrl(url);
+  if (exportHosts.has(url.origin)) {
+    // A signed GET cannot be replayed as HEAD, and generated exports may have no timestamp.
+    const idle = new AbortController();
+    const response = await open(url, file.name, AbortSignal.any([signal, idle.signal]), options);
+    const { bytes, md5 } = await measureDownload(
+      bodyChunks(response, file.name, signal, idle, url.hostname),
+    );
+    if (!bytes) throw new TransientSourceError(`Empty export for ${file.name}.`);
+    if (url.origin !== galway && (bytes !== file.bytes || md5 !== file.md5))
+      throw new SourceIdentityError(`Reviewed download changed for ${file.name}.`);
+    const modified = new Date(response.headers.get('last-modified') ?? Number.NaN);
+    const date = modified.getUTCFullYear() > 1970 ? modified.toISOString().slice(0, 10) : file.date;
+    return { ...file, bytes, md5, date };
+  }
   const allowMissingLength = options?.allowMissingContentLength ?? pinnedWayback;
   const response = await open(url, file.name, signal, options, 'HEAD');
   const { headers } = response;
@@ -202,14 +287,10 @@ async function readIdentity(
       return { ...file, bytes, date, md5: contentMd5 };
     }
     if (bytes === file.bytes && date === file.date) return file;
-    const hash = createHash('md5');
-    let received = 0;
-    for await (const chunk of await openPublisherFile(file, signal, options)) {
-      received += chunk.length;
-      hash.update(chunk);
-    }
-    if (received !== bytes) throw new TransientSourceError(`Download incomplete for ${file.name}.`);
-    return { ...file, bytes, date, md5: hash.digest('hex') };
+    const measured = await measureDownload(await openPublisherFile(file, signal, options));
+    if (measured.bytes !== bytes)
+      throw new TransientSourceError(`Download incomplete for ${file.name}.`);
+    return { ...file, bytes, date, md5: measured.md5 };
   }
 
   // HEAD returned 200 without Content-Length and allowMissingLength is enabled.
@@ -221,16 +302,11 @@ async function readIdentity(
     return date === file.date ? file : { ...file, date };
   }
 
-  const hash = createHash('md5');
-  let received = 0;
-  for await (const chunk of await openPublisherFile(file, signal, options)) {
-    received += chunk.length;
-    hash.update(chunk);
-  }
-  if (received <= 0) {
+  const measured = await measureDownload(await openPublisherFile(file, signal, options));
+  if (!measured.bytes) {
     throw new SourceIdentityError(`${url.hostname} stated no size for ${file.name}.`);
   }
-  return { ...file, bytes: received, date, md5: hash.digest('hex') };
+  return { ...file, bytes: measured.bytes, date, md5: measured.md5 };
 }
 
 /**

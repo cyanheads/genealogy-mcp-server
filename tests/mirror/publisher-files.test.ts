@@ -25,6 +25,7 @@ beforeEach(() => {
   restoreSignatures = installFixtureSignatures();
 });
 afterEach(() => {
+  vi.useRealTimers();
   restoreSignatures();
   vi.unstubAllGlobals();
 });
@@ -65,6 +66,123 @@ function serve(body: Uint8Array<ArrayBuffer>, headers: Record<string, string> = 
 }
 const address = 'https://files.example/F%C3%A4lt/soldiers%201.zip';
 const modified = { 'last-modified': 'Thu, 28 Nov 2024 10:00:00 GMT' };
+
+it('keeps a publisher filename that differs from the download route', () => {
+  const item = 'https://ldf.fi/siso/data?graph=http://ldf.fi/siso/war-victims/';
+  expect(publisherFileUrl({ item, name: 'victims.ttl' }).href).toBe(item);
+});
+
+it.each([
+  [
+    'https://ndownloader.figshare.com/files/10019434',
+    'https://s3-eu-west-1.amazonaws.com/pstorage-sheffield-5641355/10019434/dp_btr_20171218.csv',
+  ],
+  [
+    'https://catalogue.data.wa.gov.au/dataset/id/resource/03fca146-01e3-472b-a6f9-30ff5c0cdb45/download/wabi-a-z-zipped.zip',
+    'https://datawa-prod-storage.s3.ap-southeast-2.amazonaws.com/resources/03fca146-01e3-472b-a6f9-30ff5c0cdb45/wabi-a-z-zipped.zip',
+  ],
+])('uses the signed GET from %s without saving its redirect', async (item, destination) => {
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', (url: URL, init: RequestInit) => {
+    calls.push(`${init.method} ${url.origin}`);
+    return url.href === item
+      ? Response.redirect(`${destination}?signature=temporary`)
+      : new Response(archive, { headers: modified });
+  });
+  const source = { ...file, item };
+  expect(await verifyPublisherFile(source, signal())).toEqual(source);
+  expect(await collectBytes(await openPublisherFile(source, signal()))).toEqual(archive);
+  expect(calls).toEqual([
+    `GET ${new URL(item).origin}`,
+    `GET ${new URL(destination).origin}`,
+    `GET ${new URL(item).origin}`,
+    `GET ${new URL(destination).origin}`,
+  ]);
+});
+
+it('accepts a pending Galway export followed by the two reviewed storage hops', async () => {
+  vi.useFakeTimers();
+  const item =
+    'https://opendata-galwaycoco.hub.arcgis.com/api/download/v1/items/f5cb737ae5c0414586be03579672bbda/csv?layers=0';
+  const replica =
+    'https://services1.arcgis.com/mJI7JYqAOKXPG7Hh/arcgis/rest/services/GCC_Burial_Download_View/FeatureServer/replicafilescache/GCC_Burial_Download_View_42.csv';
+  const storage =
+    'https://stg-arcgisazurecdataprod1.az.arcgis.com/exportfiles-10509-1838/GCC_Burial_Download_View_42.csv';
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', (url: URL) => {
+    calls.push(url.href);
+    if (calls.length === 1)
+      return new Response(null, { status: 202, headers: { 'retry-after': '0' } });
+    if (url.href === item) return Response.redirect(replica);
+    if (url.href === replica) return Response.redirect(storage);
+    return new Response(archive, { headers: modified });
+  });
+  const pending = openPublisherFile({ ...file, item }, signal());
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await collectBytes(await pending)).toEqual(archive);
+  expect(calls).toEqual([item, item, replica, storage]);
+});
+
+it('stops polling an unfinished Galway export without mistaking it for a redirect', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(() => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetch);
+  const item =
+    'https://opendata-galwaycoco.hub.arcgis.com/api/download/v1/items/f5cb737ae5c0414586be03579672bbda/csv?layers=0';
+  const pending = expect(openPublisherFile({ ...file, item }, signal())).rejects.toThrow(
+    'still pending',
+  );
+  await vi.advanceTimersByTimeAsync(31_000);
+  await pending;
+  expect(fetch).toHaveBeenCalledTimes(6);
+});
+
+it.each(['HEAD', 'GET'])(
+  'retries WarSampo %s on the public file route after the API rate limit',
+  async (method) => {
+    vi.useFakeTimers();
+    const item = 'https://zenodo.org/api/records/3611322/files/warsampo.zip/content';
+    const source = { ...file, item, name: 'warsampo.zip' };
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', (url: URL, init: RequestInit) => {
+      calls.push(`${init.method} ${url.href}`);
+      if (url.href === item)
+        return new Response(null, { status: 429, headers: { 'retry-after': '2' } });
+      return new Response(method === 'HEAD' ? null : archive, {
+        headers: { ...modified, 'content-length': String(archive.length) },
+      });
+    });
+    const pending =
+      method === 'HEAD'
+        ? expect(verifyPublisherFile(source, signal())).resolves.toEqual(source)
+        : expect(openPublisherFile(source, signal()).then(collectBytes)).resolves.toEqual(archive);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(calls).toEqual([`${method} ${item}`]);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(calls).toEqual([
+      `${method} ${item}`,
+      `${method} https://zenodo.org/records/3611322/files/warsampo.zip`,
+    ]);
+  },
+);
+
+it.each([
+  'https://s3-eu-west-1.amazonaws.com/other/10019434/file',
+  'https://s3-eu-west-1.amazonaws.com/pstorage-sheffield-5641355/99999/file',
+  'https://s3-eu-west-1.amazonaws.com.example.org/pstorage-sheffield-5641355/10019434/file',
+  'http://s3-eu-west-1.amazonaws.com/pstorage-sheffield-5641355/10019434/file',
+])('rejects a changed download destination %s', async (target) => {
+  const fetch = vi.fn(() => Response.redirect(target));
+  vi.stubGlobal('fetch', fetch);
+  await expect(
+    openPublisherFile(
+      { ...file, item: 'https://ndownloader.figshare.com/files/10019434' },
+      signal(),
+    ),
+  ).rejects.toThrow(SourceIdentityError);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
 
 it('keeps the reviewed identity of an unchanged file without downloading it', async () => {
   const requests = serve(archive, modified);
