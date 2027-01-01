@@ -1,5 +1,5 @@
 /**
- * @fileoverview Fixed-width NARA ASCII records inside single-member ZIPs.
+ * @fileoverview Fixed-width NARA ASCII records on tape and inside single-member ZIPs.
  * @module services/mirror/nara/fixed-records
  */
 import { SourceIdentityError } from '../download.js';
@@ -23,6 +23,16 @@ export async function* fixedRecords(
     md5: file.md5,
     signal,
   });
+  yield* rawCards(bytes, width, name, signal);
+}
+
+/** Raw NARA text files and decompressed card streams use the same byte framing. */
+export async function* rawCards(
+  bytes: AsyncIterable<Uint8Array>,
+  width: number,
+  name: string,
+  signal: AbortSignal,
+) {
   for await (const line of readFixedLines(bytes, width + 1, { name, signal })) {
     if (line[width] !== 13) throw new SourceIdentityError(`Expected CRLF records in ${name}.`);
     yield line.toString('latin1', 0, width);

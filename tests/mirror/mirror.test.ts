@@ -90,7 +90,7 @@ it.each([
 it('publishes all stores and applies FTS, policy, exact count and stable pagination before formatting', async () => {
   const archive = fixtureArchive();
   const manifest = await buildMirror('refresh', signal());
-  expect(Object.keys(manifest.sources)).toHaveLength(39);
+  expect(Object.keys(manifest.sources)).toHaveLength(54);
   expect(manifest.sources.us_army_enlistments).toMatchObject({
     cutoff: 1926,
     fileCounts: [{ input: 8, accepted: 3, excluded: 5 }],
@@ -252,6 +252,25 @@ it('publishes all stores and applies FTS, policy, exact count and stable paginat
     records: [{ persons: [{ name: 'JOHN DOE', role: 'decedent' }] }],
   });
   expect(resultText(ssdiHit)).not.toContain('123456789');
+
+  for (const [year, total] of [
+    [1916, 0],
+    [1917, 1],
+    [1918, 1],
+    [1919, 0],
+  ] as const) {
+    const result = await runToolContract(searchRecordsTool, {
+      source: 'ny_deaths_post1972',
+      last_name: 'Abar',
+      year_from: 1973,
+      year_to: 1973,
+      birth_year_from: year,
+      birth_year_to: year,
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({ total });
+    expect(resultText(result)).toContain('estimated');
+  }
 
   expect(archive.downloads).toHaveLength(downloadsBeforeSearch);
 }, 30_000);

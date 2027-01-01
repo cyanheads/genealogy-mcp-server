@@ -83,6 +83,7 @@ const countryNames = new Map<string, readonly string[]>([
   ['CA', ['CANADA']],
   ['DE', ['GERMANY', 'DEUTSCHLAND']],
   ['ES', ['SPAIN', 'ESPANA', 'ESPANYA']],
+  ['FI', ['FINLAND', 'SUOMI']],
   ['FR', ['FRANCE']],
   ['GB', ['UNITED KINGDOM', 'GREAT BRITAIN', 'ENGLAND', 'SCOTLAND', 'WALES']],
   ['IE', ['IRELAND']],

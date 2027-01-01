@@ -44,12 +44,14 @@ const mn: Case = {
   },
 };
 
-/** The other layouts have their own readers and test suites (sweden, named-indexes, germany-ww1, nara, basque, romania, cape-colony). */
+/** Custom readers have their own contract tests, including archives and war-and-death-indices. */
 type ColumnLayout = Exclude<
   Layout,
   | 'african_names'
   | 'es_basque_civil_war'
   | 'ro_war_dead'
+  | 'ny_deaths_post1972'
+  | keyof typeof import('../../src/services/mirror/archives/manifest.js').archiveLayouts
   | `de_${string}`
   | `nara_${string}`
   | `nsw_${string}`
@@ -283,11 +285,8 @@ const examples: Record<ColumnLayout, Case> = {
 };
 
 it.each(
-  Object.keys(layoutSignatures).filter(
-    (layout): layout is ColumnLayout =>
-      !/^(?:african_names$|es_basque_civil_war$|ro_war_dead$|de_|nara_|nsw_|se_|za_cape_)/u.test(
-        layout,
-      ),
+  Object.keys(layoutSignatures).filter((layout): layout is ColumnLayout =>
+    Object.hasOwn(examples, layout),
   ),
 )('projects only reviewed fields in %s', (layout) => {
   const { fields, person, year, details = {}, place, kind = 'death', role } = examples[layout];

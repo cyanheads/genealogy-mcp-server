@@ -17,8 +17,8 @@ export interface Party {
   wholeWords?: true;
 }
 /**
- * A person whose whole name is in one column. A searched party is written surname first, with or
- * without a comma after the surname. A relative is shown as published.
+ * A person whose whole name is in one column. Searched names are surname-first except in
+ * the Acadian parish register, which has a dedicated given-first reader.
  */
 export interface WholeName {
   name: string;

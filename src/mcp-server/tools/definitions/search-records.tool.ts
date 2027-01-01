@@ -28,7 +28,9 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     source: z
       .enum(recordSources.map((s) => s.id))
       .describe('Record source from genealogy_list_reference.'),
-    first_name: optionalText.describe('Given name of a person in the record.'),
+    first_name: optionalText.describe(
+      'Given name of a person in the record. On fr_insee_deaths, tokens can match part of a multi-name field.',
+    ),
     last_name: optionalText.describe('Surname of a person in the record.'),
     certificate_number: optionalText.describe(
       'NYC vital certificate number as printed in the index. Without a name, supply a place and the same year in both year fields.',
@@ -45,7 +47,7 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       `Latest birth year, inclusive, supported on ${birthYearSources}. Requires a recorded birth year or an overlapping estimate from age.`,
     ),
     place: optionalText.describe(
-      'Place, matched against what the source records: an event town on most, a cemetery on the city burial registers, a home or birth parish on Swedish registers, a residence on vic_probate and nsw_estates. genealogy_list_reference with topic=sources says which, in place_filter or the description. Trailing state, province or country names are accepted. VA gravesites also takes a state alone, and New York City searches all five boroughs. se_births and se_marriages need å, ä and ö, Belgian sources the French spelling, and Open Archives the holding archive’s spelling and capitalization.',
+      'Place, matched against what the source records: an event town on most, a cemetery on the city burial registers, a home or birth parish on Swedish registers, a residence on vic_probate and nsw_estates. genealogy_list_reference with topic=sources says which, in place_filter or the description. Trailing state, province or country names are accepted. VA gravesites also takes a state alone, and New York City searches all five boroughs. se_births and se_marriages need å, ä and ö, Belgian sources the French spelling, and Open Archives the holding archive’s spelling and capitalization. For fr_insee_deaths use a city, department:75 or country:France.',
     ),
     ship: optionalText.describe(
       'Ship name, on the arrival, seafarer, convict and slave ship sources whose filters include it.',
@@ -66,7 +68,7 @@ export const searchRecordsTool = tool('genealogy_search_records', {
       'Open Archives event place, an alternative to place. Matches the exact place spelling and capitalization recorded by the holding archive.',
     ),
     birth_place: optionalText.describe(
-      'Birthplace, on openarchieven, santa_clara_inquests and be_namur_burials. Open Archives matches the exact spelling and capitalization recorded by the holding archive. The others match whole words of a town, state or country.',
+      'Birthplace. On fr_insee_deaths use a city, department:75 or country:France. Open Archives matches the holding archive’s exact spelling and capitalization. On santa_clara_inquests and be_namur_burials use whole words of a town, state or country.',
     ),
     country: optionalText.describe('Open Archives country code.'),
     sort: blankAsUnset(
@@ -144,9 +146,9 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     {
       reason: 'unsupported_place',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'The selected NYC vital index does not recognize the borough or county.',
+      when: 'A NYC borough or county is unknown or the matchID place syntax is invalid.',
       recovery:
-        'Use an accepted borough or county name from this error, or check genealogy_list_reference with topic=sources and filter set to the source ID.',
+        'Use the place format in this error or check genealogy_list_reference with topic=sources and filter set to the source ID.',
       thrownBy: 'service',
     },
     {
@@ -166,7 +168,7 @@ export const searchRecordsTool = tool('genealogy_search_records', {
     {
       reason: 'page_out_of_range',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'An Open Archives page starts beyond its accessible window.',
+      when: 'An Open Archives page starts past offset 10000 or a matchID page starts at offset 10000 or later.',
       recovery: 'Narrow by year or archive and restart at offset zero.',
       thrownBy: 'service',
     },

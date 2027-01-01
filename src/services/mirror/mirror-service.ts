@@ -7,7 +7,11 @@ import { join } from 'node:path';
 import { internalError, invalidParams, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
 import { expandLatin, foldLatin } from '../genealogy/name-folding.js';
-import { undatedNotice } from '../genealogy/record-page.js';
+import {
+  estimatedBirthNotice,
+  recordedBirthNotice,
+  undatedNotice,
+} from '../genealogy/record-page.js';
 import { type RecordPage, type RecordQuery, recordSchema } from '../genealogy/records.js';
 import type { MirrorQuery } from './mirror-query-worker.js';
 import { readMirrorCaseRecord, readMirrorRows, reserveMirrorReader } from './mirror-reader.js';
@@ -36,6 +40,13 @@ import { courtRecordSources } from './sweden/medelstad.js';
 ensureMirrorSourcesRegistered();
 
 export { registerSeveralPlaces };
+
+const estimatedBirthSources = new Set([
+  'ny_deaths_post1972',
+  'uk_middlesex_prisoners',
+  'uk_middlesex_criminal_registers',
+  'uk_old_bailey_judges_reports',
+]);
 
 /** Readiness, publication date, and inclusive built privacy cutoff for the active generation. */
 export function mirrorStatus(
@@ -209,8 +220,9 @@ export async function searchMirror(input: RecordQuery, signal: AbortSignal): Pro
       leading: search.leading,
       limit: input.limit,
       offset: input.offset,
-      yearFrom: input.year_from,
-      yearTo: input.year_to,
+      // WRA dates describe the collection. The source coverage check already excluded disjoint requests.
+      yearFrom: input.source === 'us_wra_internees' ? undefined : input.year_from,
+      yearTo: input.source === 'us_wra_internees' ? undefined : input.year_to,
       birthYearFrom: input.birth_year_from,
       birthYearTo: input.birth_year_to,
     };
@@ -259,7 +271,9 @@ export async function searchMirror(input: RecordQuery, signal: AbortSignal): Pro
   const notices = gap ? [gap] : [];
   if (undated) notices.push(undatedNotice(undated));
   if (input.birth_year_from !== undefined || input.birth_year_to !== undefined)
-    notices.push('Birth-year filtering excludes index rows without a recorded birth year.');
+    notices.push(
+      estimatedBirthSources.has(input.source) ? estimatedBirthNotice : recordedBirthNotice,
+    );
   if (provisional)
     notices.push(
       `Missouri’s provisional 2022 ${descriptor.kind} index may contain errors or omissions.`,

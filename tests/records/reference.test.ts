@@ -21,6 +21,10 @@ afterEach(() => {
 });
 
 const liveCaps = {
+  act_marriages: 2000,
+  ns_acadian_parish: 1200,
+  vic_criminal_trials: 2000,
+  fr_insee_deaths: 1300,
   openarchieven: 100,
   va_gravesites: 1200,
   ny_deaths: 1500,
@@ -126,6 +130,21 @@ const mirrorCaps = {
   za_cape_petition_1779: 1100,
   enslaved_org: 500,
   us_ssdi: 1200,
+  ny_deaths_post1972: 1200,
+  us_ww2_pows: 1100,
+  us_wra_internees: 1000,
+  fi_ww2_casualties: 800,
+  fi_ww2_pows: 600,
+  fi_war_victims_1914_1922: 900,
+  uk_transportation_registers: 1100,
+  uk_habitual_criminals: 1000,
+  uk_middlesex_prisoners: 900,
+  uk_middlesex_criminal_registers: 1100,
+  uk_old_bailey_judges_reports: 1000,
+  fr_leonore: 900,
+  wa_biographical_index: 1100,
+  ie_galway_burials: 1000,
+  se_sbl: 100,
 };
 
 async function limitRows() {
@@ -342,12 +361,14 @@ it('keeps the live record caps and the limits of the other tools', async () => {
         maximum: 1000,
         ancestor_generations: 25,
         descendant_generations: 10,
+        family_generations: 1,
       },
       { tool: 'genealogy_search_transcriptions', maximum: 100, result_window: 10000 },
       ...Object.entries(liveCaps).map(([source, maximum]) => ({
         tool: 'genealogy_search_records',
         source,
         maximum,
+        ...(source === 'fr_insee_deaths' && { result_window: 10000 }),
       })),
     ]),
   );
@@ -606,6 +627,7 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
     'se_vastra_harad_court',
     'se_ostersund_prison',
     'se_ostersund_hospital',
+    'se_sbl',
   ];
   for (const [filter, ids] of [
     ['be', ['openarchieven', ...seneffe, namur]],
@@ -613,7 +635,9 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
     ['SE', sweden],
     ['spain', ['es_catalonia_trials', 'es_basque_civil_war']],
     ['DE', ['de_ww1_casualties', 'us_german_arrivals']],
-    ['Ireland', ['us_irish_famine_arrivals']],
+    ['Ireland', ['us_irish_famine_arrivals', 'ie_galway_burials']],
+    ['Finland', ['fi_ww2_casualties', 'fi_ww2_pows', 'fi_war_victims_1914_1922']],
+    ['France', ['openarchieven', 'fr_insee_deaths', 'fr_leonore']],
     ['IT', ['us_italian_arrivals']],
     ['RU', ['us_russian_arrivals']],
     ['Romania', ['ro_war_dead']],
@@ -640,6 +664,7 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
   expectParity(burials);
   expect((burials.structuredContent as { data: { id: string }[] }).data.map((s) => s.id)).toEqual([
     'va_gravesites',
+    'ns_acadian_parish',
     'ns_deaths',
     'calgary_burials',
     'winnipeg_burials',
@@ -648,6 +673,7 @@ it('filters topic=sources across ID, kind, whole-code country, publisher, and de
     'be_namur_burials',
     'se_deaths',
     'es_basque_civil_war',
+    'ie_galway_burials',
   ]);
   const ct = await runToolContract(tool, { topic: 'sources', filter: 'Connecticut' });
   expectParity(ct);
@@ -726,6 +752,7 @@ it('exposes group on every record source in topic=sources and documents 85-year 
   const birthCutoff = new Date().getUTCFullYear() - 101;
   for (const id of [
     'nyc_marriages',
+    'act_marriages',
     'ct_marriages',
     'ns_marriages',
     'ct_divorces',
@@ -745,6 +772,7 @@ it('exposes group on every record source in topic=sources and documents 85-year 
     'vic_prisoners',
     'vic_wards',
     'vic_teachers',
+    'vic_criminal_trials',
     'qld_immigration',
   ]) {
     expect((await detailed(id))?.privacy_year_to, id).toBe(birthCutoff);

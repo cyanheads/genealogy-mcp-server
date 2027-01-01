@@ -27,6 +27,7 @@ import {
 } from '../../../services/genealogy/search-records.js';
 import { formatData, optionalText, readOnly } from '../../../services/genealogy/tool-fields.js';
 import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
+import { matchIdWindow } from '../../../services/matchid/matchid-provider.js';
 import { mirrorStatus } from '../../../services/mirror/mirror-service.js';
 import { archiveReference, relations } from '../../../services/open-archives/reference.js';
 import {
@@ -359,6 +360,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               maximum: 1000,
               ancestor_generations: 25,
               descendant_generations: 10,
+              family_generations: 1,
             },
             {
               tool: 'genealogy_find_common_ancestors',
@@ -387,6 +389,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
               tool: 'genealogy_search_records',
               source: s.id,
               maximum: recordLimit(s),
+              ...(s.id === 'fr_insee_deaths' && { result_window: matchIdWindow }),
             })),
           ],
         };

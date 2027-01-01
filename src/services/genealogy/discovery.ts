@@ -49,8 +49,13 @@ const wikiTreeDeclines = new Map([
     'WikiTree searches birth years before 1940 only. Search it with genealogy_search_profiles without birth_date, narrowing by death_date or birth_location.',
   ],
 ]);
-/** Some sources match whole words, so a lone `*`, `?` or `-` gives them nothing to look for. */
+/** One source's search limitations must not prevent searching the others. */
 const recordDeclines = new Map([
+  ['years_outside_coverage', 'The requested years fall outside this source’s searchable range.'],
+  [
+    'unsupported_place',
+    'This source cannot search the supplied place. Check its place_filter in genealogy_list_reference.',
+  ],
   [
     'empty_term',
     'This source needs at least one letter or digit in each name and place, so it was not searched.',

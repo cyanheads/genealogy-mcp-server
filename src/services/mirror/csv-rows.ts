@@ -34,6 +34,8 @@ export interface CsvDialect {
    * Windows-1252 high bytes (scoped strictly to `se_death`).
    */
   encoding?: 'utf8' | 'latin1' | 'windows-1252' | 'mixed' | 'windows-1252-utf8-repair';
+  /** Sheffield exports escape a double quote with a backslash instead of doubling it. */
+  escape?: '\\';
   /** Quoted fields that hold unescaped quotes (`relax_quotes: true` in csv-parse). */
   looseQuotes?: boolean;
   /** Set to `null` or `false` for unquoted TSV/CSV where `"` is always a literal character. */
@@ -229,6 +231,7 @@ export async function* csvRows(
     columns: fixedColumns,
     delimiter,
     encoding,
+    escape: quoteEscape,
     looseQuotes = false,
     quote,
     rowCount,
@@ -243,6 +246,7 @@ export async function* csvRows(
     skip_empty_lines: true,
     relax_column_count: unquoted || rowCount !== undefined,
     relax_quotes: looseQuotes,
+    ...(quoteEscape && { escape: quoteEscape }),
     ...(delimiter && { delimiter }),
     ...(disableQuotes ? { quote: false } : quote !== undefined ? { quote } : {}),
   });

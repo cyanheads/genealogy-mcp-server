@@ -429,7 +429,7 @@ it('wires all 19 Wave 3 mirror sources, bound layoutSignatures, readers, dialect
     'us_ssdi',
   ] as const;
 
-  expect(mirrorSources).toHaveLength(39);
+  expect(mirrorSources).toHaveLength(54);
   for (const id of wave3Ids) {
     expect(
       mirrorSources.some((s) => s.id === id),
@@ -484,6 +484,14 @@ it('wires all 19 Wave 3 mirror sources, bound layoutSignatures, readers, dialect
   const snapshotMod = await import('../../src/services/mirror/mirror-snapshot.js');
   const projectMod = await import('../../src/services/mirror/project-row.js');
   for (const hooked of [
+    'us_ww2_pows',
+    'us_wra_internees',
+    'fi_ww2_casualties',
+    'fi_ww2_pows',
+    'fi_war_victims_1914_1922',
+    'uk_middlesex_prisoners',
+    'wa_biographical_index',
+    'ie_galway_burials',
     'us_irish_famine_arrivals',
     'us_army_enlistments',
     'de_ww1_casualties',

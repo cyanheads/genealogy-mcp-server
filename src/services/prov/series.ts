@@ -32,6 +32,7 @@ export interface Series {
 type SeriesDefinition = Omit<Series, 'source'> &
   Pick<RecordSource, 'group' | 'historical' | 'pageLimit' | 'sparseBirthYears' | 'window'> & {
     description: string;
+    countDate?: string;
     id: string;
     kind: string;
     placeFilter?: string;
@@ -52,7 +53,7 @@ function defineSeries(entry: SeriesDefinition): Series {
     year_to: entry.years[1],
     publisher,
     source_rows: entry.rows,
-    count_date: '2026-12-26',
+    count_date: entry.countDate ?? '2026-12-26',
     url: seriesUrl(numbers[0] ?? ''),
     access: 'live',
     filters: [
@@ -90,6 +91,23 @@ function defineSeries(entry: SeriesDefinition): Series {
 }
 
 export const allSeries: readonly Series[] = [
+  defineSeries({
+    id: 'vic_criminal_trials',
+    kind: 'court case',
+    group: 'court',
+    window: 'lifetime',
+    historical: true,
+    pageLimit: 2000,
+    numbers: [30],
+    rows: 63410,
+    countDate: '2027-01-01',
+    years: [1840, 1977],
+    description:
+      'Criminal trial briefs of Victoria, including County and Supreme Court cases. Coverage includes files indexed only by number. Names and aliases describe the accused and do not establish guilt.',
+    role: 'accused',
+    dates: [],
+    places: [],
+  }),
   defineSeries({
     id: 'vic_probate',
     kind: 'probate',

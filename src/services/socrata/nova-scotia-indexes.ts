@@ -3,7 +3,7 @@
  * @module services/socrata/nova-scotia-indexes
  */
 
-import { readDateParts } from '../genealogy/source-date.js';
+import { readDate, readDateParts } from '../genealogy/source-date.js';
 import type { Index } from './index-definition.js';
 import { cell, type Row } from './socrata-row.js';
 
@@ -37,6 +37,62 @@ const register = (number: string) =>
   ] as const;
 
 export const novaScotiaIndexes: Index[] = [
+  {
+    id: 'ns_acadian_parish',
+    country: novaScotia.country,
+    region: novaScotia.region,
+    portal: novaScotia.portal,
+    publisher: novaScotia.publisher,
+    dataset: 'szq9-zgre',
+    countDate: '2027-01-01',
+    observedRows: 3551,
+    pageLimit: 1200,
+    kind: 'parish register',
+    group: 'other',
+    window: 'lifetime',
+    description:
+      'Baptisms, marriages and burials at St. Jean-Baptiste, Annapolis Royal. Search a principal, spouse or parent by name. Years refer to the register date.',
+    catalogueYears: [1702, 1755],
+    parties: [
+      { name: 'acname', role: 'principal' },
+      { name: 'acbaptism', role: 'child' },
+      { name: 'acgroom', role: 'groom' },
+      { name: 'acburial', role: 'decedent' },
+      { name: 'acfather', role: 'father' },
+      { name: 'acmother', role: 'mother' },
+      { name: 'acbride', role: 'bride' },
+      { name: 'acbfather', role: 'father of bride' },
+      { name: 'acbmother', role: 'mother of bride' },
+    ],
+    date: 'acregdate',
+    rowYears: true,
+    readDate: (row) => {
+      const raw = cell(row, 'acregdate');
+      return raw ? readDate(raw, { years: [1702, 1755] }) : undefined;
+    },
+    places: [],
+    detail: [
+      'id',
+      'acregbook',
+      'acregpage',
+      'acreginsert',
+      'acevent',
+      'acregdatefr',
+      'acdate',
+      'acofficial',
+      'acname',
+      'acbaptism',
+      'acgroom',
+      'acburial',
+      'acnote',
+      'acfnote',
+      'acmnote',
+      'acbnote',
+      'acbfnote',
+      'acbmnote',
+      ...[1, 2, 3, 4, 5, 6].flatMap((i) => [`acname${i}`, `acnote${i}`]),
+    ],
+  },
   {
     ...novaScotia,
     id: 'ns_births',

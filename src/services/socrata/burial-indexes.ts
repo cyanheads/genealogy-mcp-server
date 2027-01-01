@@ -1,5 +1,5 @@
 /**
- * @fileoverview City burial registers of Calgary, Winnipeg and Canberra, and the ACT death index.
+ * @fileoverview City burial registers of Calgary, Winnipeg and Canberra, and ACT vital indexes.
  * @module services/socrata/burial-indexes
  */
 
@@ -208,6 +208,34 @@ export const burialIndexes: Index[] = [
       'cemetery',
       ['allotment_number', 'plot'],
     ],
+  },
+  {
+    ...act,
+    id: 'act_marriages',
+    dataset: 'uzaz-dbkr',
+    publisher: 'Access Canberra',
+    countDate: '2027-01-01',
+    observedRows: 2453,
+    pageLimit: 2000,
+    kind: 'marriage',
+    description:
+      'Australian Capital Territory historic marriage index. Search either spouse by name.',
+    catalogueYears: [1930, 1951],
+    parties: [
+      { role: 'spouse', first: 'party_1_given_names', last: 'party_1_surname' },
+      { role: 'spouse', first: 'party_2_given_names', last: 'party_2_surname' },
+    ],
+    date: 'date_of_marriage',
+    year: 'date_extract_y(date_of_marriage)',
+    numericYear: true,
+    firstYear: 1930,
+    protectedEvent: true,
+    readDate: (row) => {
+      const raw = cell(row, 'date_of_marriage');
+      return raw ? readDate(calendarDay(raw), { years: [1930, latestYear] }) : undefined;
+    },
+    places: [],
+    detail: ['registration_number'],
   },
   {
     ...act,

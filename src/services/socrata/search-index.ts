@@ -17,6 +17,7 @@ import {
 import type { GenealogyRecord, RecordPage, RecordQuery } from '../genealogy/records.js';
 import { overlapsYears, type ReadDate, readColumnDate } from '../genealogy/source-date.js';
 import { requestJson } from '../genealogy/upstream.js';
+import { parishMatches, parishPeople, parishPredicate } from './acadian-parish.js';
 import { detailField, type Index, type Party, type WholeName } from './index-definition.js';
 import { datasetMetadataUrl, indexes } from './indexes.js';
 import { addMarriageParties } from './nyc-marriages.js';
@@ -401,8 +402,9 @@ function normalize(
     }),
   ];
   return {
-    record_type: index.kind,
-    persons,
+    ...(index.id === 'ns_acadian_parish'
+      ? parishPeople(row, persons)
+      : { record_type: index.kind, persons }),
     event_date: eventDate,
     event_place:
       (index.eventPlaces ?? index.places).flatMap((col) => cell(row, col) ?? []).join(', ') ||
@@ -436,7 +438,12 @@ function partyPredicate(index: Index, party: Party | WholeName, input: RecordQue
   return [
     first && matchesGivenName(party.first, first),
     // NYC publishes unpadded surnames; folding handles apostrophes, spaces, punctuation, accents, and suffixes.
-    last && matchesSurname(index.nycVital ? party.last : `trim(${party.last})`, last),
+    last &&
+      matchesSurname(
+        index.nycVital ? party.last : `trim(${party.last})`,
+        last,
+        index.id === 'ct_deaths' || index.id === 'ct_marriages' ? party.last : undefined,
+      ),
   ];
 }
 
@@ -485,6 +492,7 @@ function yearPredicate(index: Index, lower: number | undefined, upper: number | 
 
 /** Names, place and fixed filters, which the portal applies for every source. */
 function rowPredicate(index: Index, input: RecordQuery) {
+  if (index.id === 'ns_acadian_parish') return parishPredicate(index, input);
   const parts: string[] = [];
   if (index.fixedFilter) parts.push(index.fixedFilter);
   if (input.first_name || input.last_name) {
@@ -550,6 +558,7 @@ interface RowFilter {
 }
 
 function matchesNames(index: Index, row: Row, input: RecordQuery) {
+  if (index.id === 'ns_acadian_parish') return parishMatches(index, row, input);
   return index.parties.some((party) => {
     if (!('name' in party)) return true;
     const name = cell(row, party.name);

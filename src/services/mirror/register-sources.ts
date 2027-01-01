@@ -2,16 +2,21 @@
  * @fileoverview Single idempotent registration of all mirror hooks, row readers, CSV dialects, privacy gates, and multi-place rules.
  * @module services/mirror/register-sources
  */
+
+import { registerArchiveReaders } from './archives/registration.js';
 import { capeColonyRowReaders } from './cape-colony/readers.js';
 import { capeColonyHooks, capeColonySeveralPlaces } from './cape-colony/sources.js';
 import { registerCsvDialect } from './csv-rows.js';
 import { enslavedHook } from './enslaved/source.js';
+import { finnishHooks } from './finland/sources.js';
 import { deWw1Dialects, deWw1Hook, deWw1Reader } from './germany/ww1-casualties.js';
 import { registerSeveralPlaces, registerSourceHook } from './mirror-snapshot.js';
 import { armyHook, armySource } from './nara/army.js';
 import { naraHooks, naraSeveralPlaces } from './nara/arrivals.js';
 import { naraCsvDialect } from './nara/code-tables.js';
 import { irishHook, irishSource } from './nara/irish.js';
+import { warCardHooks } from './nara/war-cards.js';
+import { nyDeathDialect, nyDeathReader, nyDeathSource } from './new-york/deaths.js';
 import { registerProtectedSource, registerRowReader } from './project-row.js';
 import { roWarDeadHook } from './romania/war-dead.js';
 import { basqueHook } from './spain/basque-civil-war.js';
@@ -39,12 +44,23 @@ let registered = false;
 export function ensureMirrorSourcesRegistered(): void {
   if (registered) return;
   registered = true;
+  registerArchiveReaders();
 
   // Source store, sync, verification, query, and notice hooks.
   registerSourceHook('de_ww1_casualties', deWw1Hook);
   for (const [id, hook] of naraHooks) registerSourceHook(id, hook);
   registerSourceHook(irishSource.id, irishHook);
   registerSourceHook(armySource.id, armyHook);
+  for (const [id, hook] of finnishHooks) {
+    registerSourceHook(id, hook);
+    registerSeveralPlaces(id);
+  }
+  registerProtectedSource('fi_ww2_pows');
+  for (const [id, hook] of warCardHooks) {
+    registerSourceHook(id, hook);
+    registerProtectedSource(id);
+    registerSeveralPlaces(id);
+  }
   registerSourceHook('es_basque_civil_war', basqueHook);
   registerSourceHook('se_medelstad_court', medelstadHook);
   registerSourceHook('se_vastra_harad_court', vastraHaradHook);
@@ -57,6 +73,7 @@ export function ensureMirrorSourcesRegistered(): void {
 
   // CSV row readers (`allowedColumns` and `projectRow`).
   registerRowReader('de_ww1_casualties', deWw1Reader);
+  registerRowReader(nyDeathSource.id, nyDeathReader);
   registerRowReader('se_ostersund_prison', ostersundPrison);
   registerRowReader('se_ostersund_hospital', ostersundHospital);
   for (const [layout, reader] of Object.entries(capeColonyRowReaders)) {
@@ -72,6 +89,7 @@ export function ensureMirrorSourcesRegistered(): void {
   registerCsvDialect('nara_passenger', naraCsvDialect);
   registerCsvDialect('nara_manifest', naraCsvDialect);
   registerCsvDialect('nara_village', naraCsvDialect);
+  registerCsvDialect(nyDeathSource.id, nyDeathDialect);
 
   // Build-time privacy cutoff (enslaved_org keeps `historical: false` like se_seafarers).
   registerProtectedSource('enslaved_org');

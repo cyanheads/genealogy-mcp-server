@@ -8,6 +8,7 @@ import {
   vitalGroup,
   vitalWindow,
 } from '../genealogy/records.js';
+import { archiveTraits } from './archives/manifest.js';
 import { capeColonyTraits } from './cape-colony/sources.js';
 import { enslavedTraits } from './enslaved/source.js';
 import { deWw1Traits } from './germany/ww1-casualties.js';
@@ -80,6 +81,16 @@ const traits = new Map<string, MirrorTraits>([
   ...capeColonyTraits,
   ['enslaved_org', enslavedTraits],
   ['us_ssdi', usSsdiTraits],
+  ['ny_deaths_post1972', { pageLimit: 1200, sparseBirthYears: true }],
+  ...archiveTraits,
+  ['us_ww2_pows', { pageLimit: 1100, group: 'military', window: 'lifetime', historical: false }],
+  ['us_wra_internees', { pageLimit: 1000, group: 'other', window: 'lifetime', historical: false }],
+  ['fi_ww2_casualties', { pageLimit: 800, group: 'military', window: 'death' }],
+  ['fi_ww2_pows', { pageLimit: 600, group: 'military', window: 'lifetime', historical: false }],
+  [
+    'fi_war_victims_1914_1922',
+    { pageLimit: 900, group: 'death', window: 'death', sparseBirthYears: true },
+  ],
 ]);
 
 export const mirrorProvider: RecordProvider = {

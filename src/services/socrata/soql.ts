@@ -17,6 +17,7 @@ export function matches(column: string, value: string) {
   return `upper(${column}) = ${literal(value.trim().toUpperCase())}`;
 }
 const suffixPatterns = ['% JR', '% JR.', '% SR', '% SR.', '% II', '% III', '% IV'] as const;
+const asciiLetters = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 
 function foldSurnameColumn(column: string) {
   return `replace(replace(replace(replace(replace(replace(replace(unaccent(upper(${column})),'''',''),'’',''),'\`',''),'-',''),'.',''),',',''),' ','')`;
@@ -27,7 +28,7 @@ function foldSurnameColumn(column: string) {
  * folded comparison reads the whole column, so a cheap test runs first: the name's letters in order,
  * which every folded match contains.
  */
-export function matchesSurname(column: string, surname: string) {
+export function matchesSurname(column: string, surname: string, prefixColumn?: string) {
   const trimmed = surname.trim();
   const folded = foldSurname(trimmed);
   if (!folded) return matches(column, trimmed);
@@ -37,7 +38,19 @@ export function matchesSurname(column: string, surname: string) {
   const suffixEnds = suffixPatterns
     .map((pat) => `upper(${column}) like ${literal(pat)}`)
     .join(' OR ');
-  const base = `(unaccent(upper(${column})) like ${literal(inOrder)} AND ${fCol} in (${targets}) AND (${fCol} = ${literal(folded)} OR ${suffixEnds}))`;
+  /**
+   * A second letter may follow punctuation. Reject only a different initial ASCII capital.
+   * Padding, accents and punctuation at the start still need the full comparison.
+   */
+  const initial = folded[0];
+  const guard =
+    prefixColumn && initial && /^[A-Z]$/u.test(initial)
+      ? `substring(${prefixColumn},1,1) not in (${asciiLetters
+          .filter((letter) => letter !== initial)
+          .map(literal)
+          .join(',')}) AND `
+      : '';
+  const base = `${guard}(unaccent(upper(${column})) like ${literal(inOrder)} AND ${fCol} in (${targets}) AND (${fCol} = ${literal(folded)} OR ${suffixEnds}))`;
   const rawUpper = trimmed.toUpperCase();
   if (rawUpper !== foldLatin(trimmed))
     return `(${base} OR upper(${column}) = ${literal(rawUpper)})`;

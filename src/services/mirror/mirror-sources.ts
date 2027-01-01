@@ -3,15 +3,19 @@
  * @module services/mirror/mirror-sources
  */
 import type { SourceDescriptor } from '../genealogy/records.js';
+import { archiveFiles, archiveLayouts, archiveSources } from './archives/manifest.js';
 import { capeColonyLayoutSignatures } from './cape-colony/fields.js';
 import { capeColonyFiles, capeColonySources } from './cape-colony/sources.js';
 import { bindLayoutSignatures } from './csv-rows.js';
 import { enslavedFiles, enslavedSource } from './enslaved/source.js';
+import { finnishFiles, finnishSources } from './finland/sources.js';
 import { deWw1Files, deWw1Layouts, deWw1Source } from './germany/ww1-casualties.js';
 import { armyFile, armySource } from './nara/army.js';
 import { naraFiles, naraSources } from './nara/arrivals.js';
 import { naraLayoutSignatures } from './nara/code-tables.js';
 import { irishFile, irishSource } from './nara/irish.js';
+import { warCardFiles, warCardSources } from './nara/war-cards.js';
+import { nyDeathFile, nyDeathLayoutSignature, nyDeathSource } from './new-york/deaths.js';
 import { isPublisherItem } from './publisher-files.js';
 import { roWarDeadFiles, roWarDeadLayoutSignature, roWarDeadSource } from './romania/manifest.js';
 import { basqueFiles, basqueLayoutSignature, basqueSource } from './spain/basque-civil-war.js';
@@ -37,6 +41,8 @@ export { isPublisherItem };
 
 /** SHA-256 of the JSON array of the parsed headings, after CSV quote and BOM handling. */
 export const layoutSignatures = {
+  ...archiveLayouts,
+  ny_deaths_post1972: nyDeathLayoutSignature,
   african_names: '485b762db89ccb4aa43229b3f001f34db9be2c1a01c8672d2e6025ffea9b220d',
   birls_main: '0e921c96fc219d9a9462b0f56a9f202f862b13cd56f3ec64c3f95cdfe10ca234',
   birls_update: '4c97b85642b7e098164e8ce60369e86235110a7c9a63bd66af7dfe7920be15ce',
@@ -87,7 +93,11 @@ export type MirrorLayout =
   | 'nara_irish_manifest'
   | 'nara_irish_country'
   | 'nara_irish_port'
-  | 'nara_army';
+  | 'nara_army'
+  | 'nara_pow'
+  | 'nara_wra'
+  | 'fi_warsampo'
+  | 'fi_siso';
 
 export interface MirrorFile {
   bytes: number;
@@ -627,6 +637,10 @@ export const mirrorFiles: MirrorFile[] = [
   ...capeColonyFiles,
   ...enslavedFiles,
   ...usSsdiFiles,
+  nyDeathFile,
+  ...warCardFiles,
+  ...finnishFiles,
+  ...archiveFiles,
 ];
 
 /** Additional releases of the same sets, gated by their first potentially eligible year. */
@@ -1229,4 +1243,8 @@ export const mirrorSources: SourceDescriptor[] = [
   ...capeColonySources,
   enslavedSource,
   usSsdiSource,
+  nyDeathSource,
+  ...warCardSources,
+  ...finnishSources,
+  ...archiveSources,
 ];

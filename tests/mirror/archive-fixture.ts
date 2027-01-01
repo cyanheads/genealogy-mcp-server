@@ -12,11 +12,14 @@ import {
   mirrorSources,
   selectMirrorFiles,
 } from '../../src/services/mirror/mirror-sources.js';
+import { publisherFileUrl } from '../../src/services/mirror/publisher-files.js';
 import { roWarDeadFileByName } from '../../src/services/mirror/romania/manifest.js';
 import {
   createRomaniaWarDeadSync,
   roWarDeadHook,
 } from '../../src/services/mirror/romania/war-dead.js';
+import { archivalFixture } from './archival-fixtures.js';
+import { warFixture } from './war-fixtures.js';
 
 const convictHeadings = [
   'ID',
@@ -31,6 +34,8 @@ const convictHeadings = [
   'Citation',
   'Remarks',
 ];
+
+const fixtureIdentities = new Map<MirrorFile, Pick<MirrorFile, 'bytes' | 'md5'>>();
 
 const headings: Partial<Record<Layout, string[]>> = {
   african_names: [
@@ -143,6 +148,8 @@ export function installFixtureSignatures() {
   });
 
   return () => {
+    for (const [file, identity] of fixtureIdentities) Object.assign(file, identity);
+    fixtureIdentities.clear();
     Object.assign(layoutSignatures, originalSignatures);
     mirrorSources.splice(0, mirrorSources.length, ...originalSources);
     mirrorFiles.splice(0, mirrorFiles.length, ...originalFiles);
@@ -1269,8 +1276,21 @@ export function fixtureArchive(...ids: string[]) {
   );
   const files = [...selectMirrorFiles(), ...auxFiles];
   const bytes = new Map<string, string | Buffer>();
+  const direct = new Map<string, string>();
   for (const file of files) {
     if (bytes.has(file.name)) continue;
+    const sample = archivalFixture(file, zip) ?? warFixture(file, zip);
+    if (sample) {
+      bytes.set(file.name, sample);
+      // The publisher's signed exports are pinned by the reviewed byte length and digest.
+      if (file.item.startsWith('https://')) {
+        if (!fixtureIdentities.has(file))
+          fixtureIdentities.set(file, { bytes: file.bytes, md5: file.md5 });
+        Object.assign(file, { bytes: sample.length, md5: hash('md5', sample) });
+      }
+      if (file.item.startsWith('https://')) direct.set(publisherFileUrl(file).href, file.name);
+      continue;
+    }
     bytes.set(
       file.name,
       file.members
@@ -1298,7 +1318,7 @@ export function fixtureArchive(...ids: string[]) {
       throw new Error(`Expected manual redirect mode for ${url}, got ${String(options.redirect)}`);
     }
     if (url.origin !== 'https://archive.org') {
-      const name = decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
+      const name = direct.get(url.href) ?? decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
       const stored = bytes.get(name);
       if (stored === undefined || !matchesPublisherUrl(url))
         throw new Error(`Unknown fixture URL: ${url}`);

@@ -3,7 +3,7 @@
  * @module services/prov/search-series
  */
 import { z } from '@cyanheads/mcp-ts-core';
-import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
+import { invalidParams, serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import {
   commaParts,
@@ -29,6 +29,7 @@ import type {
 import { readPartialDate } from '../genealogy/source-date.js';
 import { requestJson } from '../genealogy/upstream.js';
 import { allSeries, type Series, seriesUrl } from './series.js';
+import { trialFields, trialReader } from './trial-brief.js';
 
 const host = 'api.prov.vic.gov.au';
 const pacer = createPacer({ name: host, maxConcurrent: 3, minStartGapMs: 50, maxQueueDepth: 100 });
@@ -56,6 +57,8 @@ function nameClause(series: Series, { first_name: first, last_name: last }: Reco
     [last && phrases(surname, surnameSpacings(last)), first && phrases(given, [spacedWords(first)])]
       .filter(Boolean)
       .join(' AND ');
+  if (series.source.descriptor.id === 'vic_criminal_trials')
+    return `category:Item AND (${trialFields.map((field) => `(${party(field, field)})`).join(' OR ')})`;
   return `(${[
     party('family_name', 'given_name'),
     ...(series.alias ? [party(series.alias, series.alias)] : []),
@@ -276,7 +279,59 @@ function statesSurname(series: Series, doc: Doc, surname: string) {
   );
 }
 
-/** Count and page come from one request. */
+/** Trial descriptions can mix several people. Count and page the matching files after reading names. */
+async function trialPage(
+  input: RecordQuery,
+  url: URL,
+  series: Series,
+  notices: string[],
+  signal: AbortSignal,
+) {
+  const read = trialReader(input);
+  const records: GenealogyRecord[] = [];
+  let total = 0;
+  let at = 0;
+  let ambiguous = false;
+  for (;;) {
+    url.searchParams.set('start', String(at));
+    url.searchParams.set('rows', String(series.source.pageLimit));
+    const { response } = replySchema.parse(await requestJson(url, pacer, signal, host));
+    for (const doc of response.docs) {
+      const date = eventDate(series, doc);
+      const detail = details(series, doc, date);
+      for (const [key, value] of Object.entries(doc)) {
+        if (!key.startsWith('description.a1_description_')) continue;
+        const values = texts(value);
+        const first = values[0];
+        if (first) detail[key.slice('description.'.length)] = values.length === 1 ? first : values;
+      }
+      const persons = read(firstText(doc, trialFields[0]), firstText(doc, trialFields[1]), detail);
+      if (!persons) continue;
+      if (total++ < input.offset || records.length >= input.limit) continue;
+      if (!persons.length) ambiguous = true;
+      records.push({
+        record_type: series.source.descriptor.kind,
+        persons,
+        event_date: date,
+        details: detail,
+        url: series.source.descriptor.url,
+      });
+    }
+    at += response.docs.length;
+    if (at >= response.numFound) break;
+    if (!response.docs.length)
+      throw serializationError('PROV returned an incomplete trial index page.', {
+        reason: 'invalid_response',
+      });
+  }
+  if (ambiguous)
+    notices.push(
+      'Some descriptions list names without separators. Check the original text in details before identifying an accused person.',
+    );
+  return toRecordPage(input, { total, records, notices, asOf: undefined });
+}
+
+/** Search one series or group of series, respecting the active visibility window. */
 export async function searchSeries(
   input: RecordQuery,
   signal: AbortSignal,
@@ -303,13 +358,14 @@ export async function searchSeries(
   })
     .map(([key, value]) => `${key}=${value.replaceAll(' ', '+')}`)
     .join('&');
-  const { response } = replySchema.parse(await requestJson(url, pacer, signal, host));
   const byBirth = input.birth_year_from !== undefined || input.birth_year_to !== undefined;
   const notices: string[] = [];
   if (cutoff !== undefined) notices.push(cutoffNotice(cutoff));
   if (input.year_from !== undefined || input.year_to !== undefined)
     notices.push(undatedFilterNotice);
   if (byBirth) notices.push(series.age ? estimatedBirthNotice : recordedBirthNotice);
+  if (input.source === 'vic_criminal_trials') return trialPage(input, url, series, notices, signal);
+  const { response } = replySchema.parse(await requestJson(url, pacer, signal, host));
   const { last_name: last } = input;
   if (last && response.docs.some((doc) => !statesSurname(series, doc, last)))
     notices.push(

@@ -96,12 +96,15 @@ export function executeSearchQuery({
   }
   const byYear = years.length > 0;
   const clauses = byYear ? [`(records.year IS NULL OR (${years.join(' AND ')}))`] : [];
+  // An age gives two possible birth years. Either endpoint can intersect the requested interval.
+  const born = "json_extract(records.body, '$.details.birth_date.year')";
+  const estimated = "json_extract(records.body, '$.details.estimated_birth_year')";
   if (birthYearFrom !== undefined) {
-    clauses.push("json_extract(records.body, '$.details.birth_date.year') >= ?");
+    clauses.push(`coalesce(${born}, cast(substr(${estimated}, -4) AS INTEGER)) >= ?`);
     filterArgs.push(birthYearFrom);
   }
   if (birthYearTo !== undefined) {
-    clauses.push("json_extract(records.body, '$.details.birth_date.year') <= ?");
+    clauses.push(`coalesce(${born}, cast(substr(${estimated}, 1, 4) AS INTEGER)) <= ?`);
     filterArgs.push(birthYearTo);
   }
   const filtered = clauses.length > 0;
