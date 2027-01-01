@@ -4,7 +4,7 @@ description: Use genealogy_* tools to pick between discovery and matching, resol
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.6"
+  version: "1.7"
 ---
 
 ## Scope
@@ -33,6 +33,7 @@ Keep the source with every identifier. `genealogy_match_profiles` accepts Open A
 - **Interpret privacy omissions accurately.** Under the default historical privacy policy (always active over HTTP; lifted only by explicit `GENEALOGY_WITHHOLD_LIVING=false` on local stdio):
   - Historical marriages and divorces cut off at 85 years (`current_utc_year - 85`, 1941 in 2026); births and other protected indexes cut off at 100 years (`current_utc_year - 101`, 1925 in 2026), dropping undated rows.
   - `us_army_enlistments` uses the birth cutoff and leaves out cards without a reliable birth year, which includes most from before July 1940. Search by residence, then read the enlistment station separately. If a residence finds nothing, search without it, since about one card in seven has no readable county. A repeated serial number alone cannot establish identity.
+  - Search US POW cards by report year and Finnish POWs by capture year. The protected US index requires a death status. The Finnish POW and US WRA indexes require an eligible birth year. WRA year filters only check overlap with 1942–1946.
   - WikiTree returns only profiles with deceased evidence (`IsLiving=0` or explicit death date/decade). Tree links and walks require `Privacy >= 35`; profiles below 50 carry `privacy_limited: true`.
   - `va_gravesites` family burial rows return the veteran's name and `veteran_death_date` only when an unambiguous deceased `Veteran (Self)` record matches the same cemetery, section, site, and niche; otherwise the veteran's name is omitted with a notice.
   - `mn_deaths` includes parents only for decedents born at least 85 years ago (1941 or earlier in 2026) and includes a spouse only when marital status is widowed.
@@ -52,11 +53,14 @@ Keep the source with every identifier. `genealogy_match_profiles` accepts Open A
 
 ### Trace a WikiTree family
 
-Read chosen candidates with `genealogy_get_profiles` (batched up to 100) and request `include: ["photos"]` for portraits and source scans. Follow `deferred_photo_ids` in batches of ten. Inspect parents, marriages, or branches with `genealogy_get_relatives`. Compare two resolved profiles with `genealogy_find_common_ancestors`: `nearest` and `relationships` are complete on every page, while `common` pages all shared ancestors nearest first. List unresolved parent slots with `include_open_ends` or inspect one branch in `genealogy_get_relatives`.
+Read chosen candidates with `genealogy_get_profiles` (batched up to 100) and request `include: ["photos"]` for portraits and source scans. Follow `deferred_photo_ids` in batches of ten. Inspect parents, marriages, or branches with `genealogy_get_relatives`. Compare two resolved profiles with `genealogy_find_common_ancestors`: `nearest` and `relationships` are complete on every page, while `common` pages all shared ancestors nearest first. List unresolved parent slots with `include_open_ends` or inspect one branch in `genealogy_get_relatives`. If WikiTree denies gallery access, the profile remains in the batch. Treat omitted photos as unknown. Only an empty array confirms there were none.
 
 ### Query places, patronymics, and full records
 
 - **New York place trap:** On `ny_deaths_pre1957`, passing `New York` filters to literal New York entries (with a notice); pass `NY` or omit the place filter to search all of New York State. On NYC indexes (`nyc_births`, `nyc_marriages`, `nyc_deaths`), `New York`, `New York City`, or `NYC` searches all five boroughs with a notice, while a nameless certificate lookup requires one specific borough and a single year.
+- For New York State deaths, use `ny_deaths_pre1957`, `ny_deaths` for 1957–1972, then `ny_deaths_post1972`. A one-year discrepancy between a calculated age and the recorded age can still count as agreement. Read the comparison note.
+- For French deaths, matchID (`fr_insee_deaths`) and Open Archives (`ins`) can repeat the same INSEE registration. Compare the full date, commune and certificate number. On `fr_leonore`, both year filters refer to birth.
+- In the Western Australian Biographical Index, `place` searches card text that can refer to relatives. Check the subject before assigning an event. A card number can recur and a linked scan can be inaccessible.
 - **NYC marriage certificates.** Use `document_number` from the match or `details.number` from the index row with its borough and year. If a name has the role `shares certificate number`, compare the dates and consult the certificate before linking a spouse.
 - For `es_catalonia_trials`, try Spanish given names alongside Catalan spellings, such as José and Josep. Keep Catalan place names.
 - **Regional place conventions:** Open Archives matches literal archive spellings (`'s-Gravenhage`, not `Den Haag`). `us_ssdi` matches the pre-June-25-2011 SSN `issuing_state` (state, territory, Railroad Retirement Board, or Enumeration at Entry), not place of death. `de_ww1_casualties` matches German `Ort` and `{korr.: ...}` corrections (the first 19 issues, pages 1–106, carry no date). `ro_war_dead` folds Romanian diacritics (`ă/â/î/ș/ț/ş/ţ`) and matches cemetery or campaign localities; many lists lack years. `za_cape_*` strips `Cape Colony`, `Cape of Good Hope`, and `South Africa` and matches districts, wards, farms, or origins.
@@ -70,4 +74,4 @@ When copying evidence from `genealogy_get_record`, follow `next_offset` even aft
 
 ### Search archival transcriptions
 
-Use `genealogy_search_transcriptions` when name indexes miss or a collection is known. Narrow by archive code, then collection, then inventory using `facets`; send `query: "*"` without year filters to read full browse counts or list an inventory in page order. Record year filters target the event, whereas transcription year filters target the inventory span. Read hits in full with `genealogy_get_transcription`, and consult `genealogy_list_reference` (`topic: "search_syntax"`) for source-specific syntax.
+Use `genealogy_search_transcriptions` when name indexes miss or a collection is known. Narrow by archive code, then collection, then inventory using `facets`; send `query: "*"` without year filters to read full browse counts or list an inventory in page order. Record year filters target the event, whereas transcription year filters target the inventory span. Read hits in full with `genealogy_get_transcription`, and consult `genealogy_list_reference` (`topic: "search_syntax"`) for source-specific syntax. The archive directory includes repositories outside transcription search. If a listed code is rejected, try the same code in record search or repeat the transcription query without archive, collection or inventory filters.

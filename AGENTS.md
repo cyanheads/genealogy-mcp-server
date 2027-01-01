@@ -161,17 +161,21 @@ src/
     genealogy/                          # Discovery, record/profile matching, provider registry and dispatch, shared schemas, name and date helpers
     wikitree/                           # WikiTree transport and deadline, profile search and reads, privacy, pedigree walks
     open-archives/                      # Open Archives records, transcriptions, and reference lists
+    matchid/                            # French INSEE deaths via matchID
     socrata/                            # Indexes on Socrata portals (US, Canada, Australia, Catalonia) and their query builder
     riksarkivet/                        # Swedish birth and marriage registers, search and single entries
     prov/                               # Public Record Office Victoria indexes
     queensland/                         # Queensland State Archives indexes
     odwb/                               # Belgian indexes on the Opendatasoft portal
-    mirror/                             # Mirror sources, CSV/JSON/BIFF8/ZIP readers, SQLite snapshots, query workers, mirror CLI
+    mirror/                             # Mirror sources, CSV/JSON/BIFF8/ZIP/RDF readers, SQLite snapshots, query workers, mirror CLI
+      archives/                         # Digital Panopticon, Léonore, WABI, Galway burials and SBL
       cape-colony/                      # Cape Colony CHDR tax, directory, emancipation, Voortrekker, runaway, and petition sources
       enslaved/                         # Enslaved.org two-pass Wikibase dump reader and privacy resolver
+      finland/                          # WarSampo and WarVictimSampo RDF readers
       germany/                          # CompGen German WWI casualty lists
-      nara/                             # NARA German, Irish famine, Italian, and Russian passenger arrivals, and Army enlistment cards
+      nara/                             # Passenger arrivals, Army enlistment, POW and WRA cards
       new-south-wales/                  # Museums of History NSW deceased estates and convict indexes
+      new-york/                         # New York State death index from 1973 through 2017
       romania/                          # Romanian Ministry of National Defence war-dead Excel workbooks
       spain/                            # Gogora Basque Civil War fatality dataset
       sweden/                           # Riksarkivet deaths, seafarers, soldiers, district courts, Östersund prison and hospital

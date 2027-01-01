@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2026-12-30 04:33:25
+Generated on: 2027-01-01 21:08:52
 
 ```text
 genealogy-mcp-server/
@@ -180,7 +180,18 @@ genealogy-mcp-server/
 │   │   │   ├── source-date.ts
 │   │   │   ├── tool-fields.ts
 │   │   │   └── upstream.ts
+│   │   ├── matchid/
+│   │   │   └── matchid-provider.ts
 │   │   ├── mirror/
+│   │   │   ├── archives/
+│   │   │   │   ├── aliases.ts
+│   │   │   │   ├── galway.ts
+│   │   │   │   ├── leonore.ts
+│   │   │   │   ├── manifest.ts
+│   │   │   │   ├── panopticon.ts
+│   │   │   │   ├── registration.ts
+│   │   │   │   ├── sbl.ts
+│   │   │   │   └── wabi.ts
 │   │   │   ├── cape-colony/
 │   │   │   │   ├── fields.ts
 │   │   │   │   ├── readers.ts
@@ -190,6 +201,10 @@ genealogy-mcp-server/
 │   │   │   │   ├── project-person.ts
 │   │   │   │   ├── source.ts
 │   │   │   │   └── wikibase-stream.ts
+│   │   │   ├── finland/
+│   │   │   │   ├── read-finnish.ts
+│   │   │   │   ├── records.ts
+│   │   │   │   └── sources.ts
 │   │   │   ├── germany/
 │   │   │   │   └── ww1-casualties.ts
 │   │   │   ├── nara/
@@ -198,11 +213,16 @@ genealogy-mcp-server/
 │   │   │   │   ├── arrivals.ts
 │   │   │   │   ├── code-tables.ts
 │   │   │   │   ├── fixed-records.ts
-│   │   │   │   └── irish.ts
+│   │   │   │   ├── irish.ts
+│   │   │   │   ├── pow.ts
+│   │   │   │   ├── war-cards.ts
+│   │   │   │   └── wra.ts
 │   │   │   ├── new-south-wales/
 │   │   │   │   ├── convicts.ts
 │   │   │   │   ├── estates.ts
 │   │   │   │   └── fields.ts
+│   │   │   ├── new-york/
+│   │   │   │   └── deaths.ts
 │   │   │   ├── romania/
 │   │   │   │   ├── manifest.ts
 │   │   │   │   └── war-dead.ts
@@ -271,7 +291,8 @@ genealogy-mcp-server/
 │   │   ├── prov/
 │   │   │   ├── prov-provider.ts
 │   │   │   ├── search-series.ts
-│   │   │   └── series.ts
+│   │   │   ├── series.ts
+│   │   │   └── trial-brief.ts
 │   │   ├── queensland/
 │   │   │   ├── queensland-provider.ts
 │   │   │   ├── search-tables.ts
@@ -284,6 +305,7 @@ genealogy-mcp-server/
 │   │   │   ├── riksarkivet-provider.ts
 │   │   │   └── search-registers.ts
 │   │   ├── socrata/
+│   │   │   ├── acadian-parish.ts
 │   │   │   ├── burial-indexes.ts
 │   │   │   ├── catalonia-indexes.ts
 │   │   │   ├── county-indexes.ts
@@ -310,7 +332,10 @@ genealogy-mcp-server/
 │   └── index.ts
 ├── tests/
 │   ├── mirror/
+│   │   ├── archival-fixtures.ts
+│   │   ├── archive-csv.test.ts
 │   │   ├── archive-fixture.ts
+│   │   ├── archives.test.ts
 │   │   ├── basque.test.ts
 │   │   ├── cape-colony.test.ts
 │   │   ├── enslaved.test.ts
@@ -335,13 +360,19 @@ genealogy-mcp-server/
 │   │   ├── sweden-courts.test.ts
 │   │   ├── sweden.test.ts
 │   │   ├── us-ssdi.test.ts
+│   │   ├── war-and-death-indices.test.ts
+│   │   ├── war-fixtures.ts
+│   │   ├── war-search.test.ts
 │   │   ├── xls-rows.test.ts
 │   │   └── zip-member.test.ts
 │   ├── records/
+│   │   ├── connecticut-surnames.test.ts
 │   │   ├── discovery.test.ts
 │   │   ├── fixtures.ts
+│   │   ├── live-indexes.test.ts
 │   │   ├── match-compare.test.ts
 │   │   ├── match-records.test.ts
+│   │   ├── matchid.test.ts
 │   │   ├── matching-archives.test.ts
 │   │   ├── matching-names.test.ts
 │   │   ├── matching-queries.test.ts
