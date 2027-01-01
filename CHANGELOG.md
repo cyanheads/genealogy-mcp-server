@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.7.1](changelog/0.7.x/0.7.1.md) — 2027-01-01
+
+Genealogy searches add 19 indexes, including French deaths, Australian court files and Finnish war records. Family matches use recorded preferred names and distinguish a one-year age difference from a conflicting birth date.
+
 ## [0.7.0](changelog/0.7.x/0.7.0.md) — 2026-12-29 · ⚠️ Breaking
 
 Record matching distinguishes namesakes using exact dates, family roles and NYC marriage certificates.

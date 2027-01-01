@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/genealogy-mcp-server",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "mcpName": "io.github.cyanheads/genealogy-mcp-server",
   "description": "Research family history across WikiTree, Open Archives, and public birth, marriage, death, burial, military, court, and immigration records from Europe, Africa, the Americas, and Australia via MCP. STDIO or Streamable HTTP.",
   "type": "module",
