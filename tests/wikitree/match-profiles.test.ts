@@ -562,6 +562,12 @@ it('skips all four Getuige witnesses on hga:0919CF97 by default, uses parent/age
 });
 
 it('handles Swedish riksarkivet entries: splits Surname, Given, searches surname-less child with parents, skips witnessOfBaptism prose, and enforces 100-year birth vs 85-year marriage cutoffs', async () => {
+  vi.useFakeTimers({ now: new Date('2026-12-31T23:00:00Z') });
+  async function match(record_id: string, include_witnesses = false) {
+    const result = runToolContract(matchProfilesTool, { record_id, include_witnesses });
+    await vi.runAllTimersAsync();
+    return result;
+  }
   const raBirth1850 = {
     childsName: 'Anna',
     date: '1850-01-01',
@@ -626,10 +632,7 @@ it('handles Swedish riksarkivet entries: splits Surname, Given, searches surname
   });
 
   // Birth 1850 with include_witnesses: true STILL skips witnessOfBaptism prose.
-  const birthRes = await runToolContract(matchProfilesTool, {
-    record_id: 'riksarkivet:Birth1850',
-    include_witnesses: true,
-  });
+  const birthRes = await match('riksarkivet:Birth1850', true);
   expectParity(birthRes);
   const birthData = matchProfilesTool.output.parse(birthRes.structuredContent);
   expect(birthData.source).toBe('riksarkivet');
@@ -662,9 +665,7 @@ it('handles Swedish riksarkivet entries: splits Surname, Given, searches surname
 
   // 100-year birth cutoff (1925 in 2026) withholds 1926 birth with 0 WikiTree calls.
   const countBefore1926 = requests.length;
-  const birth1926 = await runToolContract(matchProfilesTool, {
-    record_id: 'riksarkivet:Birth1926',
-  });
+  const birth1926 = await match('riksarkivet:Birth1926');
   expectParity(birth1926);
   expect(matchProfilesTool.output.parse(birth1926.structuredContent)).toMatchObject({
     source: 'riksarkivet',
@@ -675,16 +676,12 @@ it('handles Swedish riksarkivet entries: splits Surname, Given, searches surname
   );
 
   // 85-year marriage cutoff (1941 in 2026): 1935 marriage is visible; 1942 marriage is withheld.
-  const marriage1935 = await runToolContract(matchProfilesTool, {
-    record_id: 'https://data.riksarkivet.se/register/Marriage1935',
-  });
+  const marriage1935 = await match('https://data.riksarkivet.se/register/Marriage1935');
   expectParity(marriage1935);
   expect(matchProfilesTool.output.parse(marriage1935.structuredContent).found).toBe(true);
 
   const countBefore1942 = requests.length;
-  const marriage1942 = await runToolContract(matchProfilesTool, {
-    record_id: 'riksarkivet:Marriage1942',
-  });
+  const marriage1942 = await match('riksarkivet:Marriage1942');
   expectParity(marriage1942);
   expect(matchProfilesTool.output.parse(marriage1942.structuredContent)).toMatchObject({
     source: 'riksarkivet',
@@ -693,6 +690,13 @@ it('handles Swedish riksarkivet entries: splits Surname, Given, searches surname
   expect(requests.slice(countBefore1942).some((r) => r.hostname === 'api.wikitree.com')).toBe(
     false,
   );
+
+  vi.setSystemTime(new Date('2027-01-01T00:00:00Z'));
+  for (const record_id of ['riksarkivet:Birth1926', 'riksarkivet:Marriage1942']) {
+    const eligible = await match(record_id);
+    expectParity(eligible);
+    expect(matchProfilesTool.output.parse(eligible.structuredContent).found).toBe(true);
+  }
 });
 
 it.each([

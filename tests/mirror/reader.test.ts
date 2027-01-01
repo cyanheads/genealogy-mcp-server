@@ -34,6 +34,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.mocked(spawn).mockRestore();
   restoreSignatures();
@@ -43,6 +44,7 @@ afterEach(async () => {
 });
 
 it('uses the published FTS index and leaves its database and sidecars untouched', async () => {
+  vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
   const manifest = await buildMirror('refresh', new AbortController().signal);
   const storage = manifest.sources.oh_births?.storage;
   if (!storage) throw new Error('Missing synthetic source.');
