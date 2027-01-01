@@ -26,7 +26,7 @@ const size = sourceId.pipe(z.int().nonnegative()).nullish();
 const pageSize = 100;
 const envelope = z.tuple([
   z.object({
-    status: z.union([z.literal(0), z.literal('Invalid WikiTree ID')]),
+    status: z.literal([0, 'Invalid WikiTree ID', 'Permission denied']),
     start: sourceId.optional(),
     photos: z
       .array(
@@ -80,6 +80,7 @@ export async function readPhotos(key: string, signal: AbortSignal) {
         signal,
       ),
     );
+    if (page.status === 'Permission denied') return page.status;
     if (page.status !== 0 || !page.photos) {
       if (photos.length) throw wikiTreeFailure();
       return;

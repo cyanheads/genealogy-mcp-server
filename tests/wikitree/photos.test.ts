@@ -21,6 +21,64 @@ const primary = person(1, {
   bio: 'Text',
 });
 
+it('distinguishes denied, empty and available evidence across aliases', async () => {
+  const fetch = mockWikiTree((q) => {
+    if (q.get('action') === 'getPeople')
+      return peoplePage({ 1: { Id: 1 }, 2: { Id: 2 }, 3: { Id: 3 }, 'Fixture-2': { Id: 2 } }, [
+        primary,
+        person(2, { PhotoData: [] }),
+        person(3),
+      ]);
+    if (q.get('key') === 'Fixture-2') return [{ status: 'Permission denied' }];
+    if (q.get('action') === 'getCategories') return [{ status: 0, categories: [] }];
+    return [{ status: 0, photos: q.get('key') === 'Fixture-1' ? [{ Title: 'Portrait' }] : [] }];
+  });
+  const result = await runToolContract(getProfilesTool, {
+    ids: [1, 2, 'Fixture-2', 3],
+    include: ['photos', 'categories', 'biography'],
+  });
+  expectParity(result);
+  const { profiles, guidance } = getProfilesTool.output.parse(result.structuredContent);
+  expect(profiles.map((p) => p.photos)).toEqual([
+    [{ title: 'Portrait' }],
+    undefined,
+    undefined,
+    [],
+  ]);
+  expect(profiles.map((p) => p.categories)).toEqual([[], undefined, undefined, []]);
+  expect(profiles[1]?.photo_url).toBeUndefined();
+  expect(guidance).toContain('Fixture-2');
+  expect(guidance).toMatch(/photos/i);
+  expect(guidance).toMatch(/categories/i);
+  expect(fetch).toHaveBeenCalledTimes(7);
+});
+
+it('rejects populated arrays where an image object belongs', async () => {
+  mockWikiTree(() =>
+    peoplePage({ 1: { Id: 1 } }, [person(1, { PhotoData: [{ path: original }] })]),
+  );
+  expect(resultText(await runToolContract(getProfilesTool, { ids: [1] }))).toContain(
+    'invalid_response',
+  );
+});
+
+it('discards partial evidence if a continuation denies gallery access', async () => {
+  mockWikiTree((q) =>
+    q.get('action') === 'getPeople'
+      ? peoplePage({ 1: { Id: 1 } }, [primary])
+      : q.get('start') === '0'
+        ? [{ status: 0, photos: Array.from({ length: 100 }, () => ({ Title: 'Private' })) }]
+        : [{ status: 'Permission denied' }],
+  );
+  const result = await runToolContract(getProfilesTool, { ids: [1], include: ['photos'] });
+  expectParity(result);
+  expect(resultText(result)).not.toContain('Private');
+  expect(resultText(result)).toContain('Fixture-1');
+  expect(
+    getProfilesTool.output.parse(result.structuredContent).profiles[0]?.photos,
+  ).toBeUndefined();
+});
+
 it('returns a main image without an extra request and omits absent or external paths', async () => {
   const fetch = mockWikiTree(() =>
     peoplePage({ '1': { Id: 1 }, '2': { Id: 2 }, '3': { Id: 3 } }, [

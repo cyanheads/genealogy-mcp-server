@@ -94,7 +94,9 @@ export const rawProfileSchema = z.object({
   Father: sourceId.nullish(),
   Mother: sourceId.nullish(),
   bio: sourceText,
-  PhotoData: z.object({ path: sourceText }).nullish(),
+  PhotoData: z
+    .union([z.object({ path: sourceText }), z.tuple([]).transform(() => undefined)])
+    .nullish(),
   Meta: z.object({ Degrees: sourceId.pipe(z.int().nonnegative()) }).optional(),
 });
 

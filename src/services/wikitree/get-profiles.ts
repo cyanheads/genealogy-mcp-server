@@ -121,7 +121,7 @@ export const getProfilesOutput = z.object({
 
 const categoryEnvelope = z.tuple([
   z.object({
-    status: z.union([z.literal(0), z.literal('Invalid WikiTree ID')]),
+    status: z.literal([0, 'Invalid WikiTree ID', 'Permission denied']),
     categories: z.array(z.string()).optional(),
   }),
 ]);
@@ -162,6 +162,8 @@ export async function getProfiles(
   const includeCategories = input.include?.includes('categories');
   const includePhotos = input.include?.includes('photos');
   const deferredEvidenceIds: number[] = [];
+  const deniedPhotos: string[] = [];
+  const deniedCategories: string[] = [];
   if (includeCategories || includePhotos) {
     const distinct = new Map(matches.flatMap((row) => (row ? [[row.Id, row] as const] : [])));
     const rows = [...distinct.values()];
@@ -170,13 +172,15 @@ export async function getProfiles(
       if (!key) continue;
       if (includePhotos) {
         const photos = await readPhotos(key, signal);
-        if (photos) galleries.set(row.Id, photos);
+        if (photos === 'Permission denied') deniedPhotos.push(key);
+        else if (photos) galleries.set(row.Id, photos);
       }
       if (!includeCategories) continue;
       const [page] = parseWikiTree(
         categoryEnvelope,
         await wikiRequest('getCategories', { key }, signal),
       );
+      if (page.status === 'Permission denied') deniedCategories.push(key);
       if (page.status === 0 && page.categories !== undefined)
         categories.set(row.Id, page.categories);
     }
@@ -223,6 +227,10 @@ export async function getProfiles(
   }
   const deferredIds = input.ids.slice(100);
   const guidance = [
+    deniedPhotos.length ? `WikiTree denied access to photos for ${deniedPhotos.join(', ')}.` : '',
+    deniedCategories.length
+      ? `WikiTree denied access to categories for ${deniedCategories.join(', ')}.`
+      : '',
     notFound.length ? 'Use genealogy_search_profiles to find the current WikiTree ID.' : '',
     notFound.length && withholdLiving ? 'Profiles of people who may be living are withheld.' : '',
     deferredIds.length || deferredEvidenceIds.length
