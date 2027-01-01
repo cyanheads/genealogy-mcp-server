@@ -6,7 +6,48 @@ import {
   McpError,
   serializationError,
 } from '@cyanheads/mcp-ts-core/errors';
-import { archiveJson, publicUrl } from './client.js';
+import { archiveCodeRecovery, archiveJson, publicUrl } from './client.js';
+import { archiveReference } from './reference.js';
+
+export const transcriptionArchiveRecovery =
+  'Use genealogy_search_records with the same archive_code, or remove archive_code, archive_number and inventory_number to search all transcriptions.';
+
+/** The transcription endpoint rejects both unknown codes and listed archives outside its coverage. */
+async function explainArchiveRejection(
+  error: unknown,
+  code: string | undefined,
+  signal: AbortSignal,
+): Promise<never> {
+  if (!code || !(error instanceof McpError) || error.data?.provider_code !== 1) throw error;
+  signal.throwIfAborted();
+  const check = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+  let reference: Awaited<ReturnType<typeof archiveReference>> | undefined;
+  try {
+    reference = await archiveReference('archives', check);
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (!(cause instanceof McpError || cause instanceof z.ZodError || check.aborted)) throw cause;
+  }
+  if (!reference || reference.stale) {
+    throw invalidParams(
+      'Open Archives rejected the archive code for transcription search. The archive list could not be checked.',
+      {
+        ...error.data,
+        recovery: { hint: `${archiveCodeRecovery} ${transcriptionArchiveRecovery}` },
+      },
+    );
+  }
+  const normalized = code.toLowerCase();
+  if (!reference.entries.some((entry) => entry.value.toLowerCase() === normalized)) throw error;
+  throw invalidParams(
+    'Open Archives lists this archive but does not accept its code for transcription search.',
+    {
+      ...error.data,
+      reason: 'transcription_archive_unavailable',
+      recovery: { hint: transcriptionArchiveRecovery },
+    },
+  );
+}
 
 const archive = z.object({
   archive_code: z.string(),
@@ -347,9 +388,9 @@ export async function searchTranscriptions(q: TranscriptQuery, signal: AbortSign
     ? fetchBrowseFacets(q.archive_code, q.archive_number, reads, signal)
     : Promise.resolve(undefined);
 
-  const [r, browsedFacets] = await Promise.all([searchPromise, browsePromise]).finally(() =>
-    abandon.abort(),
-  );
+  const [r, browsedFacets] = await Promise.all([searchPromise, browsePromise])
+    .finally(() => abandon.abort())
+    .catch((error: unknown) => explainArchiveRejection(error, q.archive_code, signal));
   if (!r.docs && q.offset < r.number_found)
     throw serializationError('Open Archives omitted a populated transcription page.');
   const pages = (r.docs ?? []).map((h) => ({ ...normalize(h), snippets: h.snippets }));

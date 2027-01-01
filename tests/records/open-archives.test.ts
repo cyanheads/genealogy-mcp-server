@@ -701,7 +701,11 @@ it('distinguishes invalid archive arguments, out-of-window and empty pages, and 
 });
 
 it('names the input and archive-code recovery when the archive filter or key is invalid', async () => {
-  const fetch = mockFetch(() => ({ error_code: 1, error_description: 'Invalid archive' }));
+  const fetch = mockFetch((url) =>
+    url.pathname.endsWith('/stats/archives.json')
+      ? [{ archive_code: 'far', name: 'FelixArchief' }]
+      : { error_code: 1, error_description: 'Invalid archive' },
+  );
   const search = await runToolContract(searchRecordsTool, {
     source: 'openarchieven',
     query: 'Ada',
@@ -729,7 +733,53 @@ it('names the input and archive-code recovery when the archive filter or key is 
     });
     expect(resultText(result)).toContain('topic=archives');
   }
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual([
+    '/1.1/records/search.json',
+    '/1.1/transcriptions/search.json',
+    '/1.1/stats/archives.json',
+    '/1.1/records/show.json',
+  ]);
+});
+
+it('distinguishes listed archives from unverified ones only after transcription rejection', async () => {
+  vi.resetModules();
+  const { searchTranscriptionsTool: tool } = await import(
+    '../../src/mcp-server/tools/definitions/search-transcriptions.tool.js'
+  );
+  let available = false;
+  const fetch = mockFetch((url) => {
+    if (url.pathname.endsWith('/stats/archives.json'))
+      return available
+        ? [{ archive_code: 'far', name: 'FelixArchief' }]
+        : new Response(null, { status: 404 });
+    return url.searchParams.get('archive_code') === 'ok'
+      ? { response: { number_found: 0 } }
+      : { error_code: 1, error_description: 'Invalid archive' };
+  });
+  const run = (archive_code: string) => runToolContract(tool, { query: 'Janssens', archive_code });
+  expectParity(await run('ok'));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const uncertain = await run('far');
+  expectInvalid(uncertain, 'could not be checked', 'unknown_reference_value');
+  available = true;
+  for (const code of ['FAR', 'far']) {
+    const listed = await run(code);
+    expectInvalid(listed, 'genealogy_search_records', 'transcription_archive_unavailable');
+    expect(resultText(listed)).not.toContain('topic=archives');
+    expect(listed.structuredContent).toMatchObject({
+      error: {
+        data: {
+          field: 'archive_code',
+          provider_code: 1,
+          recovery: { hint: expect.stringContaining('genealogy_search_records') },
+        },
+      },
+    });
+  }
+  expectInvalid(await run('no-such-archive'), 'topic=archives', 'unknown_reference_value');
+  expect(
+    fetch.mock.calls.filter(([url]) => url.pathname.endsWith('/stats/archives.json')),
+  ).toHaveLength(2);
 });
 
 it('searches the transcription window and round-trips a search ID and full text', async () => {

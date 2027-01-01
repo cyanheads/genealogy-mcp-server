@@ -11,7 +11,10 @@ import {
 } from '../../../services/genealogy/tool-fields.js';
 import { rateLimitedHint, unavailableHint } from '../../../services/genealogy/upstream.js';
 import { archiveCodeRecovery } from '../../../services/open-archives/client.js';
-import { searchTranscriptions } from '../../../services/open-archives/transcriptions.js';
+import {
+  searchTranscriptions,
+  transcriptionArchiveRecovery,
+} from '../../../services/open-archives/transcriptions.js';
 export const searchTranscriptionsTool = tool('genealogy_search_transcriptions', {
   title: 'Search Open Archives Transcriptions',
   description:
@@ -38,8 +41,16 @@ export const searchTranscriptionsTool = tool('genealogy_search_transcriptions', 
     {
       reason: 'unknown_reference_value',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'The holding archive code is unknown.',
+      when: 'The holding archive code is unlisted or could not be checked.',
       recovery: archiveCodeRecovery,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'transcription_archive_unavailable',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'Transcription search rejects a listed archive code.',
+      recovery: transcriptionArchiveRecovery,
+      retryable: false,
       thrownBy: 'service',
     },
     {
@@ -82,7 +93,9 @@ export const searchTranscriptionsTool = tool('genealogy_search_transcriptions', 
       .describe(
         'Full-text query. Double quotes match a phrase, * or ? match wildcards, and hyphenated words are normalized to phrases. Use "*" with archive_code, archive_number, and inventory_number to browse an inventory in page order.',
       ),
-    archive_code: optionalText.describe('Case-insensitive holding archive code.'),
+    archive_code: optionalText.describe(
+      'Case-insensitive holding archive code. Only some listed archives support transcription search.',
+    ),
     archive_number: optionalText.describe('Archive collection number, requires archive_code.'),
     inventory_number: optionalText.describe('Inventory number, requires both archive fields.'),
     year_from: year.describe('Earliest year in the inventory span.'),
