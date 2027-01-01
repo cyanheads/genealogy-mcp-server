@@ -57,6 +57,7 @@ export async function readPeople(
 
   const people = Object.values(page.people);
   const resolutions = new Map<string, number>();
+  const redirects = new Map<string, string>();
   for (const key of keys) {
     const row = Object.hasOwn(page.resultByKey, key) ? page.resultByKey[key] : undefined;
     if (!row) throw wikiTreeFailure();
@@ -78,11 +79,12 @@ export async function readPeople(
         !Number.isSafeInteger(id) ||
         id === row.Id ||
         !profilePageName.test(name) ||
-        !target ||
-        (target.Name && target.Name !== name)
+        (!target && !options.ancestors && !options.descendants) ||
+        (target?.Name && target.Name !== name)
       )
         throw wikiTreeFailure();
       resolutions.set(key, id);
+      redirects.set(key, name);
       continue;
     }
     if (
@@ -92,7 +94,7 @@ export async function readPeople(
       throw wikiTreeFailure();
     if (!row.status && row.Id && row.Id > 0) resolutions.set(key, row.Id);
   }
-  return { resolutions, people, hasMore: page.status !== '' };
+  return { resolutions, redirects, people, hasMore: page.status !== '' };
 }
 
 /** Index rows by canonical person ID. */

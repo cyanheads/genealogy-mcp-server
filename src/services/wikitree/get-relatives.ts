@@ -27,7 +27,7 @@ export const getRelativesInput = z
     ),
     direction: direction.describe('Follow parents, children, or immediate family roles.'),
     generations: blankAsUnset(z.int().min(1).max(25).optional()).describe(
-      'Pedigree depth, default 3 and maximum 25 for ancestors or 10 for descendants. Omit for family.',
+      'Pedigree depth, default 3 and maximum 25 for ancestors or 10 for descendants. For family, omit generations or pass 1.',
     ),
     offset: blankAsUnset(z.int().nonnegative().default(0)).describe(
       'Visible row offset. Use next_offset from the previous result.',
@@ -38,11 +38,12 @@ export const getRelativesInput = z
   })
   .superRefine((input, ctx) => {
     if (input.generations === undefined) return;
-    if (input.direction === 'family')
+    if (input.direction === 'family' && input.generations !== 1)
       ctx.addIssue({
         code: 'custom',
         path: ['generations'],
-        message: 'Omit generations for immediate family.',
+        message:
+          'Family covers one generation. Omit generations or pass 1. Use ancestors or descendants to go further.',
       });
     if (input.direction === 'descendants' && input.generations > 10)
       ctx.addIssue({

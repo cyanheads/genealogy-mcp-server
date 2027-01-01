@@ -144,6 +144,8 @@ export async function walkPedigree(
   const raw: RawProfile[] = [];
   const published = new Map<number, { row: VisibleProfile; degrees: number }>();
   let root: VisibleProfile | undefined;
+  let resolvedId: number | undefined;
+  let redirect: string | undefined;
   let start = 0;
   let more: boolean;
   const seen = new Map<number, RawProfile>();
@@ -159,18 +161,19 @@ export async function walkPedigree(
       },
       signal,
     );
-    const rootId = page.resolutions.get(key);
     if (start === 0) {
-      const candidate = page.people.find((row) => row.Id === rootId);
-      if (!rootId) return;
-      if (!candidate) throw incompleteWalk();
-      if (!isVisible(candidate, withholdLiving)) return;
-      root = candidate;
-    } else if (rootId !== root?.Id) {
+      resolvedId = page.resolutions.get(key);
+      redirect = page.redirects.get(key);
+      if (!resolvedId) return;
+    } else if (page.resolutions.get(key) !== resolvedId || page.redirects.get(key) !== redirect) {
       throw incompleteWalk();
     }
     let newIds = 0;
     for (const row of page.people) {
+      if (!root && row.Id === resolvedId) {
+        if (!isVisible(row, withholdLiving)) return;
+        root = row;
+      }
       const prior = row.Id ? seen.get(row.Id) : undefined;
       if (row.Id && !prior) {
         newIds++;
@@ -193,7 +196,8 @@ export async function walkPedigree(
     more = page.hasMore;
     if (more && !newIds) throw incompleteWalk();
     start += stride;
-    if (!root) throw incompleteWalk();
+    // WikiTree orders pages independently of distance. No path is public until the root is verified.
+    if (!root) continue;
     if (pageRequest || !more) {
       signal.throwIfAborted();
       const visible = visiblePeople(raw, withholdLiving);

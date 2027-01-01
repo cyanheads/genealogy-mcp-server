@@ -25,6 +25,94 @@ function ancestor(id: number, degrees: number, fields: Record<string, unknown> =
 }
 
 describe('genealogy_get_relatives', () => {
+  it('returns identical immediate family for explicit depth one and omitted depth', async () => {
+    mockWikiTree(() => [
+      { status: 0, items: [{ person: person(1, { Children: [person(5), person(6)] }) }] },
+    ]);
+    const input = { id: 1, direction: 'family', offset: 1, limit: 1 } as const;
+    const one = await runToolContract(getRelativesTool, { ...input, generations: 1 });
+    expectParity(one);
+    expect(one.structuredContent).toMatchObject({ people: [{ id: 6, roles: ['child'] }] });
+    expect(one.structuredContent).toEqual(
+      (await runToolContract(getRelativesTool, input)).structuredContent,
+    );
+  });
+
+  it.each(['ancestors', 'descendants'] as const)(
+    'verifies earlier %s only when a late redirected root is visible',
+    async (direction) => {
+      const resolved = { 'Merged-1': { Id: 1, status: 'Redirected to 2/Fixture-2' } };
+      let living = 0;
+      const fetch = mockWikiTree((q) => {
+        const start = Number(q.get('start'));
+        if (!start)
+          return peoplePage(
+            resolved,
+            [ancestor(5, 1, { Father: direction === 'descendants' ? 2 : undefined })],
+            more,
+          );
+        if (start === 100)
+          return peoplePage(
+            resolved,
+            [ancestor(6, 1, { Father: direction === 'descendants' ? 2 : undefined })],
+            more,
+          );
+        if (start === 200)
+          return peoplePage(
+            resolved,
+            [
+              person(2, {
+                IsLiving: living,
+                ...(direction === 'ancestors' ? { Father: 5, Mother: 6 } : {}),
+              }),
+            ],
+            more,
+          );
+        return peoplePage(resolved, [ancestor(7, 2)]);
+      });
+      const input = { id: 'Merged-1', direction, limit: 1 };
+      const first = await runToolContract(getRelativesTool, input);
+      expectParity(first);
+      expect(first.structuredContent).toMatchObject({
+        root: { id: 2 },
+        people: [{ id: 5 }],
+        next_offset: 1,
+      });
+      expect(fetch).toHaveBeenCalledTimes(3);
+      const second = await runToolContract(getRelativesTool, { ...input, offset: 1 });
+      expectParity(second);
+      expect(second.structuredContent).toMatchObject({ people: [{ id: 6 }], has_more: false });
+      living = 1;
+      const hidden = await runToolContract(getRelativesTool, input);
+      expectParity(hidden);
+      expect(hidden.structuredContent).toMatchObject({ found: false });
+      expect(resultText(hidden)).not.toContain('Fixture-5');
+    },
+  );
+
+  it('rejects a changed resolution while waiting for the root', async () => {
+    mockWikiTree((q) =>
+      q.get('start') === '0'
+        ? peoplePage({ 1: { Id: 1 } }, [ancestor(7, 1)], more)
+        : peoplePage({ 1: { Id: 2 } }, [person(2)]),
+    );
+    expect(
+      resultText(await runToolContract(getRelativesTool, { id: 1, direction: 'ancestors' })),
+    ).toContain('walk_incomplete');
+  });
+
+  it('finds the shared father when both roots arrive on the final page', async () => {
+    mockWikiTree((q) => {
+      const id = Number(q.get('keys'));
+      const resolution = { [id]: { Id: id } };
+      return q.get('start') === '0'
+        ? peoplePage(resolution, [ancestor(10, 1)], more)
+        : peoplePage(resolution, [person(id, { Father: 10 })]);
+    });
+    const result = await runToolContract(findCommonAncestorsTool, { a: 1, b: 2, generations: 1 });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({ common: [{ id: 10 }] });
+  });
   it('states the policy independently of hidden relatives and combines page notices', async () => {
     mockWikiTree((query) =>
       query.get('action') === 'getPeople'
@@ -595,7 +683,7 @@ describe('genealogy_get_relatives', () => {
   });
 
   it.each([
-    ['family', 1],
+    ['family', 2],
     ['descendants', 11],
   ] as const)('rejects invalid %s depth before fetch', async (direction, generations) => {
     const fetchMock = mockWikiTree(() => []);
