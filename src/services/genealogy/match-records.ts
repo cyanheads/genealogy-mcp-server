@@ -5,6 +5,8 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidParams, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
+import { archiveAliases } from '../mirror/archives/aliases.js';
+import { panopticon } from '../mirror/archives/manifest.js';
 import { splitArmyName } from '../mirror/nara/army.js';
 import { archiveEventGroup } from '../open-archives/archive-event-group.js';
 import { archiveLinkKey } from '../open-archives/archive-link-key.js';
@@ -533,7 +535,12 @@ async function loadWikiTreeSubject(
     : undefined;
   const spouseRows = family.people.filter((p) => p.roles.includes('spouse'));
   function summaryToComparableName(row: (typeof spouseRows)[number]) {
-    return buildStructuredName({ ...family?.nameParts(row.id), raw: row.name });
+    const parts = family?.nameParts(row.id);
+    return buildStructuredName({
+      ...parts,
+      preferred: [parts?.preferred, ...splitNameList(parts?.nicknames)],
+      raw: row.name,
+    });
   }
 
   return {
@@ -631,6 +638,9 @@ function classifySourceFailure(
   if (error instanceof McpError) {
     const reason = typeof error.data?.reason === 'string' ? error.data.reason : undefined;
     if (error.code === JsonRpcErrorCode.InvalidParams) {
+      if (reason === 'years_outside_coverage' || reason === 'unsupported_place') {
+        return { status: 'skipped', reason, notices: [error.message] };
+      }
       if (reason === 'empty_term') {
         return {
           status: 'skipped',
@@ -978,14 +988,14 @@ function parseBirthDateParts(details: GenealogyRecord['details']): ComparableDat
 const vaSpouseRelationship = /^(?:wife|husband|spouse)$/iu;
 
 function indexName(source: string, role: string | undefined, name: string) {
-  if (source === 'us_army_enlistments') {
+  if (source === 'us_army_enlistments' || source === 'us_ww2_pows') {
     const { first, last } = splitArmyName(name);
     return buildStructuredName({ first, surnames: [last], raw: name });
   }
   if (source === 'se_births' && role === 'child' && !name.includes(',')) {
     return buildStructuredName({ first: name });
   }
-  return parseFlatName(name);
+  return parseFlatName(name, 'index');
 }
 
 function compareIndexRow(
@@ -993,25 +1003,44 @@ function compareIndexRow(
   sourceDesc: SourceDescriptor,
   row: GenealogyRecord,
 ): InternalMatch {
-  const eventKind = classifyEventKind(row.record_type);
-  const eventDate = parseComparableDate(row.event_date);
-  const parsedPersons = row.persons.map((p, index) => ({
-    index,
-    name: indexName(sourceDesc.id, p.role, p.name),
-    role: classifyRole(p.role),
-    roleRaw: p.role,
-  }));
-
   const detailString = (key: string) => {
     const val = row.details[key];
     return typeof val === 'string' && val.trim() ? val.trim() : undefined;
   };
+  // A biographical entry can be dated by a birth, baptism or death. A graveyard is not a death place.
+  const eventKind = classifyEventKind(
+    row.record_type === 'biographical index' ||
+      row.record_type === 'biographical dictionary' ||
+      row.record_type === 'honour dossier'
+      ? detailString('event_type')
+      : row.record_type,
+  );
+  const eventDate = parseComparableDate(row.event_date);
+  const matchId = sourceDesc.id === 'fr_insee_deaths';
+  const given = row.details.given_names;
+  const first = matchId && Array.isArray(given) ? given.join(' ') : detailString('first_name');
+  const last = detailString(matchId ? 'surname' : 'last_name');
+  const parsedPersons = row.persons.map((p, index) => ({
+    index,
+    name:
+      row.persons.length === 1 && (matchId || sourceDesc.access === 'mirror') && (first || last)
+        ? buildStructuredName({
+            first,
+            middle: detailString('middle_name'),
+            surnames: [last],
+            raw: p.name,
+          })
+        : indexName(sourceDesc.id, p.role, p.name),
+    role: classifyRole(p.role),
+    roleRaw: p.role,
+  }));
   const isUsSource = sourceDesc.country.includes('US');
   const rowBirthDate =
     parseDetailDate(row.details.birth_date, isUsSource) ??
     parseDetailDate(row.details.d_birth_date, true) ??
     parseBirthDateParts(row.details);
-  const stateAge = sourceDesc.id === 'ny_deaths' ? detailString('decedent_age') : undefined;
+  const stateDeaths = sourceDesc.id === 'ny_deaths' || sourceDesc.id === 'ny_deaths_post1972';
+  const stateAge = stateDeaths ? detailString('decedent_age') : undefined;
   const ageStr = stateAge
     ? [stateAge, detailString('age_units')].filter(Boolean).join(' ')
     : (detailString('age') ?? detailString('age_years'));
@@ -1021,7 +1050,7 @@ function compareIndexRow(
   const ageYears =
     upperYear && eventDate?.year
       ? eventDate.year - Number(upperYear)
-      : sourceDesc.id === 'nyc_deaths' || sourceDesc.id === 'ny_deaths'
+      : sourceDesc.id === 'nyc_deaths' || stateDeaths || sourceDesc.id === 'santa_clara_inquests'
         ? undefined
         : parseAgeYears(ageStr);
   const estimatedBirth =
@@ -1106,7 +1135,7 @@ function compareIndexRow(
           (vaSpouseRelation
             ? parsedPersons.find((p) => p.roleRaw?.trim().toLowerCase() === 'veteran')?.name
             : undefined) ??
-          parseFlatName(detailString('spouse'));
+          parseFlatName(detailString('spouse'), 'index');
       }
     } else if (effectiveRole === 'groom') {
       father = parsedPersons.find((p) => p.role === 'father_of_groom')?.name;
@@ -1167,7 +1196,9 @@ function compareIndexRow(
         ? parseDetailDate(row.details.spouse_death_date)
         : isRowPrincipal
           ? (explicitDeathDate ??
-            ((sourceDesc.id === 'va_gravesites' || sourceDesc.id === 'nsw_estates') &&
+            ((sourceDesc.id === 'va_gravesites' ||
+              sourceDesc.id === 'nsw_estates' ||
+              sourceDesc.id === 'ie_galway_burials') &&
             effectiveRole === 'deceased'
               ? eventDate
               : undefined))
@@ -1202,7 +1233,24 @@ function compareIndexRow(
         : undefined,
       residence: isRowPrincipal ? detailString('residence') : undefined,
     };
-    const outcome = compareSubjectWithRecord(subject.facts, facts);
+    let outcome = compareSubjectWithRecord(subject.facts, facts);
+    const aliases = detailString('aliases');
+    if (
+      aliases &&
+      (sourceDesc.id === 'fr_leonore' || Object.hasOwn(panopticon, sourceDesc.id)) &&
+      outcome.comparison.some((field) => field.field === 'name' && field.status === 'conflicts')
+    ) {
+      for (const alias of archiveAliases(sourceDesc.id, aliases)) {
+        const name = buildStructuredName({ first: alias.first || first, surnames: [alias.last] });
+        if (!name?.surnames.length || !name.given.length) continue;
+        const alternative = compareSubjectWithRecord(subject.facts, { ...facts, name });
+        const comparison = alternative.comparison.find((field) => field.field === 'name');
+        if (comparison?.status !== 'agrees') continue;
+        comparison.note = `Matched on a recorded alias.${comparison.note ? ` ${comparison.note}` : ''}`;
+        outcome = alternative;
+        break;
+      }
+    }
     if (!best || compareEvidence(outcome, best.outcome) < 0) {
       best = { person, outcome };
     }

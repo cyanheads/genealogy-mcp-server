@@ -104,7 +104,10 @@ function givenWithoutTitles(text: string) {
 const suffixes = new Set<string>(surnameSuffixes);
 
 /** Parse a flat name while preserving ambiguous final surnames such as Baron or Graaf. */
-export function parseFlatName(raw: string | undefined): ComparableName | undefined {
+export function parseFlatName(
+  raw: string | undefined,
+  source: 'index' | 'unstructured' = 'unstructured',
+): ComparableName | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) return;
   const words = trimmed.replaceAll(',', ', ').split(/\s+/u);
@@ -112,13 +115,7 @@ export function parseFlatName(raw: string | undefined): ComparableName | undefin
   const tail = foldWords(last.replaceAll('.', ''));
   if (
     words.length >= 3 &&
-    (suffixes.has(tail) ||
-      (nobleTitles.has(tail) &&
-        (last.startsWith('(') ||
-          tail === 'JONKHEER' ||
-          tail === 'JONKVROUW' ||
-          tail === 'JHR' ||
-          tail === 'JKVR')))
+    (suffixes.has(tail) || (nobleTitles.has(tail) && last.startsWith('(') && last.endsWith(')')))
   ) {
     words.pop();
     const before = words.at(-1) ?? '';
@@ -128,10 +125,12 @@ export function parseFlatName(raw: string | undefined): ComparableName | undefin
     }
   }
   const text = words.join(' ');
+  // An index can explicitly record Baron or Graaf as a given name alongside other given names.
+  const given = (value: string) => (source === 'index' ? value : givenWithoutTitles(value));
   const comma = text.indexOf(',');
   if (comma > 0) {
     return buildStructuredName({
-      first: givenWithoutTitles(text.slice(comma + 1).trim()),
+      first: given(text.slice(comma + 1).trim()),
       surnames: [text.slice(0, comma)],
       raw: trimmed,
     });
@@ -148,7 +147,7 @@ export function parseFlatName(raw: string | undefined): ComparableName | undefin
     start--;
   }
   return buildStructuredName({
-    first: givenWithoutTitles(words.slice(0, start).join(' ')),
+    first: given(words.slice(0, start).join(' ')),
     surnames: [words.slice(start).join(' ')],
     raw: trimmed,
   });

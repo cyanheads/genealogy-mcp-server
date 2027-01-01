@@ -14,6 +14,10 @@ const read = (column: string, reading: DateReading) => (row: Row) => {
 
 /** Whole years in NYC, state and inquest ages such as `62`, `18 m`, `1y3m12 d` or `62yr 5mo 18days`. */
 export function yearsOfAge(text: string | undefined) {
+  return parseAge(text, false);
+}
+
+function parseAge(text: string | undefined, inquest: boolean) {
   if (!text) return;
   const age = text.trim().replace(/^(?:abt\.?|about)\s*/iu, '');
   if (/^\d{1,3}$/u.test(age)) return Number(age) <= 120 ? Number(age) : undefined;
@@ -26,15 +30,28 @@ export function yearsOfAge(text: string | undefined) {
   let years = 0;
   let days = 0;
   let previous = -1;
+  let explicitYears = false;
   while (part.lastIndex < age.length) {
+    const start = part.lastIndex;
     const match = part.exec(age);
     const unit = match?.[2]?.toLowerCase();
-    if (!unit) return;
-    const rank = unit.startsWith('mi') ? 5 : 'ymwdh'.indexOf(unit[0] ?? '');
-    if (rank <= previous) return;
+    const rank = !unit ? -1 : unit.startsWith('mi') ? 5 : 'ymwdh'.indexOf(unit[0] ?? '');
+    if (rank <= previous) {
+      // Inquests can leave smaller units blank. Retain complete units before the damaged ending.
+      if (
+        !inquest ||
+        !explicitYears ||
+        /[/⁄¼½¾–—]|-\s*\d|\b(?:or|to)\b|\d\s*(?:y|[.,]\d)/iu.test(age.slice(start))
+      )
+        return;
+      break;
+    }
     previous = rank;
     const amount = Number(match?.[1]);
-    if (rank === 0) years = amount;
+    if (rank === 0) {
+      explicitYears = true;
+      years = amount;
+    }
     if (rank === 1) years += Math.floor(amount / 12);
     if (rank === 2) days += amount * 7;
     if (rank === 3) days += amount;
@@ -139,7 +156,7 @@ export const countyIndexes: Index[] = [
     date: 'date_of_death',
     readDate: read('date_of_death', { years: [1880, 1949] }),
     age: {
-      read: (row) => yearsOfAge(cell(row, 'age')),
+      read: (row) => parseAge(cell(row, 'age'), true),
       year: (row) => readDate(cell(row, 'date_of_death') ?? '', { years: [1880, 1949] }).date.year,
     },
     birthPlaces: ['birth_place'],

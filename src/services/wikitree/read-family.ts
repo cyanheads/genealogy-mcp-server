@@ -221,6 +221,8 @@ export async function readFamily(key: string, withholdLiving: boolean, signal: A
     if (!row) return;
     return {
       first: row.FirstName || row.RealName || undefined,
+      preferred: row.RealName || undefined,
+      nicknames: row.Nicknames || undefined,
       middle: row.MiddleName || undefined,
       surnames: [row.LastNameAtBirth || undefined, row.LastNameCurrent || undefined],
     };

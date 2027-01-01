@@ -18,6 +18,56 @@ const date = parseComparableDate;
 const wedding = date('1851-05-21');
 
 it.each([
+  [38, 'conflicts'],
+  [39, 'agrees'],
+  [40, 'agrees'],
+  [41, 'agrees'],
+  [42, 'conflicts'],
+] as const)('compares known age 40 to recorded %i on either side', (recorded, status) => {
+  const actual = date('1870-01-15');
+  const estimate = deriveBirthDateFromAge(recorded, date('1910-01-15'));
+  for (const result of [
+    compareDates('birth_date', actual, estimate),
+    compareDates('birth_date', estimate, actual),
+  ]) {
+    expect(result?.status).toBe(status);
+    expect(result?.note).toContain(String(recorded));
+    expect(result?.note).toContain('40');
+    expect(result?.note?.includes('Exact age')).toBe(recorded === 40);
+  }
+});
+
+it('never treats a birth after a recorded death as a one-year rounding difference', () => {
+  expect(
+    compareDates('birth_date', date('1910-01-16'), deriveBirthDateFromAge(0, date('1910-01-15')))
+      ?.status,
+  ).toBe('conflicts');
+});
+
+it.each(['Jonkheer', 'Jonkvrouw', 'Jhr', 'Jkvr'])(
+  'preserves a final unqualified %s as a surname',
+  (surname) => {
+    const name = parseFlatName(`Jan Jacques ${surname}`);
+    expect(firstGivenAndSurname(name)).toEqual({ firstGiven: 'Jan', surname });
+    expect(
+      compareNames(
+        'father',
+        name,
+        buildStructuredName({ first: 'Jan Jacques', surnames: [surname] }),
+      )?.status,
+    ).toBe('agrees');
+    expect(
+      compareNames('father', name, buildStructuredName({ first: 'Jan', surnames: ['Bos'] }))
+        ?.status,
+    ).toBe('conflicts');
+  },
+);
+
+it('keeps a title-like surname after a particle', () => {
+  expect(parseFlatName('Aalbert Burghart de Jonkheer')?.surnames).toEqual(['de Jonkheer']);
+});
+
+it.each([
   ['before', '1875', 'agrees'],
   ['before', '1869', 'conflicts'],
   ['after', '1869', 'agrees'],

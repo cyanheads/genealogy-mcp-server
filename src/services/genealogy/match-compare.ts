@@ -194,6 +194,8 @@ const registeredRoles = new Set([
   'seafarer',
   'convict',
   'prisoner',
+  'recipient',
+  'casualty',
   'defendant',
   'patient',
   'teacher',
@@ -569,6 +571,19 @@ export function compareDates(
           subject: subject.raw,
           record: record.raw,
           note: `Exact age ${derived.ageYears} on ${derived.eventDate.raw}.`,
+        };
+      }
+      if (
+        actualAge !== undefined &&
+        actualAge >= 0 &&
+        Math.abs(actualAge - derived.ageYears) === 1
+      ) {
+        return {
+          field,
+          status: 'agrees',
+          subject: subject.raw,
+          record: record.raw,
+          note: `Recorded age ${derived.ageYears} differs by one year from the calculated age of ${actualAge} on ${event.raw}.`,
         };
       }
       return {

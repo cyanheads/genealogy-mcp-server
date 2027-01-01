@@ -16,6 +16,9 @@ it.each([
   ['us_army_enlistments', 'Doy', 'Delacruz', 'DE LA CRUZ DOY L', 'agrees'],
   ['us_army_enlistments', 'William', 'Smith', 'SMITH WILLIAM A 3RD', 'agrees'],
   ['us_army_enlistments', 'William', 'Smith', 'SMITH ROBERT A', 'conflicts'],
+  ['us_ww2_pows', 'Paul', 'Decker', 'DECKER PAUL E', 'agrees'],
+  ['va_birls', 'Baron William', 'Trump', 'BARON WILLIAM TRUMP', 'agrees'],
+  ['va_birls', 'William', 'Trump', 'BARON WILLIAM TRUMP', 'conflicts'],
   ['va_birls', 'Kurt', 'Vonnegut', 'KURT VONNEGUT JR', 'agrees'],
   ['va_birls', 'George', 'Ruth', 'GEORGE W RUTH JR', 'agrees'],
   ['va_birls', 'Klaas', 'Wilson', 'CLAAS WILSON', 'agrees'],
@@ -23,7 +26,7 @@ it.each([
 ] as const)(
   'compares %s against %s %s on %s',
   async (source, first_name, last_name, name, status) => {
-    const army = source === 'us_army_enlistments';
+    const army = source === 'us_army_enlistments' || source === 'us_ww2_pows';
     vi.spyOn(mirrorProvider, 'search').mockImplementation(async ({ offset, limit }) => ({
       source,
       offset,
@@ -51,6 +54,45 @@ it.each([
           comparison: expect.arrayContaining([
             expect.objectContaining({ field: 'name', record: name, status }),
           ]),
+        },
+      ],
+    });
+  },
+);
+
+it.each([
+  ['se_sbl', 'biographical dictionary', 'death', 'death_date'],
+  ['fr_leonore', 'honour dossier', 'birth', 'birth_date'],
+  ['wa_biographical_index', 'biographical index', 'death', 'death_date'],
+] as const)(
+  'matches the subject’s recorded %s name and event',
+  async (source, record_type, event_type, field) => {
+    vi.spyOn(mirrorProvider, 'search').mockImplementation(async ({ limit, offset }) => ({
+      source,
+      limit,
+      offset,
+      total: 1,
+      has_more: false,
+      records: [
+        {
+          record_type,
+          persons: [{ name: 'Maria Anna De La Cruz Jones', role: 'subject' }],
+          event_date: { year: 1851, month: 4, day: 2, raw: '1851-04-02' },
+          details: { first_name: 'Maria Anna', last_name: 'De La Cruz Jones', event_type },
+        },
+      ],
+    }));
+    const result = await runToolContract(matchRecordsTool, {
+      person: { first_name: 'Maria', last_name: 'De La Cruz Jones', [field]: '1851-04-02' },
+      sources: [source],
+    });
+    expectParity(result);
+    expect(result.structuredContent).toMatchObject({
+      matches: [
+        {
+          comparison: expect.arrayContaining(
+            ['name', field].map((key) => expect.objectContaining({ field: key, status: 'agrees' })),
+          ),
         },
       ],
     });
@@ -132,6 +174,57 @@ const fatherComparison = {
   record: 'Arnoud Johann Baron van Heemstra',
   note: expect.stringContaining('spelled differently'),
 };
+
+it.each([
+  [{ RealName: 'Eleanor' }, 'agrees'],
+  [{ Nicknames: 'Ellie, Eleanor' }, 'agrees'],
+  [{}, 'conflicts'],
+  [{ RealName: 'Eleanor', LastNameAtBirth: 'Jones' }, 'conflicts'],
+] as const)('requires recorded alternate evidence for a spouse %j', async (fields, status) => {
+  const root = { ...child, Father: undefined };
+  const spouse = {
+    Id: 44,
+    Name: 'Roosevelt-44',
+    Privacy: 60,
+    IsLiving: 0,
+    FirstName: 'Anna',
+    MiddleName: 'Eleanor',
+    LastNameAtBirth: 'Roosevelt',
+    ...fields,
+  };
+  const record = { year: '1905', month: 'MAR', day: '17', number: '6145', county: 'MANHATTAN' };
+  const registered = { ...record, first_name: 'Ella', last_name: 'Six' };
+  mockFetch((url) => {
+    const q = url.searchParams;
+    if (q.get('action') === 'getPeople')
+      return [{ status: '', resultByKey: { 'Six-43': { Id: 43 } }, people: [root] }];
+    if (q.get('action') === 'getRelatives')
+      return [{ status: 0, items: [{ person: { ...root, Spouses: [spouse] } }] }];
+    if (url.pathname.startsWith('/api/views/')) return { rowsUpdatedAt: 1700000000 };
+    if (!q.has('$offset')) return [{ matches: '1' }];
+    return q.get('$where')?.includes('number in')
+      ? [registered, { ...record, first_name: 'Eleanor', last_name: 'Roosevelt' }]
+      : [registered];
+  });
+  const result = await runToolContract(matchRecordsTool, {
+    id: 'Six-43',
+    sources: ['nyc_marriages'],
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    matches: [
+      {
+        comparison: expect.arrayContaining([
+          expect.objectContaining({
+            field: 'spouse',
+            status,
+            ...(status === 'agrees' && { note: expect.stringContaining('preferred') }),
+          }),
+        ]),
+      },
+    ],
+  });
+});
 
 it('pairs visible relatives by birth surname and given name, preserving both display names', async () => {
   const searches: (string | null)[] = [];

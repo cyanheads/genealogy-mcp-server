@@ -127,8 +127,77 @@ it('keeps both possible ages when the birthday and event share a month of uncert
   }
   const [row] = await matches(['nyc_deaths'], { ...john, birth_date: '1870-01-14' });
   expect(row?.comparison).toContainEqual(
-    expect.objectContaining({ field: 'birth_date', status: 'conflicts' }),
+    expect.objectContaining({
+      field: 'birth_date',
+      status: 'agrees',
+      note: expect.stringContaining('40'),
+    }),
   );
+});
+
+it('uses a damaged inquest age consistently for birth filters and comparisons', async () => {
+  portal(
+    [
+      '38yr -mo -days',
+      '45yrs5mos27fays',
+      '62yrd',
+      '1da y',
+      '4 1/2',
+      '45-50',
+      '38yr or 39yr',
+      '3yr 1/2',
+      '999yr -mo',
+    ].map((age, i) => ({ ...john, age, date_of_death: '1/15/1910', volume_and_page: String(i) })),
+  );
+  const source = 'santa_clara_inquests';
+  const page = await search({ ...john, source, birth_year_from: 1847, birth_year_to: 1872 });
+  expect(page.records.map((r) => r.details.estimated_birth_year)).toEqual([
+    '1871–1872',
+    '1864–1865',
+    '1847–1848',
+  ]);
+  const rows = await matches([source], { ...john, birth_date: '1871' });
+  expect(rows[0]?.comparison).toContainEqual(
+    expect.objectContaining({ field: 'birth_date', record: '1871–1872', status: 'agrees' }),
+  );
+});
+
+it('counts completed smaller units before a damaged inquest ending and rejects impossible totals', async () => {
+  const ages = [
+    '28yr 12mo',
+    '28yr 12mo -days',
+    '28yrs24mos7fays',
+    '28yr 54wk -days',
+    '120yr 12mo -days',
+    '120yr 12mo',
+    '28yr 365d -hours',
+    '28yr 12mo or 29yr',
+  ];
+  portal(
+    ages.map((age, i) => ({
+      ...john,
+      age,
+      date_of_death: '1/15/1910',
+      volume_and_page: String(i),
+    })),
+  );
+  const page = await search({ ...john, source: 'santa_clara_inquests' });
+  expect(page.records.map((r) => r.details.estimated_birth_year)).toEqual([
+    '1880–1881',
+    '1880–1881',
+    '1879–1880',
+    '1880–1881',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  portal(ages.slice(0, 2).map((age) => ({ ...death, age })));
+  expect(
+    (await search({ source: 'nyc_deaths', ...john })).records.map(
+      (r) => r.details.estimated_birth_year,
+    ),
+  ).toEqual(['1880–1881', undefined]);
 });
 
 it('uses completed months and padded state units for New York State', async () => {
