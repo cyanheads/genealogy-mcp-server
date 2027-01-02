@@ -52,7 +52,7 @@ const outcome = z
 export const findPersonTool = tool('genealogy_find_person', {
   title: 'Find Person Across Sources',
   description:
-    'Find candidate matches for a person in one call across WikiTree, Open Archives, and eligible indexes of births, marriages, deaths, burials, probate, migration, court, military, and archival records. Takes at least one given name or surname. Narrow with country, kinds, sources, or explicit event years (year_from/year_to); genealogy_list_reference with topic=sources lists every source ID, group, country, and year span. Returns up to limit matches per eligible source. To continue a source, pass its applied_filters with next_offset as offset to genealogy_search_profiles for WikiTree or genealogy_search_records for a record index. Matches across sources can refer to different people.',
+    'Find candidate matches for a person in one call across WikiTree, Open Archives, and eligible indexes of births, marriages, deaths, burials, probate, census, migration, court, military, and archival records. Takes at least one given name or surname. Narrow with country, kinds, sources, or explicit event years (year_from/year_to); genealogy_list_reference with topic=sources lists every source ID, group, country, and year span. Returns up to limit matches per eligible source. To continue a source, pass its applied_filters with next_offset as offset to genealogy_search_profiles for WikiTree or genealogy_search_records for a record index. Matches across sources can refer to different people.',
   annotations: readOnly,
   errors: [
     {
@@ -119,7 +119,7 @@ export const findPersonTool = tool('genealogy_find_person', {
       .min(1)
       .optional()
       .describe(
-        'Restrict search to these record groups: birth, marriage (includes divorces), death (includes burials and inquests), probate (includes wills), migration (arrivals, departures, naturalizations), court (trials, prison, convict), military, or other (multi-kind archives such as openarchieven and ct_library_index, plus seafarer, hospital, orphanage, ward, teacher, land, tax, directory, petition, emancipation, and slavery indexes; see topic=sources for each source’s group). Skips WikiTree and omits unselected sources. Use genealogy_match_records to filter events within Open Archives.',
+        'Restrict search to these record groups: birth, marriage (includes divorces), death (includes burials and inquests), probate (includes wills), census (population schedules), migration (arrivals, departures, naturalizations), court (trials, prison, convict), military, or other (multi-kind archives such as openarchieven and ct_library_index, plus seafarer, hospital, orphanage, ward, teacher, land, tax, directory, petition, emancipation, and slavery indexes; see topic=sources for each source’s group). Skips WikiTree and omits unselected sources. Use genealogy_match_records to filter events within Open Archives.',
       ),
     sources: z
       .array(z.enum(discoverySourceIds))

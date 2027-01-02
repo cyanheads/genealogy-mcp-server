@@ -138,6 +138,7 @@ export const recordGroups = [
   'marriage',
   'death',
   'probate',
+  'census',
   'migration',
   'court',
   'military',
@@ -165,8 +166,8 @@ export function vitalGroup(kind: string): RecordGroup {
 
 /**
  * Inclusive latest event year visible under the default historical privacy policy.
- * Marriages and divorces use an 85-year window (`year - 85`, 1941 in 2026);
- * births and all other protected records use 100 years (`year - 101`, 1925 in 2026).
+ * Marriages and divorces use an 85-year window (`year - 85`, 1942 in 2027);
+ * births and all other protected records use 100 years (`year - 101`, 1926 in 2027).
  */
 export function historicalCutoffYear(kind: string, now = new Date()): number {
   return now.getUTCFullYear() - (kind === 'marriage' || kind === 'divorce' ? 85 : 101);

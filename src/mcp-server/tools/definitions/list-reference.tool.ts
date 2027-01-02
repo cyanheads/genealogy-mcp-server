@@ -281,7 +281,7 @@ export const listReferenceTool = tool('genealogy_list_reference', {
             {
               withhold_living: config.withholdLiving,
               meaning:
-                'Anonymous provider visibility still applies. The protected policy withholds living people and uncertain identities on WikiTree, marriages and divorces from the last 85 years, and births and other protected index entries (such as prisoners, wards, teachers and immigration) from the last 100 years. privacy_year_to in topic=sources gives each source’s latest visible year.',
+                'Anonymous provider visibility still applies. The protected policy withholds living people and uncertain identities on WikiTree, marriages and divorces from the last 85 years, and births and other protected index entries (such as census lines, prisoners, wards, teachers and immigration) from the last 100 years. privacy_year_to in topic=sources gives each source’s latest visible year.',
             },
           ],
         };

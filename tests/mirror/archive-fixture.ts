@@ -18,7 +18,14 @@ import {
   createRomaniaWarDeadSync,
   roWarDeadHook,
 } from '../../src/services/mirror/romania/war-dead.js';
+import {
+  CENSUS_HF_COMMIT,
+  usCensus1940AuxiliaryFiles,
+  usCensus1940Files,
+  usCensus1940Hook,
+} from '../../src/services/mirror/us-census-1940/source.js';
 import { archivalFixture } from './archival-fixtures.js';
+import { buildCensusCatalogMetadataJson, buildCensusCatalogParquet } from './census-fixture.js';
 import { warFixture } from './war-fixtures.js';
 
 const convictHeadings = [
@@ -35,7 +42,7 @@ const convictHeadings = [
   'Remarks',
 ];
 
-const fixtureIdentities = new Map<MirrorFile, Pick<MirrorFile, 'bytes' | 'md5'>>();
+const fixtureIdentities = new Map<MirrorFile, Pick<MirrorFile, 'bytes' | 'md5' | 'sha256'>>();
 
 const headings: Partial<Record<Layout, string[]>> = {
   african_names: [
@@ -137,8 +144,13 @@ export function installFixtureSignatures() {
 
   const originalSources = [...mirrorSources];
   const originalFiles = [...mirrorFiles];
-  const filtered = mirrorFiles.filter((file) => file.source !== 'ro_war_dead');
+  const filtered = mirrorFiles.filter(
+    (file) => file.source !== 'ro_war_dead' && file.source !== 'us_census_1940',
+  );
   filtered.push(romaniaFixtureFile);
+  const deCensusFile = usCensus1940Files.find((file) => file.name === 'de.parquet');
+  const deCensusAux = usCensus1940AuxiliaryFiles.find((file) => file.name === 'de.json');
+  if (deCensusFile) filtered.push({ ...deCensusFile });
   mirrorFiles.splice(0, mirrorFiles.length, ...filtered);
 
   const originalRomaniaHook = getSourceHook('ro_war_dead') ?? roWarDeadHook;
@@ -147,6 +159,15 @@ export function installFixtureSignatures() {
     createSync: ({ files }) => createRomaniaWarDeadSync(files, { minGapMs: 0 }),
   });
 
+  const originalCensusHook = getSourceHook('us_census_1940') ?? usCensus1940Hook;
+  if (deCensusAux) {
+    const auxCopy = { ...deCensusAux };
+    registerSourceHook('us_census_1940', {
+      ...originalCensusHook,
+      auxiliaryFiles: () => [auxCopy],
+    });
+  }
+
   return () => {
     for (const [file, identity] of fixtureIdentities) Object.assign(file, identity);
     fixtureIdentities.clear();
@@ -154,6 +175,7 @@ export function installFixtureSignatures() {
     mirrorSources.splice(0, mirrorSources.length, ...originalSources);
     mirrorFiles.splice(0, mirrorFiles.length, ...originalFiles);
     registerSourceHook('ro_war_dead', originalRomaniaHook);
+    registerSourceHook('us_census_1940', originalCensusHook);
   };
 }
 
@@ -1253,6 +1275,10 @@ function defaultFileBody(file: MirrorFile): string | Buffer {
       return buildRomaniaXls();
     case 'enslaved_org':
       return buildEnslavedFixtureGz();
+    case 'us_census_1940':
+      return buildCensusCatalogParquet();
+    case 'us_census_1940_metadata':
+      return buildCensusCatalogMetadataJson();
     default:
       return csv(file.layout as Layout, [['Fixture', 'Person', '1919']]);
   }
@@ -1291,12 +1317,25 @@ export function fixtureArchive(...ids: string[]) {
       if (file.item.startsWith('https://')) direct.set(publisherFileUrl(file).href, file.name);
       continue;
     }
-    bytes.set(
-      file.name,
-      file.members
-        ? publisherZip(files.filter(({ name }) => name === file.name))
-        : defaultFileBody(file),
-    );
+    const payload = file.members
+      ? publisherZip(files.filter(({ name }) => name === file.name))
+      : defaultFileBody(file);
+    bytes.set(file.name, payload);
+    if (file.layout === 'us_census_1940' || file.layout === 'us_census_1940_metadata') {
+      const buf = Buffer.from(payload);
+      if (!fixtureIdentities.has(file))
+        fixtureIdentities.set(file, { bytes: file.bytes, md5: file.md5, sha256: file.sha256 });
+      Object.assign(
+        file,
+        file.layout === 'us_census_1940'
+          ? { bytes: buf.length, sha256: hash('sha256', buf) }
+          : { bytes: buf.length, md5: hash('md5', buf) },
+      );
+      direct.set(publisherFileUrl(file).href, file.name);
+      if (file.layout === 'us_census_1940') {
+        direct.set(`https://us.aws.cdn.hf.co/fixture/${file.name}`, file.name);
+      }
+    }
   }
   const publisherBases = [
     ...new Set(files.map(({ item }) => item).filter((item) => item.startsWith('https://'))),
@@ -1320,9 +1359,21 @@ export function fixtureArchive(...ids: string[]) {
     if (url.origin !== 'https://archive.org') {
       const name = direct.get(url.href) ?? decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
       const stored = bytes.get(name);
-      if (stored === undefined || !matchesPublisherUrl(url))
+      const isHfCdn = url.hostname === 'us.aws.cdn.hf.co' && direct.has(url.href);
+      if (stored === undefined || (!isHfCdn && !matchesPublisherUrl(url)))
         throw new Error(`Unknown fixture URL: ${url}`);
       const body = Buffer.from(stored);
+      if (url.hostname === 'huggingface.co') {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location: `https://us.aws.cdn.hf.co/fixture/${name}`,
+            'x-repo-commit': CENSUS_HF_COMMIT,
+            'x-linked-size': String(body.length),
+            'x-linked-etag': `"${hash('sha256', body)}"`,
+          },
+        });
+      }
       if (options.method !== 'HEAD') publisherReads.push(name);
       return new Response(options.method === 'HEAD' ? null : body, {
         headers: {

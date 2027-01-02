@@ -24,7 +24,7 @@ const liveCaps = {
   act_marriages: 2000,
   ns_acadian_parish: 1200,
   vic_criminal_trials: 2000,
-  fr_insee_deaths: 1300,
+  fr_insee_deaths: 1000,
   openarchieven: 100,
   va_gravesites: 1200,
   ny_deaths: 1500,
@@ -145,6 +145,7 @@ const mirrorCaps = {
   wa_biographical_index: 1100,
   ie_galway_burials: 1000,
   se_sbl: 100,
+  us_census_1940: 600,
 };
 
 async function limitRows() {
@@ -424,6 +425,7 @@ it('lists one explicit page cap for every record source and the discovery and co
 
 it('keeps find_person kinds and search_records descriptions aligned with current sources', () => {
   const kindsDesc = findPersonTool.input.shape.kinds.description ?? '';
+  expect(kindsDesc).toContain('census (');
   expect(kindsDesc).toContain('other (');
   expect(kindsDesc).not.toContain('plus se_seafarers, african_names, vic_wards, vic_teachers)');
   expect(kindsDesc).toMatch(/hospital|orphanage|tax|emancipation|slavery/iu);

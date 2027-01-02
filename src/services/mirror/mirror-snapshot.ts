@@ -123,6 +123,11 @@ const sourceVersions = new Map<string, number>([
   ['mn_deaths', 2],
   ['vt_deaths', 2],
   ['se_deaths', 2],
+  ['uk_habitual_criminals', 2],
+  ['uk_middlesex_prisoners', 2],
+  ['wa_biographical_index', 2],
+  ['fi_war_victims_1914_1922', 2],
+  ['us_ww2_pows', 2],
 ]);
 
 /** Build-projection version for one mirror source (defaults to `1`, matching 0.4.2 manifests). */
@@ -137,8 +142,8 @@ export function registerSourceVersion(id: string, version: number): void {
 
 /**
  * Exclusive build-time event-year privacy cutoff (`year < cutoff`) for a protected mirror source
- * under `withholdLiving: true`, derived from `historicalCutoffYear(kind) + 1` (`1942` for marriages
- * and divorces, `1926` for births and other protected sources in 2026). Returns `undefined` when
+ * under `withholdLiving: true`, derived from `historicalCutoffYear(kind) + 1` (`1943` for marriages
+ * and divorces, `1927` for births and other protected sources in 2027). Returns `undefined` when
  * `withholdLiving` is false or the source is not row-gated by event year.
  */
 export function sourceMirrorCutoff(
@@ -152,7 +157,7 @@ export function sourceMirrorCutoff(
   return historicalCutoffYear(descriptor.kind, now) + 1;
 }
 
-/** Inclusive decedent birth-year cutoff (`current_utc_year - 85`, `1941` in 2026) for `mn_deaths` parents. */
+/** Inclusive decedent birth-year cutoff (`current_utc_year - 85`, `1942` in 2027) for `mn_deaths` parents. */
 export function parentCutoffYear(now = new Date()): number {
   return now.getUTCFullYear() - 85;
 }
@@ -176,16 +181,27 @@ export function builtSourceYearTo(manifest: Snapshot, sourceId: string): number 
 }
 
 const generationSchema = z.string().regex(/^generation-[0-9a-f-]{36}$/);
-const fileSchema = z.object({
-  source: z.string(),
-  item: z.string(),
-  date: z.iso.date(),
-  name: z.string(),
-  bytes: z.number().int().positive(),
-  md5: z.string().regex(/^[0-9a-f]{32}$/),
-  layout: z.string(),
-  page: z.url().optional(),
-});
+const fileSchema = z
+  .object({
+    source: z.string(),
+    item: z.string(),
+    date: z.iso.date(),
+    name: z.string(),
+    bytes: z.number().int().positive(),
+    md5: z
+      .string()
+      .regex(/^[0-9a-f]{32}$/)
+      .optional(),
+    sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    layout: z.string(),
+    page: z.url().optional(),
+  })
+  .refine((value) => value.md5 !== undefined || value.sha256 !== undefined, {
+    message: 'Mirror file manifest entry requires md5 or sha256.',
+  });
 
 const sourceSnapshotSchema = z.object({
   storage: generationSchema,

@@ -46,6 +46,7 @@ const estimatedBirthSources = new Set([
   'uk_middlesex_prisoners',
   'uk_middlesex_criminal_registers',
   'uk_old_bailey_judges_reports',
+  'us_census_1940',
 ]);
 
 /** Readiness, publication date, and inclusive built privacy cutoff for the active generation. */

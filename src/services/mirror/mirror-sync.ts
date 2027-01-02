@@ -46,8 +46,16 @@ export async function verifySourceFiles(
       for (const same of Map.groupBy(group, (file) => file.name).values()) {
         const [first] = same;
         if (!first) continue;
-        const { bytes, date, md5 } = await verifyPublisherFile(first, signal, options);
-        for (const file of same) resolved.set(file, { ...file, bytes, date, md5 });
+        const { bytes, date, md5, sha256 } = await verifyPublisherFile(first, signal, options);
+        for (const file of same) {
+          resolved.set(file, {
+            ...file,
+            bytes,
+            date,
+            ...(md5 !== undefined && { md5 }),
+            ...(sha256 !== undefined && { sha256 }),
+          });
+        }
       }
       continue;
     }
@@ -68,11 +76,42 @@ export async function verifySourceFiles(
   });
 }
 
+export interface SyncCursor {
+  accepted: number;
+  file: number;
+  ordinal: number;
+}
+
 const cursorSchema = z.object({
   file: z.number().int().min(0),
   ordinal: z.number().int().min(0),
   accepted: z.number().int().min(0),
 });
+
+/** Parse and validate a mirror sync cursor JSON string. */
+export function parseSyncCursor(raw: string): SyncCursor {
+  return cursorSchema.parse(JSON.parse(raw));
+}
+
+/** Validate and return the initial sync resume cursor and verified per-file stats. */
+export function initSyncResume(
+  cursor: string | undefined,
+  checkpoint: string | undefined,
+  fileCount: number,
+): { earlier: FileStats[]; resume: SyncCursor } {
+  const resume: SyncCursor =
+    cursor === undefined ? { file: 0, ordinal: 0, accepted: 0 } : parseSyncCursor(cursor);
+  const earlier = verifiedFileStats(checkpoint);
+  if (
+    resume.file !== earlier.length ||
+    resume.file > fileCount ||
+    resume.accepted > resume.ordinal ||
+    (resume.file === fileCount && resume.ordinal !== 0)
+  ) {
+    throw new SourceIdentityError('Mirror resume position exceeds the reviewed source files.');
+  }
+  return { earlier, resume };
+}
 
 const fileStatsSchema = z.object({
   input: z.number().int().nonnegative(),
@@ -155,26 +194,39 @@ export function openSourceFile(
     : openArchiveFile(file, signal, attempt);
 }
 
-/** Pass a download through, failing at its end unless the size and digest are the verified ones. */
+/** Pass a download through, failing at its end unless the size and digest(s) are the verified ones. */
 export async function* checkedBytes(
   file: MirrorFile,
   chunks: AsyncIterable<Uint8Array>,
 ): AsyncGenerator<Uint8Array> {
-  const hash = createHash('md5');
+  const wantMd5 = file.md5?.toLowerCase();
+  const wantSha256 = file.sha256?.toLowerCase();
+  if (!wantMd5 && !wantSha256) {
+    throw new SourceIdentityError(`Mirror file ${file.name} declares no digest.`);
+  }
+  const md5Hash = wantMd5 ? createHash('md5') : undefined;
+  const sha256Hash = wantSha256 ? createHash('sha256') : undefined;
   let bytes = 0;
   for await (const chunk of chunks) {
     bytes += chunk.length;
     if (bytes > file.bytes)
       throw new SourceIdentityError(`Download exceeds reviewed size for ${file.name}.`);
-    hash.update(chunk);
+    md5Hash?.update(chunk);
+    sha256Hash?.update(chunk);
     yield chunk;
   }
-  if (bytes !== file.bytes || hash.digest('hex') !== file.md5) throw mismatch(file);
+  if (
+    bytes !== file.bytes ||
+    (wantMd5 !== undefined && md5Hash?.digest('hex') !== wantMd5) ||
+    (wantSha256 !== undefined && sha256Hash?.digest('hex') !== wantSha256)
+  ) {
+    throw mismatch(file);
+  }
 }
 
 /**
  * Buffer a verified file into a single pre-allocated `Buffer.allocUnsafe(file.bytes)` (halving peak
- * RAM vs `Buffer.concat` on large zip archives) while enforcing exact size and MD5.
+ * RAM vs `Buffer.concat` on large downloads) while enforcing exact size and declared digest(s).
  */
 export async function bufferCheckedFile(
   file: MirrorFile,
@@ -212,7 +264,7 @@ async function* filePages(
   file: MirrorFile,
   fileIndex: number,
   kind: string,
-  resume: z.infer<typeof cursorSchema>,
+  resume: SyncCursor,
   earlier: FileStats[],
   signal: AbortSignal,
   attempt: number,
@@ -280,19 +332,7 @@ export function mirrorSync(
   options?: MirrorSyncOptions,
 ): SyncGenerator {
   return async function* ({ cursor, checkpoint, signal }) {
-    let resume =
-      cursor === undefined
-        ? { file: 0, ordinal: 0, accepted: 0 }
-        : cursorSchema.parse(JSON.parse(cursor));
-    let earlier = verifiedFileStats(checkpoint);
-    if (
-      resume.file !== earlier.length ||
-      resume.file > files.length ||
-      resume.accepted > resume.ordinal ||
-      (resume.file === files.length && resume.ordinal !== 0)
-    ) {
-      throw new SourceIdentityError('Mirror resume position exceeds the reviewed source files.');
-    }
+    let { resume, earlier } = initSyncResume(cursor, checkpoint, files.length);
     if (resume.file < files.length && options?.prepare) {
       await options.prepare(signal);
     }
@@ -317,7 +357,7 @@ export function mirrorSync(
             options,
           )) {
             yield page;
-            if (page.cursor) resume = cursorSchema.parse(JSON.parse(page.cursor));
+            if (page.cursor) resume = parseSyncCursor(page.cursor);
             if (page.checkpoint) earlier = verifiedFileStats(page.checkpoint);
           }
           break;

@@ -162,7 +162,8 @@ function sameFiles(
         prior?.item === file.item &&
         prior.name === file.name &&
         prior.date === file.date &&
-        (!compareBytes || (prior.md5 === file.md5 && prior.bytes === file.bytes)) &&
+        (!compareBytes ||
+          (prior.md5 === file.md5 && prior.sha256 === file.sha256 && prior.bytes === file.bytes)) &&
         prior.layout === file.layout
       );
     })

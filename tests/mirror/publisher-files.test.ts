@@ -1,22 +1,37 @@
 /** @fileoverview Files read from a publisher's own site: current identity, zip members and resume. */
 import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   readExactBuffer,
   request,
   SourceIdentityError,
 } from '../../src/services/mirror/download.js';
-import type { MirrorFile } from '../../src/services/mirror/mirror-sources.js';
-import { mirrorSync, verifySourceFiles } from '../../src/services/mirror/mirror-sync.js';
 import {
+  policyVersion,
+  publishJson,
+  readSnapshot,
+  schemaVersion,
+} from '../../src/services/mirror/mirror-snapshot.js';
+import type { MirrorFile } from '../../src/services/mirror/mirror-sources.js';
+import {
+  checkedBytes,
+  mirrorSync,
+  verifySourceFiles,
+} from '../../src/services/mirror/mirror-sync.js';
+import {
+  isHuggingFaceResolveUrl,
   isPinnedWaybackUrl,
   openPublisherFile,
   parseContentMd5,
+  parseLinkedSha256,
   publisherFileUrl,
   verifyPublisherFile,
 } from '../../src/services/mirror/publisher-files.js';
 import { installFixtureSignatures, swedishCsv, zip } from './archive-fixture.js';
-import { collectBytes } from './stream-helpers.js';
+import { collectBytes, failingStream, partialResponse } from './stream-helpers.js';
 
 let restoreSignatures: () => unknown;
 const signal = () => new AbortController().signal;
@@ -689,4 +704,295 @@ it('preserves SourceIdentityError when response.body.cancel() rejects on non-ide
     ),
   );
   await expect(verifyPublisherFile(file, signal())).rejects.toThrow(SourceIdentityError);
+});
+
+it('keeps an unchanged S3-style multipart file on HEAD without Content-MD5 or GET', async () => {
+  const s3File: MirrorFile = {
+    source: 'se_soldiers',
+    item: 'https://bucket.s3.us-east-2.amazonaws.com/metadata/json/',
+    name: 'al.json',
+    date: '2021-03-17',
+    bytes: archive.length,
+    md5: md5(archive),
+    layout: 'se_soldier',
+  };
+  const requests = serve(archive, {
+    'last-modified': 'Wed, 17 Mar 2021 21:25:00 GMT',
+    etag: '"6193f73811ee1a4bfab14dee144787fe-2"',
+  });
+  expect(await verifyPublisherFile(s3File, signal())).toEqual(s3File);
+  expect(requests).toEqual([
+    'HEAD https://bucket.s3.us-east-2.amazonaws.com/metadata/json/al.json',
+  ]);
+});
+
+const sha256 = (body: Uint8Array) => createHash('sha256').update(body).digest('hex');
+
+it('verifies Hugging Face commit-pinned resolve URLs via HEAD 302 X-Linked-Size and X-Linked-ETag without GET (#166)', async () => {
+  const commit = '434801100e6a77369f44a8c981a488fb9977cdd1';
+  const hfFile: MirrorFile = {
+    source: 'us_census_1940',
+    item: `https://huggingface.co/datasets/trans-co/us-census/resolve/${commit}/1940/people/`,
+    page: 'https://huggingface.co/datasets/trans-co/us-census',
+    name: 'de.parquet',
+    date: '2027-01-02',
+    bytes: archive.length,
+    sha256: sha256(archive),
+    layout: 'us_census_1940',
+  };
+  const resolveUrl = publisherFileUrl(hfFile).href;
+  const cdnUrl = 'https://us.aws.cdn.hf.co/xet-bridge-us/abc123/de.parquet?Expires=9999999999';
+  expect(isHuggingFaceResolveUrl(resolveUrl)).toBe(true);
+  expect(isHuggingFaceResolveUrl('https://huggingface.co/datasets/trans-co/us-census')).toBe(false);
+  expect(parseLinkedSha256(`"${hfFile.sha256}"`)).toBe(hfFile.sha256);
+  expect(parseLinkedSha256('not-a-sha256')).toBeUndefined();
+
+  const calls: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: URL | string, init?: RequestInit) => {
+      const url = input instanceof URL ? input : new URL(input);
+      const method = init?.method ?? 'GET';
+      calls.push(`${method} ${url.hostname}`);
+      if (url.hostname === 'huggingface.co') {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location: cdnUrl,
+            'x-repo-commit': commit,
+            'x-linked-size': String(archive.length),
+            'x-linked-etag': `"${hfFile.sha256}"`,
+          },
+        });
+      }
+      if (url.hostname === 'us.aws.cdn.hf.co') {
+        return new Response(archive, {
+          status: 200,
+          headers: { 'content-length': String(archive.length) },
+        });
+      }
+      return new Response(null, { status: 404 });
+    }),
+  );
+
+  // HEAD verifies without following 302 or downloading body!
+  expect(await verifySourceFiles([hfFile], signal())).toEqual([hfFile]);
+  expect(calls).toEqual(['HEAD huggingface.co']);
+
+  // GET follows allowlisted huggingface.co -> *.hf.co redirect and checks SHA-256!
+  calls.length = 0;
+  const downloaded = await collectBytes(
+    checkedBytes(hfFile, await openPublisherFile(hfFile, signal())),
+  );
+  expect(downloaded.equals(archive)).toBe(true);
+  expect(calls).toEqual(['GET huggingface.co', 'GET us.aws.cdn.hf.co']);
+});
+
+it.each([
+  [
+    'non-hf.co redirect',
+    'https://evil.example/de.parquet',
+    '434801100e6a77369f44a8c981a488fb9977cdd1',
+    archive.length,
+    sha256(archive),
+  ],
+  [
+    'spoofed suffix host',
+    'https://evil-hf.co/de.parquet',
+    '434801100e6a77369f44a8c981a488fb9977cdd1',
+    archive.length,
+    sha256(archive),
+  ],
+  [
+    'insecure http redirect',
+    'http://us.aws.cdn.hf.co/de.parquet',
+    '434801100e6a77369f44a8c981a488fb9977cdd1',
+    archive.length,
+    sha256(archive),
+  ],
+  [
+    'wrong x-repo-commit',
+    'https://us.aws.cdn.hf.co/de.parquet',
+    '0000000000000000000000000000000000000000',
+    archive.length,
+    sha256(archive),
+  ],
+  [
+    'wrong x-linked-size',
+    'https://us.aws.cdn.hf.co/de.parquet',
+    '434801100e6a77369f44a8c981a488fb9977cdd1',
+    archive.length + 1,
+    sha256(archive),
+  ],
+  [
+    'wrong x-linked-etag',
+    'https://us.aws.cdn.hf.co/de.parquet',
+    '434801100e6a77369f44a8c981a488fb9977cdd1',
+    archive.length,
+    '0'.repeat(64),
+  ],
+])(
+  'rejects invalid Hugging Face HEAD metadata (%s) (#166)',
+  async (_label, location, commitHeader, size, etag) => {
+    const commit = '434801100e6a77369f44a8c981a488fb9977cdd1';
+    const hfFile: MirrorFile = {
+      source: 'us_census_1940',
+      item: `https://huggingface.co/datasets/trans-co/us-census/resolve/${commit}/1940/people/`,
+      name: 'de.parquet',
+      date: '2027-01-02',
+      bytes: archive.length,
+      sha256: sha256(archive),
+      layout: 'us_census_1940',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Response(null, {
+            status: 302,
+            headers: {
+              location,
+              'x-repo-commit': commitHeader,
+              'x-linked-size': String(size),
+              'x-linked-etag': `"${etag}"`,
+            },
+          }),
+      ),
+    );
+    await expect(verifyPublisherFile(hfFile, signal())).rejects.toThrow(SourceIdentityError);
+  },
+);
+
+it('resumes Hugging Face CDN downloads via Range after a mid-stream disconnect (#166)', async () => {
+  vi.useFakeTimers();
+  const commit = '434801100e6a77369f44a8c981a488fb9977cdd1';
+  const hfFile: MirrorFile = {
+    source: 'us_census_1940',
+    item: `https://huggingface.co/datasets/trans-co/us-census/resolve/${commit}/1940/people/`,
+    name: 'de.parquet',
+    date: '2027-01-02',
+    bytes: archive.length,
+    sha256: sha256(archive),
+    layout: 'us_census_1940',
+  };
+  const cut = Math.floor(archive.length / 2);
+  const ranges: Array<string | null> = [];
+  let cdnHits = 0;
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: URL | string, init?: RequestInit) => {
+      const url = input instanceof URL ? input : new URL(input);
+      if (url.hostname === 'huggingface.co') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://us.aws.cdn.hf.co/xet-bridge-us/de.parquet' },
+        });
+      }
+      if (url.hostname !== 'us.aws.cdn.hf.co') return new Response(null, { status: 404 });
+      const range = new Headers(init?.headers).get('range');
+      ranges.push(range);
+      cdnHits++;
+      if (cdnHits === 1) {
+        return new Response(failingStream(archive.subarray(0, cut)), {
+          status: 200,
+          headers: { 'content-length': String(archive.length) },
+        });
+      }
+      return partialResponse(archive, cut);
+    }),
+  );
+
+  const pending = collectBytes(checkedBytes(hfFile, await openPublisherFile(hfFile, signal())));
+  await vi.advanceTimersByTimeAsync(1_000);
+  const body = await pending;
+  expect(body.equals(archive)).toBe(true);
+  expect(ranges).toEqual([null, `bytes=${cut}-`]);
+});
+
+it('accepts both v0.7.1 md5-only manifests and sha256-only manifests in readSnapshot while rejecting digest-less files (#166)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'genealogy-snapshot-sha256-'));
+  try {
+    const gen = 'generation-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const genDir = join(root, gen);
+    await mkdir(genDir, { recursive: true });
+    await publishJson(join(genDir, 'va_birls.sqlite'), {});
+    await publishJson(join(genDir, 'us_census_1940.sqlite'), {});
+    await publishJson(join(root, 'active.json'), gen);
+
+    await publishJson(join(genDir, 'manifest.json'), {
+      version: schemaVersion,
+      policyVersion,
+      withholdLiving: false,
+      publishedAt: '2027-01-02T00:00:00.000Z',
+      sources: {
+        va_birls: {
+          storage: gen,
+          total: 1,
+          asOf: '2024-12-24',
+          files: [
+            {
+              source: 'va_birls',
+              item: 'BIRLS_database',
+              date: '2024-12-24',
+              name: 'legacy.csv',
+              bytes: 100,
+              md5: 'a'.repeat(32),
+              layout: 'birls_main',
+            },
+          ],
+          fileCounts: [{ input: 1, accepted: 1, excluded: 0 }],
+        },
+        us_census_1940: {
+          storage: gen,
+          total: 1,
+          asOf: '2027-01-02',
+          files: [
+            {
+              source: 'us_census_1940',
+              item: 'https://huggingface.co/datasets/trans-co/us-census/resolve/434801100e6a77369f44a8c981a488fb9977cdd1/1940/people/',
+              date: '2027-01-02',
+              name: 'de.parquet',
+              bytes: 100,
+              sha256: 'b'.repeat(64),
+              layout: 'us_census_1940',
+            },
+          ],
+          fileCounts: [{ input: 1, accepted: 1, excluded: 0 }],
+        },
+      },
+    });
+    const loaded = readSnapshot(root, false);
+    expect(loaded?.manifest.sources.va_birls?.files[0]?.md5).toBe('a'.repeat(32));
+    expect(loaded?.manifest.sources.us_census_1940?.files[0]?.sha256).toBe('b'.repeat(64));
+
+    // A manifest entry with neither md5 nor sha256 must be rejected.
+    await publishJson(join(genDir, 'manifest.json'), {
+      version: schemaVersion,
+      policyVersion,
+      withholdLiving: false,
+      publishedAt: '2027-01-02T00:00:00.000Z',
+      sources: {
+        us_census_1940: {
+          storage: gen,
+          total: 1,
+          asOf: '2027-01-02',
+          files: [
+            {
+              source: 'us_census_1940',
+              item: 'https://huggingface.co/datasets/trans-co/us-census/resolve/434801100e6a77369f44a8c981a488fb9977cdd1/1940/people/',
+              date: '2027-01-02',
+              name: 'de.parquet',
+              bytes: 100,
+              layout: 'us_census_1940',
+            },
+          ],
+          fileCounts: [{ input: 1, accepted: 1, excluded: 0 }],
+        },
+      },
+    });
+    expect(readSnapshot(root, false)).toBeUndefined();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

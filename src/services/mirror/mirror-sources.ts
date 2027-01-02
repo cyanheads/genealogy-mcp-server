@@ -35,6 +35,7 @@ import {
   vastraHaradLayoutSignature,
   vastraHaradSource,
 } from './sweden/vastra-harad.js';
+import { usCensus1940Files, usCensus1940Source } from './us-census-1940/source.js';
 import { usSsdiFiles, usSsdiSource } from './us-ssdi/source.js';
 
 export { isPublisherItem };
@@ -89,6 +90,8 @@ export type MirrorLayout =
   | Layout
   | 'enslaved_org'
   | 'us_ssdi'
+  | 'us_census_1940'
+  | 'us_census_1940_metadata'
   | 'nara_irish'
   | 'nara_irish_manifest'
   | 'nara_irish_country'
@@ -109,12 +112,15 @@ export interface MirrorFile {
   /** Internet Archive item, or the `https://` folder on the publisher's own site that holds the file. */
   item: string;
   layout: MirrorLayout;
-  md5: string;
+  /** 32-character lowercase hex MD5 digest (optional when `sha256` is supplied). */
+  md5?: string | undefined;
   /** Members of a zip archive to read, in order. Each starts with the layout's reviewed header. */
   members?: readonly string[];
   name: string;
   /** The publisher's page about the data, when the folder in `item` can't be opened. */
   page?: string;
+  /** 64-character lowercase hex SHA-256 digest (used by Hugging Face LFS and SHA-256 publishers). */
+  sha256?: string | undefined;
   source: string;
   startYear?: number;
 }
@@ -641,6 +647,7 @@ export const mirrorFiles: MirrorFile[] = [
   ...warCardFiles,
   ...finnishFiles,
   ...archiveFiles,
+  ...usCensus1940Files,
 ];
 
 /** Additional releases of the same sets, gated by their first potentially eligible year. */
@@ -1247,4 +1254,5 @@ export const mirrorSources: SourceDescriptor[] = [
   ...warCardSources,
   ...finnishSources,
   ...archiveSources,
+  usCensus1940Source,
 ];

@@ -4,6 +4,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { findPersonTool } from '../../src/mcp-server/tools/definitions/find-person.tool.js';
 import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
+import { matchRecordsTool } from '../../src/mcp-server/tools/definitions/match-records.tool.js';
 import { searchProfilesTool } from '../../src/mcp-server/tools/definitions/search-profiles.tool.js';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
 import { recordSource, recordSources } from '../../src/services/genealogy/search-records.js';
@@ -1370,5 +1371,119 @@ it('degrades WikiTree 45-second deadline and mirror_timeout cleanly while propag
   expect(cancelled).toMatchObject({
     isError: true,
     structuredContent: { error: { code: JsonRpcErrorCode.RequestCancelled } },
+  });
+});
+
+it('keeps existing non-census sources in their established other group', () => {
+  for (const id of [
+    'openarchieven',
+    'ct_library_index',
+    'se_seafarers',
+    'african_names',
+    'enslaved_org',
+    'us_wra_internees',
+  ]) {
+    expect(recordSource(id).group, id).toBe('other');
+  }
+  expect(recordSource('us_census_1940').group).toBe('census');
+});
+
+it('selects us_census_1940 with kinds=["census"] and skips it pre-I/O when life years exclude 1940 (#166)', async () => {
+  vi.stubEnv('GENEALOGY_MIRROR_ENABLED', 'true');
+  const lookup = vi.spyOn(mirror, 'searchMirror').mockImplementation(async (query) => ({
+    ...query,
+    total: 0,
+    has_more: false,
+    records: [],
+  }));
+  const fetch = mockFetch(() => new Response(null, { status: 404 }));
+
+  // kinds: ['census'] selects ONLY us_census_1940 and applies birth_year ± 2 + year 1940!
+  const active = await runToolContract(findPersonTool, {
+    first_name: 'Tilden',
+    last_name: 'Hughes',
+    birth_year: 1902,
+    death_year: 1980,
+    kinds: ['census'],
+    limit: 20,
+  });
+  expectParity(active);
+  const activeData = findPersonTool.output.parse(active.structuredContent);
+  expect(activeData.profiles).toEqual({
+    source: 'wikitree',
+    status: 'skipped',
+    reason: 'excluded_by_filter',
+  });
+  expect(activeData.records.map((r) => r.source)).toEqual(['us_census_1940']);
+  expect(activeData.records[0]).toMatchObject({
+    source: 'us_census_1940',
+    status: 'ok',
+    applied_filters: {
+      source: 'us_census_1940',
+      year_from: 1940,
+      year_to: 1940,
+      birth_year_from: 1900,
+      birth_year_to: 1904,
+      limit: 20,
+    },
+  });
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(fetch).not.toHaveBeenCalled();
+
+  // death_year < 1938 skips us_census_1940 pre-I/O with zero mirror calls!
+  lookup.mockClear();
+  const diedBefore = await runToolContract(findPersonTool, {
+    last_name: 'Hughes',
+    death_year: 1937,
+    kinds: ['census'],
+  });
+  expectParity(diedBefore);
+  expect(findPersonTool.output.parse(diedBefore.structuredContent).records).toEqual([
+    { source: 'us_census_1940', status: 'skipped', reason: 'years_outside_coverage' },
+  ]);
+  expect(lookup).not.toHaveBeenCalled();
+
+  // birth_year > 1942 skips us_census_1940 pre-I/O with zero mirror calls!
+  const bornAfter = await runToolContract(findPersonTool, {
+    last_name: 'Hughes',
+    birth_year: 1943,
+    kinds: ['census'],
+  });
+  expectParity(bornAfter);
+  expect(findPersonTool.output.parse(bornAfter.structuredContent).records).toEqual([
+    { source: 'us_census_1940', status: 'skipped', reason: 'years_outside_coverage' },
+  ]);
+  expect(lookup).not.toHaveBeenCalled();
+
+  // genealogy_match_records accepts kinds: ['census'] and routes to us_census_1940 cleanly.
+  const matched = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Tilden', last_name: 'Hughes', birth_date: '1902', death_date: '1980' },
+    country: 'US',
+    kinds: ['census'],
+  });
+  expectParity(matched);
+  expect(matchRecordsTool.output.parse(matched.structuredContent).sources).toEqual([
+    expect.objectContaining({ source: 'us_census_1940', status: 'ok' }),
+  ]);
+
+  // topic=sources reports group='census' for us_census_1940.
+  const ref = await runToolContract(listReferenceTool, {
+    topic: 'sources',
+    filter: 'us_census_1940',
+  });
+  expectParity(ref);
+  expect(ref.structuredContent).toMatchObject({
+    data: [
+      expect.objectContaining({
+        id: 'us_census_1940',
+        kind: 'census',
+        group: 'census',
+        year_from: 1940,
+        year_to: 1940,
+        searchable_year_from: 1940,
+        searchable_year_to: 1940,
+        access: 'mirror',
+      }),
+    ],
   });
 });

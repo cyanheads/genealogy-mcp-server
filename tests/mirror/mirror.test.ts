@@ -90,7 +90,7 @@ it.each([
 it('publishes all stores and applies FTS, policy, exact count and stable pagination before formatting', async () => {
   const archive = fixtureArchive();
   const manifest = await buildMirror('refresh', signal());
-  expect(Object.keys(manifest.sources)).toHaveLength(54);
+  expect(Object.keys(manifest.sources)).toHaveLength(55);
   expect(manifest.sources.us_army_enlistments).toMatchObject({
     cutoff: 1926,
     fileCounts: [{ input: 8, accepted: 3, excluded: 5 }],

@@ -32,6 +32,7 @@ import {
   ostersundPrisonHook,
 } from './sweden/ostersund-prison.js';
 import { vastraHaradHook } from './sweden/vastra-harad.js';
+import { usCensus1940Hook } from './us-census-1940/source.js';
 import { usSsdiHook } from './us-ssdi/source.js';
 
 let registered = false;
@@ -70,6 +71,7 @@ export function ensureMirrorSourcesRegistered(): void {
   for (const [id, hook] of capeColonyHooks) registerSourceHook(id, hook);
   registerSourceHook('enslaved_org', enslavedHook);
   registerSourceHook('us_ssdi', usSsdiHook);
+  registerSourceHook('us_census_1940', usCensus1940Hook);
 
   // CSV row readers (`allowedColumns` and `projectRow`).
   registerRowReader('de_ww1_casualties', deWw1Reader);
@@ -91,9 +93,10 @@ export function ensureMirrorSourcesRegistered(): void {
   registerCsvDialect('nara_village', naraCsvDialect);
   registerCsvDialect(nyDeathSource.id, nyDeathDialect);
 
-  // Build-time privacy cutoff (enslaved_org keeps `historical: false` like se_seafarers).
+  // Build-time privacy cutoff (enslaved_org and us_census_1940 keep `historical: false` like se_seafarers).
   registerProtectedSource('enslaved_org');
   registerProtectedSource(armySource.id);
+  registerProtectedSource('us_census_1940');
 
   // Sources indexing multiple distinct places per row (comma-split place matching).
   registerSeveralPlaces('de_ww1_casualties');

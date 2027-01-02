@@ -24,6 +24,7 @@ export interface RoWarDeadFile extends Omit<MirrorFile, 'layout'> {
   layoutSignature: string;
   /** Human-readable cemetery, camp, or campaign name emitted as `details.list`. */
   list: string;
+  md5: string;
   schema: RoWarDeadSchemaKind;
   /** Exact Excel worksheet name holding the table. */
   sheetName: string;

@@ -12,13 +12,19 @@ import {
   type SyncPage,
   sqliteMirrorStore,
 } from '@cyanheads/mcp-ts-core/mirror';
-import { z } from 'zod';
 import { expandLatin } from '../../genealogy/name-folding.js';
 import type { RecordQuery } from '../../genealogy/records.js';
 import { retryPause, SourceIdentityError } from '../download.js';
 import type { MirrorQuery } from '../mirror-query-worker.js';
 import type { MirrorFile } from '../mirror-sources.js';
-import { formatFileCheckpoint, openSourceFile, verifiedFileStats } from '../mirror-sync.js';
+import {
+  formatFileCheckpoint,
+  initSyncResume,
+  openSourceFile,
+  parseSyncCursor,
+  type SyncCursor,
+  verifiedFileStats,
+} from '../mirror-sync.js';
 import { isPublisherItem } from '../publisher-files.js';
 import { readFixedLines, streamSingleZipMember } from '../zip-member.js';
 import { parseSsdiLine, SSDI_LINE_BYTES } from './parse-line.js';
@@ -164,18 +170,12 @@ export function buildSsdiQuery(input: RecordQuery, dbPath: string): MirrorQuery 
   };
 }
 
-const cursorSchema = z.object({
-  file: z.number().int().min(0),
-  ordinal: z.number().int().min(0),
-  accepted: z.number().int().min(0),
-});
-
 const batchSize = 5_000;
 
 async function* streamSsdiFilePages(
   file: MirrorFile,
   fileIndex: number,
-  resume: z.infer<typeof cursorSchema>,
+  resume: SyncCursor,
   earlier: ReturnType<typeof verifiedFileStats>,
   signal: AbortSignal,
   attempt: number,
@@ -183,6 +183,9 @@ async function* streamSsdiFilePages(
   const memberName = file.members?.[0];
   if (!memberName || file.members?.length !== 1) {
     throw new SourceIdentityError(`US SSDI archive ${file.name} must declare exactly one member.`);
+  }
+  if (!file.md5) {
+    throw new SourceIdentityError(`US SSDI archive ${file.name} is missing its MD5 digest.`);
   }
   const chunks = await openSourceFile(file, signal, attempt);
   const expectedCrc32 = usSsdiReviewedCrc32.get(`${file.name}:${file.md5.toLowerCase()}`);
@@ -236,19 +239,7 @@ async function* streamSsdiFilePages(
  */
 export function createSsdiSync(files: readonly MirrorFile[]): SyncGenerator {
   return async function* ({ cursor, checkpoint, signal }) {
-    let resume =
-      cursor === undefined
-        ? { file: 0, ordinal: 0, accepted: 0 }
-        : cursorSchema.parse(JSON.parse(cursor));
-    let earlier = verifiedFileStats(checkpoint);
-    if (
-      resume.file !== earlier.length ||
-      resume.file > files.length ||
-      resume.accepted > resume.ordinal ||
-      (resume.file === files.length && resume.ordinal !== 0)
-    ) {
-      throw new SourceIdentityError('Mirror resume position exceeds the reviewed source files.');
-    }
+    let { resume, earlier } = initSyncResume(cursor, checkpoint, files.length);
     for (const [index, file] of files.entries()) {
       signal.throwIfAborted();
       if (index < resume.file) continue;
@@ -268,7 +259,7 @@ export function createSsdiSync(files: readonly MirrorFile[]): SyncGenerator {
             attempt,
           )) {
             yield page;
-            if (page.cursor) resume = cursorSchema.parse(JSON.parse(page.cursor));
+            if (page.cursor) resume = parseSyncCursor(page.cursor);
             if (page.checkpoint) earlier = verifiedFileStats(page.checkpoint);
           }
           break;

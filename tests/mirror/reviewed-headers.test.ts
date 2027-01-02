@@ -429,7 +429,7 @@ it('wires all 19 Wave 3 mirror sources, bound layoutSignatures, readers, dialect
     'us_ssdi',
   ] as const;
 
-  expect(mirrorSources).toHaveLength(54);
+  expect(mirrorSources).toHaveLength(55);
   for (const id of wave3Ids) {
     expect(
       mirrorSources.some((s) => s.id === id),
@@ -510,11 +510,13 @@ it('wires all 19 Wave 3 mirror sources, bound layoutSignatures, readers, dialect
     'za_cape_runaways',
     'enslaved_org',
     'us_ssdi',
+    'us_census_1940',
   ]) {
     expect(snapshotMod.getSourceHook(hooked), hooked).toBeDefined();
   }
   expect(projectMod.protectedSource('enslaved_org')).toBe(true);
   expect(projectMod.protectedSource('us_army_enlistments')).toBe(true);
+  expect(projectMod.protectedSource('us_census_1940')).toBe(true);
   expect(projectMod.allowedColumns('za_cape_opgaaf').has('chdr_id')).toBe(true);
   expect(projectMod.allowedColumns('de_ww1_casualties').has('Reg. o.ä.')).toBe(true);
   expect(snapshotMod.hasSeveralPlaces('ro_war_dead')).toBe(true);
