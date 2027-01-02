@@ -29,7 +29,7 @@
 
 ## Overview
 
-Find a person across WikiTree's shared tree and 111 public record sources in one call, trace their family, and compare profiles against documentary evidence. The sources hold births, marriages, divorces, deaths, burials, wills, probate, tax returns, directories, military service, war casualties, trials, prison and hospital registers, immigration, and records of enslaved and freed people, from the United States, Canada, Australia, the United Kingdom, Ireland, Sweden, Finland, France, the Netherlands, Belgium, Germany, Spain, Romania, South Africa, West Africa, and the Caribbean. Transcribed archive pages can be searched and read in full. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above.
+Find a person across WikiTree's shared tree and 112 public record sources in one call, trace their family, and compare profiles against documentary evidence. The sources hold births, marriages, divorces, deaths, burials, census schedules, wills, probate, tax returns, directories, military service, war casualties, trials, prison and hospital registers, immigration, and records of enslaved and freed people, from the United States, Canada, Australia, the United Kingdom, Ireland, Sweden, Finland, France, the Netherlands, Belgium, Germany, Spain, Romania, South Africa, West Africa, and the Caribbean. Transcribed archive pages can be searched and read in full. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above.
 
 ### Tools
 
@@ -40,7 +40,7 @@ Find a person across WikiTree's shared tree and 111 public record sources in one
 | `genealogy_get_profiles` | Read up to 100 WikiTree profiles, with optional biographies, categories, photos and document scans |
 | `genealogy_get_relatives` | Walk a profile's ancestors or descendants, or read its immediate family and marriages |
 | `genealogy_find_common_ancestors` | Find shared ancestors, kinship relationships, and pedigree collapse of two WikiTree profiles, nearest first |
-| `genealogy_search_records` | Search one of 111 record sources by name, event years, place, ship, or manifest/voyage ID |
+| `genealogy_search_records` | Search one of 112 record sources by name, event years, place, ship, or manifest/voyage ID |
 | `genealogy_get_record` | Read an Open Archives record, Swedish register entry, or mirrored Swedish court case with its citation, events, relationships, and pages of people and scan links |
 | `genealogy_search_transcriptions` | Search the text of transcribed Open Archives pages |
 | `genealogy_get_transcription` | Read a transcribed page in full with its archive and any available inventory reference |
@@ -55,7 +55,7 @@ Find a person across WikiTree's shared tree and 111 public record sources in one
 | Worldwide | WikiTree's shared family tree | — |
 | Netherlands, Belgium, France, Suriname | Open Archives: archival records and transcribed pages | — |
 | Americas, Africa, and Europe | Enslaved.org (42 historical datasets of enslaved people, enslavers, officials, and free people of color); SlaveVoyages African Names database of people freed from slave ships | 1508–1957 |
-| United States | Births, marriages, divorces, and deaths from New York, Connecticut, New Jersey, Ohio, Missouri, Hawaii, and five more states; US Social Security Death Index (SSDI); veterans' deaths and burials; Second World War Army enlistments, prisoner of war reports, War Relocation Authority cards and NARA German, Irish, Italian, and Russian passenger arrivals; probate, wills, inquests, and naturalizations from Santa Clara County, California; Connecticut State Library indexes | 1631–2023 |
+| United States | Births, marriages, divorces, and deaths from New York, Connecticut, New Jersey, Ohio, Missouri, Hawaii, and five more states; 1940 US Federal Census (48 states and DC); US Social Security Death Index (SSDI); veterans' deaths and burials; Second World War Army enlistments, prisoner of war reports, War Relocation Authority cards and NARA German, Irish, Italian, and Russian passenger arrivals; probate, wills, inquests, and naturalizations from Santa Clara County, California; Connecticut State Library indexes | 1631–2023 |
 | Canada | Annapolis Royal parish registers, Nova Scotia births, marriages and deaths, and burials in Calgary and Winnipeg | 1702 on |
 | Australia | ACT marriages, Victorian criminal trial briefs, Western Australian biographical cards, deaths, burials, inquests, wills, probate, arrivals, departures, naturalizations, land records, Boer War service, convicts, prisoners, orphanages, hospitals and relief, wards of the state, South Sea Islanders, seamen, and teachers, from Victoria, Queensland, New South Wales, Western Australia, and Canberra | 1791 on |
 | Sweden | Births, marriages, and deaths; Medelstad and Västra härad district court books; Östersund prison and hospital registers; seafarers; soldiers from Jämtland and Svenskt biografiskt lexikon biographies | Varies by register |
@@ -69,7 +69,7 @@ Find a person across WikiTree's shared tree and 111 public record sources in one
 | Spain | Franco-era military court cases in Catalonia; Spanish Civil War fatalities in the Basque Country | 1936–1978 |
 | South Africa (Cape Colony) | Opgaaf tax returns, almanac directories, 1834 slave emancipation registers, Voortrekker emigration and marriage registers, runaway notices, and the 1779 Cape Patriots petition | 1660–1925 |
 
-[docs/sources.md](./docs/sources.md) lists all 112 sources by ID, publisher and coverage. WikiTree and 57 record sources are live. Another 54 record sources use the optional [local mirror](#optional-local-mirror).
+[docs/sources.md](./docs/sources.md) lists all 113 sources by ID, publisher and coverage. WikiTree and 57 record sources are live. Another 55 record sources use the optional [local mirror](#optional-local-mirror).
 
 Most sources cover one region or office, and some hold events outside the published years. Use `genealogy_list_reference` with `topic: "sources"` for a short list of IDs, kinds, groups, countries, years, publishers, access and mirror readiness. Add `filter` with a source ID, country, kind or publisher to see the full description, filters, links, snapshot counts and verified event-year bounds. `privacy_year_to` gives the event-year cutoff where one applies.
 
@@ -82,7 +82,7 @@ Each structured name or place filter needs at least one letter or digit. Leave u
 ### `genealogy_find_person` <sub>tool</sub>
 
 - Supply `first_name` or `last_name`. Optional `birth_year` and `death_year` derive per-source event windows (±2 years for birth, death, and burial; `birth_year + 10` on for marriage/divorce; `death_year - 2` onward for probate/estate; full lifespan ±2 years for arrivals, service, courts, and Open Archives; plus `birth_year_from`/`birth_year_to` ±2 where non-sparse). Explicit `year_from`/`year_to` replace derived event years on record sources while WikiTree stays on life years
-- Narrow with two-letter `country` (scopes record sources; WikiTree stays worldwide), `place` (WikiTree birthplace or index-specific location), `kinds` (`birth`, `marriage`, `death`, `probate`, `migration`, `court`, `military`, `other`; skips WikiTree), or `sources` (exact source IDs). `limit` defaults to 5 per source, capped at 10 unfiltered or up to 100 divided across selected active sources when `kinds` or `sources` is set
+- Narrow with two-letter `country` (scopes record sources; WikiTree stays worldwide), `place` (WikiTree birthplace or index-specific location), `kinds` (`birth`, `marriage`, `death`, `probate`, `census`, `migration`, `court`, `military`, `other`; skips WikiTree), or `sources` (exact source IDs). `limit` defaults to 5 per source, capped at 10 unfiltered or up to 100 divided across selected active sources when `kinds` or `sources` is set
 - Sources outside `country` are counted in a notice. Each selected source reports `status` (`ok`, `skipped`, or `unavailable`), `applied_filters`, `has_more`, and `next_offset` to continue in `genealogy_search_profiles` or `genealogy_search_records`. For a birth year from 1940 on, WikiTree searches without `birth_year` when `death_year` or `place` can still narrow it, otherwise reports `skipped` as `birth_date_restricted`. Fails as `name_required`, `empty_term`, `reversed_years`, or `conflicting_filters`
 
 ---
@@ -125,7 +125,7 @@ Each structured name or place filter needs at least one letter or digit. Leave u
 - Hyphens within names work as spaces in Open Archives and in Socrata given names. In an Open Archives `query`, `Jansen -Piet` excludes Piet. Event-year filters omit undated entries. For Open Archives, remove years and pass `sort: 4` to see those first
 - On `nyc_marriages`, the page and total count registered people matching the search. Other names on the certificate appear in `persons`. Check the role before inferring a spouse. `shares certificate number` marks ambiguous entries, and a notice identifies incomplete lookups
 - On `nyc_deaths`, `ny_deaths` and `ny_deaths_post1972`, explicit birth-year filters use the range estimated from age at death and exclude unknown ages. Discovery and matching retain rows with unknown ages
-- On `fr_insee_deaths`, search by city, `department:75` or `country:France` in `place` or `birth_place`. The anonymous [matchID API](https://matchid.io/link-api) limits requests and exposes the first 10,000 matches. Its INSEE data overlaps Open Archives code `ins`. Check the certificate, date and place before counting two results as independent evidence.
+- On `fr_insee_deaths`, search by city, `department:75` or `country:France` in `place` or `birth_place`. Multi-word surnames are filtered locally to the complete surname, advancing `next_offset` by upstream positions checked. The anonymous [matchID API](https://matchid.io/link-api) limits requests and exposes the first 10,000 matches. Its INSEE data overlaps Open Archives code `ins`. Check the certificate, date and place before counting two results as independent evidence.
 - Fails as `name_required`, `conflicting_filters`, `reversed_years`, `empty_term`, `unsupported_filter`, `years_outside_coverage`, `years_outside_privacy`, `unsupported_place`, `certificate_scope_required`, `unknown_reference_value`, `page_out_of_range`, `mirror_disabled`, `mirror_not_ready`, `upstream_timeout`, or `mirror_timeout`
 
 ---
@@ -187,7 +187,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 Genealogy-specific:
 
 - Live reads from WikiTree, Open Archives, matchID, the Swedish National Archives, Public Record Office Victoria, Queensland State Archives (14 sources across 55 indexes), and open-data portals in the United States, Canada, Australia, Belgium, and Catalonia, with no API keys. Nothing WikiTree returns is kept after the request
-- Optional mirror of 54 more indexes, built and refreshed by a separate CLI and served from verified per-source SQLite snapshots (see [Optional local mirror](#optional-local-mirror))
+- Optional mirror of 55 more indexes, built and refreshed by a separate CLI and served from verified per-source SQLite snapshots (see [Optional local mirror](#optional-local-mirror))
 - Historical privacy policy, on by default (always enforced on HTTP; lifted only by `GENEALOGY_WITHHOLD_LIVING=false` on stdio):
   - Marriages and divorces on protected indexes cut off at 85 years (`current_utc_year - 85`, `1942` in 2027); births and other protected indexes cut off at 100 years (`current_utc_year - 101`, `1926` in 2027), dropping unknown years
   - US prisoner of war reports require a status recording death. WRA and Finnish prisoner records require an eligible birth year. A WRA year filter checks the collection span (1942–1946), since the cards supply no personal internment date.
@@ -196,6 +196,7 @@ Genealogy-specific:
   - `mn_deaths` includes parents only for decedents born at least 85 years ago (`1942` or earlier in 2027) and includes a spouse only when marital status is widowed
   - `enslaved_org` withholds potentially living people in its three post-cutoff datasets (CSI Dixie, Black Virginians in Blue, Take Them In Families) and scrubs them from relatives' links
   - `us_ssdi` discards Social Security Numbers in memory and never persists or returns them; `issuing_state` derives only from pre-June-25-2011 3-digit area prefixes, omits unassigned/randomized ranges and births from 2011-06-25 on, and carries a randomization caveat for 2011–2013 adult deaths
+  - `us_census_1940` withholds lines under the 100-year birth cutoff (`1926` or earlier in 2027), with age over 110, low age confidence (`age_conf < -1.0`), on column-shifted pages, or matching infant-fraction heuristics, counting withheld household members only in `withheld_household_members`
 - WikiTree's [App Policies](https://www.wikitree.com/wiki/Help:App_Policies), [Terms of Service](https://www.wikitree.com/about/terms.html), and [Acceptable Use Policy](https://www.wikitree.com/about/acceptable-use.html) cover downstream use: link back to WikiTree, follow its session retention rules, and keep its biographies off external sites. For Open Archives, cite the holding archive ([attribution guidance](https://www.openarchieven.nl/help/item.php/387?lang=en)); its [OAI-PMH metadata](https://www.openarchieven.nl/api/docs/oai-pmh/) is CC0, and scans and viewers follow each provider's terms
 - Biographies, remarks, snippets, and transcriptions are third-party text returned as evidence, and can name other people
 
@@ -233,13 +234,13 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-The 54 mirrored indexes need a local mirror and `GENEALOGY_MIRROR_ENABLED=true` (see [Optional local mirror](#optional-local-mirror)). For Docker or a source build, see [Running the server](#running-the-server).
+The 55 mirrored indexes need a local mirror and `GENEALOGY_MIRROR_ENABLED=true` (see [Optional local mirror](#optional-local-mirror)). For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `GENEALOGY_MIRROR_ENABLED` | Search the 54 mirrored indexes. Set `true` once the mirror CLI has built a snapshot. | `false` |
+| `GENEALOGY_MIRROR_ENABLED` | Search the 55 mirrored indexes. Set `true` once the mirror CLI has built a snapshot. | `false` |
 | `GENEALOGY_MIRROR_PATH` | Absolute mirror directory shared by the server and mirror CLI. A leading `~/` expands to the user’s home directory. | `~/.genealogy-mcp-server/mirror` (`/var/lib/genealogy-mcp-server` in Docker) |
 | `GENEALOGY_WITHHOLD_LIVING` | Historical privacy policy. Only an explicit `false` over stdio lifts it; HTTP always applies it. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
@@ -257,15 +258,15 @@ See [`.env.example`](./.env.example) for every server setting and the common fra
 
 ### Optional local mirror
 
-The mirror holds 54 indexes.
+The mirror holds 55 indexes.
 
-- **United States:** thirteen state and VA indexes from Reclaim the Records on the Internet Archive, New York’s 1973–2017 deaths among them, wartime POW and WRA records, Army enlistment cards (`us_army_enlistments`), four NARA passenger arrival indexes (`us_german_arrivals`, `us_irish_famine_arrivals`, `us_italian_arrivals`, `us_russian_arrivals`, compiled by NARA / Balch Institute, Temple University Center for Immigration Research), and the US Social Security Death Index (`us_ssdi`, May 2013 Death Master File)
+- **United States:** thirteen state and VA indexes from Reclaim the Records on the Internet Archive, New York’s 1973–2017 deaths among them, wartime POW and WRA records, Army enlistment cards (`us_army_enlistments`), four NARA passenger arrival indexes (`us_german_arrivals`, `us_irish_famine_arrivals`, `us_italian_arrivals`, `us_russian_arrivals`, compiled by NARA / Balch Institute, Temple University Center for Immigration Research), the US Social Security Death Index (`us_ssdi`, May 2013 Death Master File), and the 1940 US Federal Census (`us_census_1940`, Transcription Collective CC BY 4.0 handwriting readings paired with NARA T627 scans and district metadata across the 48 states and DC)
 - **Europe:** eight Swedish National Archives datasets (SBL biographies, deaths, seafarers, Jämtland soldiers, Medelstad and Västra härad district court books, Östersund prison and hospital registers), German WWI casualty lists (`de_ww1_casualties`, CompGen, CC0 1.0), Romanian Ministry of National Defence war-dead workbooks (`ro_war_dead`, `OGL-ROU-1.0`), and Basque Civil War fatalities (`es_basque_civil_war`, Gogora / Open Data Euskadi, CC BY 4.0)
 - **British and Irish records** include Galway burials (Galway County Council, CC BY 4.0) and five Digital Panopticon registers. Transportation and judges’ reports use CC BY 4.0. The habitual criminal register and both Middlesex datasets use **CC BY-NC 4.0**.
 - **France and Finland** supply Base Léonore (Archives nationales, Licence Ouverte 2.0), WarSampo and WarVictimSampo (CC BY 4.0). The Léonore export gives birth dates. It does not date the awards.
 - **Africa, Americas, and Australia:** seven Cape Colony CHDR v1.2 indexes from LEAP, Stellenbosch University (CC BY 4.0; `za_cape_runaways` is `CC BY-NC-SA 4.0`, non-commercial, ShareAlike), Enslaved.org (`enslaved_org`, Matrix, Michigan State University, CC BY 4.0), SlaveVoyages African Names (`african_names`), Western Australian Biographical Index cards (State Library of Western Australia, CC BY 4.0), and two Museums of History NSW indexes (`nsw_estates`, `nsw_convicts`)
 
-A build streams verified files into per-source SQLite stores, keeps only projected fields, checks integrity and counts, and publishes one atomic generation. Every returned mirror row stamps `details.publisher` at read time alongside `details.release`. `us_ssdi` uses a compact columnar SQLite store (~8–9.5 GB for 87.7 million rows instead of ~40 GB as JSON) with a dedicated query worker. Under the default protected policy, a full build reads 168 reviewed file entries (155 distinct files, about 8 GB in January 2027). Plan disk for all stores, a replacement build during refresh, and SQLite working files.
+A build streams verified files into per-source SQLite stores, keeps only projected fields, checks integrity and counts, and publishes one atomic generation. Every returned mirror row stamps `details.publisher` at read time alongside `details.release`. `us_ssdi` (~8–9.5 GB for 87.7 million rows) and `us_census_1940` (~11 GB for ~104 million eligible rows from ZSTD Parquet and NARA S3 district metadata) use compact columnar SQLite stores with dedicated query workers. Under the default protected policy, a full build reads 266 reviewed file entries (253 distinct files, about 13.8 GB in January 2027). Plan disk for all stores, a replacement build during refresh, and SQLite working files.
 
 Rebuilds are selective per source: `mirror:init` and `mirror:refresh` keep unchanged verified stores by reference and rebuild only added, updated, or cutoff-rolled sources. When an upgrade adds sources, the published snapshot keeps serving the ones it has until you run `init` again.
 
@@ -280,7 +281,7 @@ genealogy-mcp-server-mirror refresh   # pick up changed release files or the nex
 
 From a checkout, run `bun run build`, then `bun run mirror:init`, `mirror:verify`, or `mirror:refresh`. The server only reads the published snapshot; set `GENEALOGY_MIRROR_ENABLED=true` in its environment and give the server and the CLI the same `GENEALOGY_MIRROR_PATH`.
 
-A snapshot matches one privacy setting. For private stdio research with `GENEALOGY_WITHHOLD_LIVING=false`, build a separate mirror directory under that same setting (203 file entries, 190 distinct files, about 9.17 GB in January 2027) and point that client at it.
+A snapshot matches one privacy setting. For private stdio research with `GENEALOGY_WITHHOLD_LIVING=false`, build a separate mirror directory under that same setting (301 file entries, 288 distinct files, about 15.0 GB in January 2027) and point that client at it.
 
 ### Usage reports
 
@@ -354,7 +355,7 @@ Swap `init` for `verify` or `refresh` to maintain it.
 | `src/services/prov` | Public Record Office Victoria indexes. |
 | `src/services/queensland` | Queensland State Archives indexes. |
 | `src/services/odwb` | Belgian indexes on the Opendatasoft portal. |
-| `src/services/mirror` | Mirror ingestion (CSV, JSON, BIFF8, ZIP), per-source SQLite snapshots, query workers, and the mirror CLI. |
+| `src/services/mirror` | Mirror ingestion (CSV, JSON, BIFF8, Parquet, ZIP), per-source SQLite snapshots, query workers, and the mirror CLI. |
 | `src/config` | Server-specific environment variable parsing. |
 | `tests/` | Provider, privacy, and mirror tests. |
 

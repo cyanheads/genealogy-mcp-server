@@ -1,6 +1,6 @@
 # genealogy-mcp-server - Directory Structure
 
-Generated on: 2027-01-01 21:08:52
+Generated on: 2027-01-02 05:28:19
 
 ```text
 genealogy-mcp-server/
@@ -237,6 +237,11 @@ genealogy-mcp-server/
 │   │   │   │   ├── seafarers.ts
 │   │   │   │   ├── soldiers.ts
 │   │   │   │   └── vastra-harad.ts
+│   │   │   ├── us-census-1940/
+│   │   │   │   ├── census-codec.ts
+│   │   │   │   ├── census-store.ts
+│   │   │   │   ├── census-worker.ts
+│   │   │   │   └── source.ts
 │   │   │   ├── us-ssdi/
 │   │   │   │   ├── parse-line.ts
 │   │   │   │   ├── source.ts
@@ -338,6 +343,7 @@ genealogy-mcp-server/
 │   │   ├── archives.test.ts
 │   │   ├── basque.test.ts
 │   │   ├── cape-colony.test.ts
+│   │   ├── census-fixture.ts
 │   │   ├── enslaved.test.ts
 │   │   ├── germany-ww1.test.ts
 │   │   ├── internet-archive.test.ts
@@ -359,6 +365,7 @@ genealogy-mcp-server/
 │   │   ├── stream-helpers.ts
 │   │   ├── sweden-courts.test.ts
 │   │   ├── sweden.test.ts
+│   │   ├── us-census-1940.test.ts
 │   │   ├── us-ssdi.test.ts
 │   │   ├── war-and-death-indices.test.ts
 │   │   ├── war-fixtures.ts

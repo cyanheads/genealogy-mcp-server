@@ -6,6 +6,11 @@
 **Engines:** Bun ≥1.5.0, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
+**Visibility:** public
+**GitHub Issues:** yes — run `gh issue list` before starting; file what you don't fix
+**Releases:** yes — version bump, dated changelog, annotated tag, GitHub Release
+**Gate:** `bun run devcheck`
+**Ships to:** npm, the MCP Registry, and GHCR, on release
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
 
@@ -179,6 +184,7 @@ src/
       romania/                          # Romanian Ministry of National Defence war-dead Excel workbooks
       spain/                            # Gogora Basque Civil War fatality dataset
       sweden/                           # Riksarkivet deaths, seafarers, soldiers, district courts, Östersund prison and hospital
+      us-census-1940/                   # 1940 US Federal Census compact columnar store, Parquet/NARA sync, and query worker
       us-ssdi/                          # US Social Security Death Index compact columnar store and query worker
   mcp-server/
     tools/definitions/                  # 12 read-only tool definitions (*.tool.ts)
