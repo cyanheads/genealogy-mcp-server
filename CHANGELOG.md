@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.7.2](changelog/0.7.x/0.7.2.md) — 2027-01-02
+
+Adds the 1940 US Federal Census mirror source and census record group across 48 states and DC, and fixes record matching and live/mirror parsers across Digital Panopticon, WABI, matchID, PROV, Finnish war victims, and WWII POWs.
+
 ## [0.7.1](changelog/0.7.x/0.7.1.md) — 2027-01-01
 
 Genealogy searches add 19 indexes, including French deaths, Australian court files and Finnish war records. Family matches use recorded preferred names and distinguish a one-year age difference from a conflicting birth date.
