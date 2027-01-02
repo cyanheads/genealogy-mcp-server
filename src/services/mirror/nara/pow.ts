@@ -19,7 +19,7 @@ const territories = new Map([
   ['R1', 'Panama Canal'],
   ['R3', 'Philippine Islands'],
   ['R4', 'Puerto Rico (including Virgin Islands and Cuba)'],
-  ['R9', 'Canada'],
+  ['K9', 'Canada'],
 ]);
 const theaters = new Map([
   ['1', 'North American'],
@@ -32,6 +32,7 @@ const theaters = new Map([
 ]);
 const areas = new Map([
   ['14', 'Aleutian Islands'],
+  ['30', 'Guam'],
   ['32', 'Midway Island'],
   ['33', 'Wake Island'],
   ['34', 'Gilbert Islands'],

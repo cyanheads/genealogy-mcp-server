@@ -140,12 +140,18 @@ function eventDate(id: Register, fields: Fields, raw: string) {
   return id === 'uk_habitual_criminals' ? releaseDate(raw) : readPartialDate(raw);
 }
 
-function identity(first: string, last: string, aliases: string, source: Register) {
+function identity(
+  first: string,
+  last: string,
+  aliases: string,
+  source: Register,
+  reference?: string,
+) {
   const given = [first],
     surnames = [last];
-  for (const alias of archiveAliases(source, aliases)) {
+  for (const alias of archiveAliases(source, aliases, reference)) {
     if (alias.first) given.push(alias.first);
-    surnames.push(alias.last);
+    if (alias.last) surnames.push(alias.last);
   }
   return {
     first: wordsIndex(...given),
@@ -197,7 +203,13 @@ export function registerReaderFor(id: Register): RowReader {
       const ship = read('ship');
       const place = places[0];
       return {
-        ...identity(first, last, aliases, id),
+        ...identity(
+          first,
+          last,
+          aliases,
+          id,
+          id === 'uk_habitual_criminals' ? read('TNA_reference') || undefined : undefined,
+        ),
         place: [wordsIndex(...places), ...shipTokens(ship)].filter(Boolean).join(' '),
         record: {
           record_type: panopticon[id].kind,

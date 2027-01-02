@@ -3,19 +3,34 @@
  * @module tests/mirror/war-search
  */
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { defineMirror } from '@cyanheads/mcp-ts-core/mirror';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { matchRecordsTool } from '../../src/mcp-server/tools/definitions/match-records.tool.js';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
+import { finnishFiles, finnishSources } from '../../src/services/mirror/finland/sources.js';
 import { buildMirror } from '../../src/services/mirror/mirror-build.js';
 import { executeSearchQuery } from '../../src/services/mirror/mirror-query-worker.js';
 import * as reader from '../../src/services/mirror/mirror-reader.js';
 import { mirrorStatus } from '../../src/services/mirror/mirror-service.js';
+import {
+  getSourceHook,
+  mirrorRoot,
+  newGeneration,
+  policyVersion,
+  publishJson,
+  type SourceSnapshot,
+  schemaVersion,
+} from '../../src/services/mirror/mirror-snapshot.js';
+import type { MirrorFile } from '../../src/services/mirror/mirror-sources.js';
+import { sourceStore, verifyStore } from '../../src/services/mirror/mirror-store.js';
 import { mirrorSync, verifiedFileStats } from '../../src/services/mirror/mirror-sync.js';
+import { warCardFiles, warCardSources } from '../../src/services/mirror/nara/war-cards.js';
 import { nyDeathFile } from '../../src/services/mirror/new-york/deaths.js';
-import { expectInvalid, search } from '../records/fixtures.js';
+import { expectInvalid, expectParity, search } from '../records/fixtures.js';
 import { fixtureArchive, installFixtureSignatures, zip } from './archive-fixture.js';
 
 import { warFixture } from './war-fixtures.js';
@@ -261,4 +276,217 @@ it.each(sources)('enforces page bounds and unsupported filters on %s', async (so
     'unsupported',
     'unsupported_filter',
   );
+});
+
+describe('end-to-end tool contract for #164/#165 across search_records and match_records', () => {
+  let extraRoot: string;
+  let privateRoot: string;
+  let originalFetch: typeof globalThis.fetch;
+
+  async function buildSubset(dir: string, withholdLiving: boolean) {
+    vi.stubEnv('GENEALOGY_MIRROR_PATH', dir);
+    vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', withholdLiving ? 'true' : 'false');
+    const cutoff = withholdLiving ? 1927 : undefined;
+    const generation = newGeneration(),
+      mRoot = mirrorRoot(),
+      folder = join(mRoot, generation);
+    await mkdir(folder, { recursive: true });
+
+    const sisoTtl = Buffer.from(`@prefix s: <http://ldf.fi/siso/schema/> .
+@prefix r: <http://ldf.fi/siso/death_records/> .
+r:p_b1015 a s:Death_record ; s:familyName "Aalto" ; s:givenName "Gustaf Nikolai" ; s:birth_day "13.6.1890" ; s:death_day "1.5.1918 - 31.5.1918" ; s:death_time_start "1.5.1918" ; s:death_time_end "31.5.1918" .
+r:p_multi a s:Death_record ; s:familyName "Virtanen" ; s:givenName "Juho" ; s:death_day "1.6.1918 - 31.8.1918" .
+r:p_nodot a s:Death_record ; s:familyName "Mäkinen" ; s:givenName "Kalle" ; s:death_day "3.3" ; s:death_year "1918" .
+r:p_uncday a s:Death_record ; s:familyName "Nieminen" ; s:givenName "Otto" ; s:death_day "2?.12." ; s:death_year "1915" .`);
+
+    const powBytes = Buffer.from(
+      [
+        ' 3808344SMITH RAYMOND JENNINGS  MM2C     2USN60010321           3028045152575   ',
+        ' 3417994SMITH CHESTER MILLARD   5CIC     2USN60080331           3015125182      ',
+        ' 3109669LESURF CLIFFORD STANLEY MM2C     2USN60070521K9         3010122 52611   ',
+      ]
+        .map((r) => `${r.padEnd(80)}\r\n`)
+        .join(''),
+    );
+
+    const responses = new Map<string, Buffer>();
+    const withHash = (file: MirrorFile, bytes: Buffer): MirrorFile => {
+      responses.set(file.item, bytes);
+      return { ...file, bytes: bytes.length, md5: createHash('md5').update(bytes).digest('hex') };
+    };
+
+    const sisoBase = finnishFiles.find(
+      (f) => f.source === 'fi_war_victims_1914_1922' && f.name !== 'war-vistims.ttl',
+    )!;
+    const powBase = warCardFiles.find((f) => f.source === 'us_ww2_pows')!;
+    const targets: Array<{
+      id: string;
+      file: MirrorFile;
+      kind: string;
+    }> = [
+      {
+        id: 'fi_war_victims_1914_1922',
+        file: withHash(sisoBase, sisoTtl),
+        kind: finnishSources.find((s) => s.id === 'fi_war_victims_1914_1922')!.kind,
+      },
+      {
+        id: 'us_ww2_pows',
+        file: withHash(powBase, powBytes),
+        kind: warCardSources.find((s) => s.id === 'us_ww2_pows')!.kind,
+      },
+    ];
+
+    vi.stubGlobal('fetch', async (url: URL) => {
+      const bytes = responses.get(url.href);
+      if (!bytes) throw new Error(url.hostname);
+      return new Response(new Uint8Array(bytes));
+    });
+
+    const snapSources: Record<string, SourceSnapshot> = Object.create(null);
+    for (const { id, file, kind } of targets) {
+      const hook = getSourceHook(id);
+      const store = sourceStore(join(folder, `${id}.sqlite`));
+      try {
+        const sync = mirrorSync([file], kind, cutoff, {
+          store,
+          readFileRows: hook?.readFileRows,
+        });
+        const mirror = defineMirror({ name: id, store, sync });
+        await mirror.runSync({ mode: 'init', signal: new AbortController().signal });
+        const total = await store.count();
+        const fileCounts = verifiedFileStats((await store.readState()).checkpoint).map(
+          ({ input, accepted }) => ({ input, accepted, excluded: input - accepted }),
+        );
+        await verifyStore(store, id, total, true);
+        snapSources[id] = {
+          storage: generation,
+          total,
+          files: [file],
+          fileCounts,
+          asOf: file.date,
+        };
+      } finally {
+        await store.close();
+      }
+    }
+
+    await publishJson(join(folder, 'manifest.json'), {
+      version: schemaVersion,
+      policyVersion,
+      withholdLiving,
+      ...(cutoff !== undefined && { cutoff }),
+      publishedAt: new Date().toISOString(),
+      sources: snapSources,
+    });
+    await publishJson(join(mRoot, 'active.json'), generation);
+  }
+
+  beforeAll(async () => {
+    originalFetch = globalThis.fetch;
+    extraRoot = await mkdtemp(join(tmpdir(), 'genealogy-lane3-war-pub-'));
+    privateRoot = await mkdtemp(join(tmpdir(), 'genealogy-lane3-war-priv-'));
+    await buildSubset(extraRoot, true);
+    await buildSubset(privateRoot, false);
+    vi.stubEnv('GENEALOGY_MIRROR_PATH', extraRoot);
+    vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'true');
+  });
+
+  afterAll(async () => {
+    vi.stubGlobal('fetch', originalFetch);
+    vi.stubEnv('GENEALOGY_MIRROR_PATH', root);
+    vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', undefined);
+    await rm(extraRoot, { recursive: true, force: true });
+    await rm(privateRoot, { recursive: true, force: true });
+  });
+
+  it('finds single-year Finnish victims by year and matches without ±2-year approximate tolerance (#164, 164-A)', async () => {
+    const page = await search({
+      source: 'fi_war_victims_1914_1922',
+      first_name: 'Gustaf',
+      last_name: 'Aalto',
+      year_from: 1918,
+      year_to: 1918,
+      birth_year_from: 1890,
+      birth_year_to: 1890,
+    });
+    expect(page.total).toBe(1);
+    expect(page.records[0]?.event_date).toEqual({
+      raw: '1.5.1918 - 31.5.1918',
+      year: 1918,
+      month: 5,
+      status: 'partial',
+    });
+
+    for (const [death_date, expectedStatus] of [
+      ['1918', 'agrees'],
+      ['1918-05', 'agrees'],
+      ['1918-05-15', 'agrees'],
+      ['1917', 'conflicts'],
+      ['1919', 'conflicts'],
+      ['1918-06', 'conflicts'],
+    ] as const) {
+      const matched = await runToolContract(matchRecordsTool, {
+        sources: ['fi_war_victims_1914_1922'],
+        person: { first_name: 'Gustaf', last_name: 'Aalto', birth_date: '1890', death_date },
+      });
+      expectParity(matched);
+      expect(matched.structuredContent, death_date).toMatchObject({
+        matches: [
+          {
+            comparison: expect.arrayContaining([
+              expect.objectContaining({ field: 'death_date', status: expectedStatus }),
+            ]),
+          },
+        ],
+      });
+    }
+
+    const nodot = await search({
+      source: 'fi_war_victims_1914_1922',
+      last_name: 'Mäkinen',
+      year_from: 1918,
+      year_to: 1918,
+    });
+    expect(nodot.records[0]?.event_date).toEqual({
+      raw: '3.3.1918',
+      year: 1918,
+      month: 3,
+      day: 3,
+    });
+  });
+
+  it('finds Guam and Canada POWs by place under historical privacy and private opt-out (#165, 165-A)', async () => {
+    const pubSmith = await search({ source: 'us_ww2_pows', last_name: 'Smith', place: 'Guam' });
+    expect(pubSmith.total).toBe(1);
+    expect(pubSmith.records[0]?.persons[0]?.name).toBe('SMITH RAYMOND JENNINGS');
+    expect(pubSmith.records[0]?.details).toMatchObject({
+      capture_area_code: '30',
+      capture_area: 'Guam',
+      capture_theater: 'Pacific',
+    });
+
+    const lesurf = await search({
+      source: 'us_ww2_pows',
+      last_name: 'Lesurf',
+      place: 'Canada, Guam',
+    });
+    expect(lesurf.total).toBe(1);
+    expect(lesurf.records[0]?.details).toMatchObject({
+      home_state_code: 'K9',
+      home_state: 'Canada',
+      capture_area_code: '30',
+      capture_area: 'Guam',
+      capture_theater: 'Pacific',
+    });
+
+    vi.stubEnv('GENEALOGY_MIRROR_PATH', privateRoot);
+    vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'false');
+    try {
+      const privSmith = await search({ source: 'us_ww2_pows', last_name: 'Smith', place: 'Guam' });
+      expect(privSmith.total).toBe(2);
+    } finally {
+      vi.stubEnv('GENEALOGY_MIRROR_PATH', extraRoot);
+      vi.stubEnv('GENEALOGY_WITHHOLD_LIVING', 'true');
+    }
+  });
 });

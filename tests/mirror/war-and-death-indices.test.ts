@@ -8,6 +8,7 @@ import { expect, it } from 'vitest';
 import { birthYearRange } from '../../src/services/genealogy/record-page.js';
 import { SourceIdentityError } from '../../src/services/mirror/download.js';
 import { readFinnish } from '../../src/services/mirror/finland/read-finnish.js';
+import { projectFinnish } from '../../src/services/mirror/finland/records.js';
 import { finnishFiles, finnishSources } from '../../src/services/mirror/finland/sources.js';
 import { splitArmyName } from '../../src/services/mirror/nara/army.js';
 import { rawCards } from '../../src/services/mirror/nara/fixed-records.js';
@@ -16,6 +17,7 @@ import { projectWra } from '../../src/services/mirror/nara/wra.js';
 import { nyDeathReader } from '../../src/services/mirror/new-york/deaths.js';
 import { yearsOfAge } from '../../src/services/socrata/county-indexes.js';
 import { zip } from './archive-fixture.js';
+import { words } from './row-fixture.js';
 import { warFixture } from './war-fixtures.js';
 
 it('keeps surname particles, infant units and the two possible birth years', () => {
@@ -158,4 +160,199 @@ it('joins later vocabulary subjects across chunks, keeping the raw day and an ex
     SourceIdentityError,
   );
   await expect(read(graph, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('characterizes existing Finnish partial/range dates and POW theater-only and raw quirk codes', () => {
+  const siso = finnishSources.find((s) => s.id === 'fi_war_victims_1914_1922');
+  const warsa = finnishSources.find((s) => s.id === 'fi_ww2_casualties');
+  if (!siso || !warsa) throw new Error('Missing Finnish descriptors');
+  const emptyLabels = new Map<string, string>();
+  const emptyGraph = new Map();
+
+  const partial = projectFinnish(
+    warsa,
+    'http://ldf.fi/warsa/casualties/p_partial',
+    new Map([
+      ['family_name', ['Korhonen']],
+      ['given_names', ['Matti']],
+      ['date_of_death', ['XX.03.1940']],
+      ['date_of_going_mia', ['1939-1940']],
+    ]),
+    emptyLabels,
+    emptyGraph,
+    undefined,
+  );
+  expect(partial?.record.event_date).toEqual({
+    raw: 'XX.03.1940',
+    year: 1940,
+    month: 3,
+    status: 'partial',
+  });
+  expect(partial?.record.details.disappearance_date).toEqual({ raw: '1939-1940' });
+
+  const sisoPartial = projectFinnish(
+    siso,
+    'http://ldf.fi/siso/death_records/p_cpub1',
+    new Map([
+      ['familyName', ['Tiihonen']],
+      ['givenName', ['Johannes Rafael']],
+      ['death_day', ['?.01.1918']],
+    ]),
+    emptyLabels,
+    emptyGraph,
+    undefined,
+  );
+  expect(sisoPartial?.record.event_date).toEqual({
+    raw: '?.01.1918',
+    year: 1918,
+    month: 1,
+    status: 'partial',
+  });
+
+  // Characterize *0 theater-only POW codes and raw punch-card quirks ("O7", "7b").
+  for (const [code, theater] of [
+    ['10', 'North American'],
+    ['40', 'Southwest Pacific'],
+    ['50', 'Asiatic'],
+    ['70', 'European'],
+    ['80', 'Middle East'],
+    ['90', 'North African'],
+  ] as const) {
+    const card = `${decker.slice(0, 64)}${code}${decker.slice(66)}`;
+    const row = projectPow(card, 1927);
+    expect(row?.record.details.capture_area_code).toBe(code);
+    expect(row?.record.details.capture_area).toBeUndefined();
+    expect(row?.record.details.capture_theater).toBe(theater);
+  }
+  const quirk = `${decker.slice(0, 53)}O7${decker.slice(55, 64)}7b${decker.slice(66)}`;
+  const quirkRow = projectPow(quirk, 1927);
+  expect(quirkRow?.record.details.home_state_code).toBe('O7');
+  expect(quirkRow?.record.details.home_state).toBeUndefined();
+  expect(quirkRow?.record.details.capture_area_code).toBe('7b');
+  expect(quirkRow?.record.details.capture_area).toBeUndefined();
+  expect(words(projectPow(decker, 1927)?.place)).toContain('philippine');
+});
+
+it('parses single-year Finnish date ranges as partial and joins no-dot/uncertain-day dates (#164, 164-A)', () => {
+  const siso = finnishSources.find((s) => s.id === 'fi_war_victims_1914_1922');
+  if (!siso) throw new Error('Missing SISO descriptor');
+  const emptyLabels = new Map<string, string>();
+  const emptyGraph = new Map();
+  const project = (deathDay: string, deathYear?: string) =>
+    projectFinnish(
+      siso,
+      'http://ldf.fi/siso/death_records/p_test',
+      new Map([
+        ['familyName', ['Aalto']],
+        ['givenName', ['Gustaf Nikolai']],
+        ['death_day', [deathDay]],
+        ...(deathYear ? [['death_year', [deathYear]] as [string, string[]]] : []),
+      ]),
+      emptyLabels,
+      emptyGraph,
+      undefined,
+    )?.record.event_date;
+
+  // Same-month and multi-month within one year
+  expect(project('1.5.1918 - 31.5.1918')).toEqual({
+    raw: '1.5.1918 - 31.5.1918',
+    year: 1918,
+    month: 5,
+    status: 'partial',
+  });
+  expect(project('1.6.1918 - 31.8.1918')).toEqual({
+    raw: '1.6.1918 - 31.8.1918',
+    year: 1918,
+    status: 'partial',
+  });
+  // Equal-endpoint and year-window boundaries
+  expect(project('15.5.1918 - 15.5.1918')).toEqual({
+    raw: '15.5.1918 - 15.5.1918',
+    year: 1918,
+    month: 5,
+    status: 'partial',
+  });
+  expect(project('1.1.1800 - 31.12.1800')).toEqual({
+    raw: '1.1.1800 - 31.12.1800',
+    year: 1800,
+    status: 'partial',
+  });
+  expect(project('1.1.2100 - 31.12.2100')).toEqual({
+    raw: '1.1.2100 - 31.12.2100',
+    year: 2100,
+    status: 'partial',
+  });
+  // Cross-year, inverted, invalid calendar, and out-of-range endpoints stay undated
+  for (const invalid of [
+    '1.12.1918 - 15.1.1919',
+    '31.2.1918 - 5.3.1918',
+    '31.5.1918 - 1.5.1918',
+    '1.8.1918 - 1.6.1918',
+    '1.1.1799 - 31.12.1799',
+    '1.1.2101 - 31.12.2101',
+  ]) {
+    expect(project(invalid), invalid).toEqual({ raw: invalid });
+  }
+  // Fold-in 164-A: no-trailing-dot day.month + separateYear and \d? day slot
+  expect(project('3.3', '1918')).toEqual({
+    raw: '3.3.1918',
+    year: 1918,
+    month: 3,
+    day: 3,
+  });
+  expect(project('?.4', '1918')).toEqual({
+    raw: '?.4.1918',
+    year: 1918,
+    month: 4,
+    status: 'partial',
+  });
+  expect(project('2?.12.', '1915')).toEqual({
+    raw: '2?.12.1915',
+    year: 1915,
+    month: 12,
+    status: 'partial',
+  });
+});
+
+it('maps POW capture area code 30 to Guam and home state code K9 to Canada (#165, 165-A)', () => {
+  const guamSmith =
+    ' 3808344SMITH RAYMOND JENNINGS  MM2C     2USN60010321           3028045152575   ';
+  const guamLiving =
+    ' 3417994SMITH CHESTER MILLARD   5CIC     2USN60080331           3015125182      ';
+  const canadaGuam =
+    ' 3109669LESURF CLIFFORD STANLEY MM2C     2USN60070521K9         3010122 52611   ';
+
+  const smithRow = projectPow(guamSmith, 1927);
+  expect(smithRow?.record.details).toMatchObject({
+    capture_area_code: '30',
+    capture_area: 'Guam',
+    capture_theater: 'Pacific',
+    status_code: '5',
+  });
+  expect(words(smithRow?.place).split(' ')).toEqual(
+    expect.arrayContaining(['guam', 'pacific', 'japan']),
+  );
+
+  expect(projectPow(guamLiving, 1927)).toBeUndefined();
+  expect(projectPow(guamLiving, undefined)?.record.details).toMatchObject({
+    capture_area_code: '30',
+    capture_area: 'Guam',
+    capture_theater: 'Pacific',
+  });
+
+  const lesurfRow = projectPow(canadaGuam, 1927);
+  expect(lesurfRow?.record.details).toMatchObject({
+    home_state_code: 'K9',
+    home_state: 'Canada',
+    capture_area_code: '30',
+    capture_area: 'Guam',
+    capture_theater: 'Pacific',
+  });
+  expect(words(lesurfRow?.place).split(' ')).toEqual(
+    expect.arrayContaining(['canada', 'guam', 'pacific']),
+  );
+
+  // R9 is not a documented Canada code (0 cards in POW.MERGED2.txt)
+  const r9Card = `${decker.slice(0, 53)}R9${decker.slice(55)}`;
+  expect(projectPow(r9Card, 1927)?.record.details.home_state).toBeUndefined();
 });

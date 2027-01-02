@@ -13,11 +13,14 @@ export type Fields = Map<string, string[]>;
 
 function date(value: string | undefined, separateYear?: string): GenealogyDate | undefined {
   if (!value && !separateYear) return;
+  const hasSeparateYear = Boolean(separateYear && /^\d{4}$/u.test(separateYear));
   const raw =
     value && separateYear && value.endsWith('.')
       ? value + separateYear
-      : value || separateYear || '';
-  const local = /^(\d{1,2}|XX|\?)\.(\d{1,2}|XX|\?)\.(\d{4})$/iu.exec(raw);
+      : value && hasSeparateYear && /^(?:\d{1,2}|\d\?|XX|\?)\.(?:\d{1,2}|XX|\?)$/iu.test(value)
+        ? `${value}.${separateYear}`
+        : value || separateYear || '';
+  const local = /^(\d{1,2}|\d\?|XX|\?)\.(\d{1,2}|XX|\?)\.(\d{4})$/iu.exec(raw);
   if (local) {
     const year = Number(local[3]),
       month = Number(local[2]),
@@ -26,11 +29,36 @@ function date(value: string | undefined, separateYear?: string): GenealogyDate |
     if (valid?.day) return { ...valid, raw };
     return { raw, year, ...(month >= 1 && month <= 12 && { month }), status: 'partial' };
   }
+  const range = /^(\d{1,2})\.(\d{1,2})\.(\d{4})\s*-\s*(\d{1,2})\.(\d{1,2})\.(\d{4})$/u.exec(raw);
+  if (range) {
+    const start = parseNaraArrivalDate([range[3], range[2], range[1]].join('-'));
+    const end = parseNaraArrivalDate([range[6], range[5], range[4]].join('-'));
+    if (
+      start?.year &&
+      start.month &&
+      start.day &&
+      end?.year &&
+      end.month &&
+      end.day &&
+      start.year === end.year &&
+      start.year >= 1800 &&
+      start.year <= 2100 &&
+      (start.month < end.month || (start.month === end.month && start.day <= end.day))
+    ) {
+      return {
+        raw,
+        year: start.year,
+        ...(start.month === end.month && { month: start.month }),
+        status: 'partial',
+      };
+    }
+    return { raw };
+  }
   const iso = parseNaraArrivalDate(raw);
   if (iso?.year && iso.year >= 1800 && iso.year <= 2100) return iso;
   return {
     raw,
-    ...(separateYear && /^\d{4}$/u.test(separateYear) && { year: Number(separateYear) }),
+    ...(hasSeparateYear && { year: Number(separateYear) }),
   };
 }
 
