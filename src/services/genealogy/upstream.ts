@@ -27,6 +27,68 @@ function retryAdvice(value: string | null): number | undefined {
 export const unavailableHint = 'The source did not answer. Retry in a minute.';
 export const rateLimitedHint = 'Wait a minute and retry the request.';
 
+const errorBodyTimeoutMs = 2_000;
+const maxErrorBodyBytes = 8_192;
+
+/** Provider opt-in to inspect bounded JSON bodies on specific non-2xx HTTP statuses. */
+export interface ErrorBodyInspector {
+  inspect: (status: number, body: unknown, retryAfter: number | undefined) => void;
+  statuses: readonly number[];
+}
+
+async function readBoundedErrorBody(
+  response: Response,
+  attemptSignal: AbortSignal,
+  activeSignal: AbortSignal,
+): Promise<string | undefined> {
+  const body = response.body;
+  if (!body) return undefined;
+  const timeoutController = new AbortController();
+  const timer = setTimeout(
+    () => timeoutController.abort(new DOMException('Error body read timed out.', 'TimeoutError')),
+    errorBodyTimeoutMs,
+  );
+  const readSignal = AbortSignal.any([attemptSignal, timeoutController.signal]);
+  const reader = body.getReader();
+  let cancelPending: Promise<void> | undefined;
+  const onAbort = () => {
+    cancelPending = reader.cancel(readSignal.reason).catch(() => undefined);
+  };
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let bytes = 0;
+  try {
+    if (readSignal.aborted) {
+      onAbort();
+      activeSignal.throwIfAborted();
+      return undefined;
+    }
+    readSignal.addEventListener('abort', onAbort, { once: true });
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || readSignal.aborted) break;
+      bytes += value.byteLength;
+      if (bytes > maxErrorBodyBytes) {
+        await reader.cancel();
+        return undefined;
+      }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    activeSignal.throwIfAborted();
+    if (readSignal.aborted) return undefined;
+    chunks.push(decoder.decode());
+    return chunks.join('');
+  } catch {
+    activeSignal.throwIfAborted();
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    readSignal.removeEventListener('abort', onAbort);
+    await cancelPending;
+    reader.releaseLock();
+  }
+}
+
 /**
  * Run an operation under an overall call deadline, typing its expiry without catching caller aborts
  * or overwriting an already-typed `McpError` with a declared reason (such as `mirror_timeout`).
@@ -66,8 +128,11 @@ export function requestJson(
   signal: AbortSignal,
   provider: string,
   inspectBody?: (body: unknown) => void,
+  inspectError?: ErrorBodyInspector,
 ): Promise<unknown> {
-  return requestJsonResponse(url, pacer, signal, provider, inspectBody).then((reply) => reply.body);
+  return requestJsonResponse(url, pacer, signal, provider, inspectBody, inspectError).then(
+    (reply) => reply.body,
+  );
 }
 
 export async function requestJsonResponse(
@@ -76,6 +141,7 @@ export async function requestJsonResponse(
   signal: AbortSignal,
   provider: string,
   inspectBody?: (body: unknown) => void,
+  inspectError?: ErrorBodyInspector,
 ) {
   try {
     return await withRetry(
@@ -123,8 +189,22 @@ export async function requestJsonResponse(
                 target = next;
               }
               if (!response.ok) {
-                await response.body?.cancel();
                 const status = response.status;
+                const retryAfter = retryAdvice(response.headers.get('retry-after'));
+                if (inspectError?.statuses.includes(status)) {
+                  const raw = await readBoundedErrorBody(response, io, activeSignal);
+                  if (raw !== undefined) {
+                    let parsed: unknown;
+                    try {
+                      parsed = JSON.parse(raw) as unknown;
+                    } catch {
+                      parsed = undefined;
+                    }
+                    if (parsed !== undefined) inspectError.inspect(status, parsed, retryAfter);
+                  }
+                } else {
+                  await response.body?.cancel();
+                }
                 const retryable = [408, 429, 500, 502, 503, 504].includes(status);
                 const reason =
                   status === 429
@@ -144,7 +224,7 @@ export async function requestJsonResponse(
                   status,
                   reason,
                   retryable,
-                  retryAfter: retryAdvice(response.headers.get('retry-after')),
+                  retryAfter,
                   ...(reason === 'upstream_unavailable' && {
                     recovery: { hint: unavailableHint },
                   }),

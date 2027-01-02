@@ -1,9 +1,12 @@
 /** @fileoverview Exercise INSEE searches and cross-archive grouping through the real tools. */
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { findPersonTool } from '../../src/mcp-server/tools/definitions/find-person.tool.js';
 import { matchRecordsTool } from '../../src/mcp-server/tools/definitions/match-records.tool.js';
 import { searchRecordsTool } from '../../src/mcp-server/tools/definitions/search-records.tool.js';
+import { searchRecords } from '../../src/services/genealogy/search-records.js';
+import { rateLimitedHint } from '../../src/services/genealogy/upstream.js';
 import { expectInvalid, expectParity, mockFetch, resultText, search } from './fixtures.js';
 
 const source = 'fr_insee_deaths';
@@ -39,7 +42,10 @@ function page(url: URL, persons: unknown[], total = persons.length) {
   const page = Number(url.searchParams.get('page'));
   return { response: { page, size, total, persons } };
 }
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it('isolates a date outside the matchID grammar from discovery and comparison of other records', async () => {
   const fetch = mockFetch((url) => {
@@ -128,10 +134,10 @@ it('sends separate locations and inclusive birth and death ranges, preserving ci
     birthDate: '00/00/1911 - 31/12/1911',
     deathDate: '00/00/1974 - 31/12/1974',
     fuzzy: 'false',
-    size: '1300',
+    size: '1000',
   });
   expect(result).toMatchObject({
-    limit: 1300,
+    limit: 1000,
     total: 1,
     as_of: '2026-11-30',
     records: [
@@ -265,8 +271,8 @@ it('distinguishes a true miss from a failed search inside HTTP 200', async () =>
   expect(resultText(result)).toContain('invalid_response');
 });
 
-it('compares the complete recorded surname even when another hit shares a token', async () => {
-  const names = [
+it('drops partial-token hits on multi-token surnames and still compares full recorded surnames on single-token searches', async () => {
+  const multiTokenNames = [
     { first: ['Valery', 'Rene', 'Marie', 'Georges'], last: 'Giscard D Estaing' },
     { first: ['Valery', 'Rene'], last: 'D Hert' },
   ];
@@ -275,18 +281,40 @@ it('compares the complete recorded surname even when another hit shares a token'
       ? metadata
       : page(
           url,
-          names.map((name, i) => ({ name, id: String(i), death: {} })),
+          multiTokenNames.map((name, i) => ({ name, id: String(i), death: {} })),
         ),
   );
-  const result = await runToolContract(matchRecordsTool, {
+  const multi = await runToolContract(matchRecordsTool, {
     person: { first_name: 'Valéry', last_name: 'Giscard d’Estaing' },
     sources: [source],
   });
-  expectParity(result);
-  const { matches } = matchRecordsTool.output.parse(result.structuredContent);
-  expect(matches?.map((m) => m.comparison.find((field) => field.field === 'name')?.status)).toEqual(
-    ['agrees', 'conflicts'],
+  expectParity(multi);
+  const { matches: multiMatches } = matchRecordsTool.output.parse(multi.structuredContent);
+  expect(
+    multiMatches?.map((m) => m.comparison.find((field) => field.field === 'name')?.status),
+  ).toEqual(['agrees']);
+
+  const singleTokenNames = [
+    { first: ['Yves'], last: 'Goff' },
+    { first: ['Yves'], last: 'Le Goff' },
+  ];
+  mockFetch((url) =>
+    url.pathname.endsWith('/version')
+      ? metadata
+      : page(
+          url,
+          singleTokenNames.map((name, i) => ({ name, id: String(i), death: {} })),
+        ),
   );
+  const single = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Yves', last_name: 'Goff' },
+    sources: [source],
+  });
+  expectParity(single);
+  const { matches: singleMatches } = matchRecordsTool.output.parse(single.structuredContent);
+  expect(
+    singleMatches?.map((m) => m.comparison.find((field) => field.field === 'name')?.status),
+  ).toEqual(['agrees', 'conflicts']);
 });
 
 it('groups the same INSEE death with its ins copy while leaving conflicting certificates, partial dates and namesakes alone', async () => {
@@ -369,4 +397,390 @@ it('groups the same INSEE death with its ins copy while leaving conflicting cert
       }),
     ]),
   );
+});
+
+it('keeps single-token surname queries, multi-part given-name tokens, and HTTP 422 validation errors intact', async () => {
+  const seen: URLSearchParams[] = [];
+  const beregovoy = {
+    id: 'jJDpcH6Sv710',
+    name: { first: ['Pierre', 'Eugene'], last: 'Beregovoy' },
+    death: { date: '19930501', location: { city: 'Paris', country: 'France' } },
+  };
+  let mode: 'ok' | 'validation422' = 'ok';
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    seen.push(new URLSearchParams(url.searchParams));
+    if (mode === 'validation422') {
+      return Response.json(
+        {
+          message: 'Validation Failed',
+          code: 'VALIDATION_FAILED',
+          details: [{ field: 'sort', code: 'INVALID_FIELD' }],
+        },
+        { status: 422 },
+      );
+    }
+    return page(url, [beregovoy], 1);
+  });
+
+  const single = await search({
+    source,
+    first_name: 'Pierre Jean',
+    last_name: 'Bérégovoy',
+    limit: 10,
+  });
+  expect(seen[0]?.get('lastName')).toBe('Bérégovoy');
+  expect(seen[0]?.get('firstName')).toBe('Pierre Jean');
+  expect(seen[0]?.get('size')).toBe('10');
+  expect(single).toMatchObject({ total: 1, has_more: false });
+  expect(single.records[0]?.details.surname).toBe('Beregovoy');
+
+  mode = 'validation422';
+  const rejected = await runToolContract(searchRecordsTool, {
+    source,
+    last_name: 'Delacroix',
+  });
+  expectInvalid(rejected, 'HTTP 422', 'upstream_rejected');
+  expect(rejected.structuredContent).toMatchObject({
+    error: { data: { status: 422, reason: 'upstream_rejected', retryable: false } },
+  });
+  expect(seen[1]?.get('lastName')).toBe('Delacroix');
+});
+
+it('drops partial-word surname hits and reports exact total 0 when all matchID rows are read from offset 0', async () => {
+  let requests = 0;
+  const partialRows = [
+    {
+      id: '0O0O_3kZi71t',
+      name: { first: ['Charles', 'Henri'], last: 'De Pelacot' },
+      birth: { date: '19050411', location: { city: ['Lyon', 'Lyon 3e Arrondissement'] } },
+      death: { date: '19740301', location: { city: 'Boulogne-Billancourt' } },
+    },
+    {
+      id: 'dZTmRNOKuXO7',
+      name: { first: ['Charles', 'Edmond'], last: 'De La Chapelle-Bizot' },
+      birth: { date: '19050119', location: { city: ['Lyon', 'Lyon 2e Arrondissement'] } },
+      death: { date: '19881010', location: { city: ['Paris', 'Paris 16e Arrondissement'] } },
+    },
+  ];
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    requests++;
+    return page(url, partialRows, 2);
+  });
+
+  const result = await search({
+    source,
+    first_name: 'Charles',
+    last_name: 'De Gaulle',
+    birth_place: 'Lyon',
+    birth_year_from: 1900,
+    birth_year_to: 1905,
+  });
+  expect(requests).toBe(1);
+  expect(result).toMatchObject({ total: 0, records: [], has_more: false });
+  expect(result.next_offset).toBeUndefined();
+  expect(result.notices?.join(' ')).toContain('No matching entries');
+  expect(result.notices?.join(' ')).not.toContain('partial-word');
+});
+
+it('filters multi-token surnames across bounded pages by consumed upstream positions within the 10,000-row window', async () => {
+  const upstreamTotal = 151318;
+  const rows = (start: number, count: number) =>
+    Array.from({ length: count }, (_, idx) => {
+      const pos = start + idx;
+      if (pos < 13) {
+        return { id: `gaulle-${pos}`, name: { first: ['Marie'], last: 'Gaulle' }, death: {} };
+      }
+      if (pos < 30) {
+        const last = pos === 14 ? 'De-Gaulle' : pos === 15 ? 'De Gaulle-Anthonioz' : 'De Gaulle';
+        return { id: `de-gaulle-${pos}`, name: { first: ['Jean'], last }, death: {} };
+      }
+      return {
+        id: `other-${pos}`,
+        name: { first: ['Paul'], last: 'De Leusse De Syon' },
+        death: {},
+      };
+    });
+
+  const fetched: Array<{ page: number; size: number }> = [];
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    const p = Number(url.searchParams.get('page'));
+    const size = Number(url.searchParams.get('size'));
+    fetched.push({ page: p, size });
+    const start = (p - 1) * size;
+    const count = Math.max(0, Math.min(size, upstreamTotal - start));
+    return page(url, rows(start, count), upstreamTotal);
+  });
+
+  const page1 = await search({ source, last_name: 'De Gaulle', limit: 10, offset: 0 });
+  expect(fetched).toEqual([{ page: 1, size: 100 }]);
+  expect(page1.records).toHaveLength(10);
+  expect(page1.records.map((r) => r.details.id)).toEqual(
+    Array.from({ length: 10 }, (_, i) => `de-gaulle-${13 + i}`),
+  );
+  expect(page1).toMatchObject({ total: upstreamTotal, has_more: true, next_offset: 23 });
+  expect(page1.notices?.join(' ')).toContain('partial-word');
+  expect(page1.notices?.join(' ')).toContain('10,000');
+
+  fetched.length = 0;
+  const page2 = await search({ source, last_name: 'De Gaulle', limit: 10, offset: 23 });
+  expect(fetched).toHaveLength(3);
+  expect(page2.records).toHaveLength(7);
+  expect(page2.records.map((r) => r.details.id)).toEqual(
+    Array.from({ length: 7 }, (_, i) => `de-gaulle-${23 + i}`),
+  );
+  expect(page2).toMatchObject({ total: upstreamTotal, has_more: true, next_offset: 300 });
+  expect(page2.notices?.join(' ')).toContain('partial-word');
+
+  fetched.length = 0;
+  const page3 = await search({ source, last_name: 'De Gaulle', limit: 10, offset: 300 });
+  expect(fetched).toHaveLength(3);
+  expect(page3).toMatchObject({
+    total: upstreamTotal,
+    records: [],
+    has_more: true,
+    next_offset: 600,
+  });
+  expect(page3.notices?.join(' ')).not.toContain('past the last visible match');
+
+  fetched.length = 0;
+  const tail = await search({ source, last_name: 'De Gaulle', limit: 10, offset: 9950 });
+  expect(fetched).toEqual([{ page: 100, size: 100 }]);
+  expect(tail).toMatchObject({ total: upstreamTotal, records: [], has_more: false });
+  expect(tail.next_offset).toBeUndefined();
+});
+
+it('handles multi-token offset past end and accepts hyphenated, apostrophe, joined, and accented surnames verbatim', async () => {
+  const sentLastNames: string[] = [];
+  const dataset = [
+    { id: 'se-1', name: { first: ['Jeanne'], last: 'Saint Exupery' }, death: {} },
+    { id: 'se-2', name: { first: ['Eugene'], last: 'Saint-Exupery' }, death: {} },
+    { id: 'se-3', name: { first: ['Gilles'], last: 'De Saint-Exupery' }, death: {} },
+    { id: 'se-4', name: { first: ['Paul'], last: 'Saint Martin' }, death: {} },
+    { id: 'lh-1', name: { first: ['Jules'], last: 'L Hoste' }, death: {} },
+    { id: 'lh-2', name: { first: ['Simone'], last: "L'Hoste" }, death: {} },
+    { id: 'lh-3', name: { first: ['Philippe'], last: 'Lhoste' }, death: {} },
+    { id: 'lh-4', name: { first: ['Jean'], last: 'Hoste' }, death: {} },
+  ];
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    const lastName = url.searchParams.get('lastName') ?? '';
+    sentLastNames.push(lastName);
+    const p = Number(url.searchParams.get('page'));
+    const size = Number(url.searchParams.get('size'));
+    const start = (p - 1) * size;
+    const slice = dataset.slice(start, start + size);
+    return page(url, slice, dataset.length);
+  });
+
+  const saint = await search({ source, last_name: 'Saint-Exupéry', limit: 10 });
+  expect(saint.total).toBe(3);
+  expect(saint.records.map((r) => r.details.id)).toEqual(['se-1', 'se-2', 'se-3']);
+  expect(saint.notices?.join(' ')).not.toContain('partial-word');
+
+  const lhoste = await search({ source, last_name: "L'Hoste", limit: 10 });
+  expect(lhoste.total).toBe(3);
+  expect(lhoste.records.map((r) => r.details.id)).toEqual(['lh-1', 'lh-2', 'lh-3']);
+
+  const pastEnd = await search({ source, last_name: "L'Hoste", offset: 50, limit: 10 });
+  expect(pastEnd).toMatchObject({ total: dataset.length, records: [], has_more: false });
+  expect(pastEnd.notices?.join(' ')).toContain('Offset is past the last visible match');
+
+  expect(sentLastNames).toEqual(['Saint-Exupéry', "L'Hoste", "L'Hoste"]);
+});
+
+it('caps fr_insee_deaths pageLimit at 1000 with score/deathDate sort and filters Yves Le Goff across 1,088 rows in 2 requests', async () => {
+  const allRows = [
+    ...Array.from({ length: 41 }, (_, i) => ({
+      id: `legoff-${i}`,
+      name: { first: ['Yves'], last: 'Le Goff' },
+      birth: { date: '19210510' },
+      death: { date: `197201${String((i % 28) + 1).padStart(2, '0')}` },
+    })),
+    {
+      id: 'goff-41',
+      name: { first: ['Yves'], last: 'Goff' },
+      birth: { date: '19210301' },
+      death: { date: '20010602' },
+    },
+    ...Array.from({ length: 1046 }, (_, i) => ({
+      id: `lefloch-${i}`,
+      name: { first: ['Yves'], last: 'Le Floch' },
+      birth: { date: '19210704' },
+      death: { date: '19800101' },
+    })),
+  ];
+  const calls: Array<{ page: number; size: number; sort: string | null }> = [];
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    const p = Number(url.searchParams.get('page'));
+    const size = Number(url.searchParams.get('size'));
+    calls.push({ page: p, size, sort: url.searchParams.get('sort') });
+    const start = (p - 1) * size;
+    return page(url, allRows.slice(start, start + size), allRows.length);
+  });
+
+  const matched = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Yves', last_name: 'Le Goff', birth_date: '1921' },
+    sources: [source],
+  });
+  expectParity(matched);
+  const parsed = matchRecordsTool.output.parse(matched.structuredContent);
+  expect(calls).toEqual([
+    { page: 1, size: 1000, sort: JSON.stringify([{ score: 'desc' }, { deathDate: 'asc' }]) },
+    { page: 2, size: 1000, sort: JSON.stringify([{ score: 'desc' }, { deathDate: 'asc' }]) },
+  ]);
+  expect(parsed.sources).toEqual([
+    expect.objectContaining({ source, status: 'ok', total: 41, compared: 41 }),
+  ]);
+  expect(parsed.matches?.length).toBeGreaterThan(0);
+  expect(parsed.matches?.every((m) => m.person_name === 'Yves Le Goff')).toBe(true);
+});
+
+it('maps matchID HTTP 422 anonymous quota exhaustion to rate_limited while bounding error-body reads', async () => {
+  const quotaMessage =
+    'No token provided and temporary anonymous usage expired, please register with email or wait 24 hours';
+  let quotaCalls = 0;
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    quotaCalls++;
+    return Response.json({ message: quotaMessage }, { status: 422 });
+  });
+
+  const quotaResult = await runToolContract(searchRecordsTool, {
+    source,
+    last_name: 'Pompidou',
+  });
+  expect(quotaCalls).toBe(1);
+  expect(quotaResult).toMatchObject({
+    isError: true,
+    structuredContent: {
+      error: {
+        code: JsonRpcErrorCode.RateLimited,
+        data: {
+          status: 422,
+          reason: 'rate_limited',
+          retryable: true,
+          retryAfter: 86400,
+          recovery: { hint: rateLimitedHint },
+        },
+      },
+    },
+  });
+  expect(resultText(quotaResult)).toContain('rate_limited');
+  expect(resultText(quotaResult)).toContain(rateLimitedHint);
+  expect(resultText(quotaResult)).not.toContain('please register with email');
+
+  const discovery = await runToolContract(findPersonTool, {
+    sources: [source],
+    last_name: 'Pompidou',
+  });
+  expectParity(discovery);
+  expect(discovery.structuredContent).toMatchObject({
+    records: [{ source, status: 'unavailable', reason: 'rate_limited' }],
+  });
+
+  // Non-JSON and oversized 422 bodies remain upstream_rejected (retryable: false).
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    return new Response('<html>422 Unprocessable Entity</html>', {
+      status: 422,
+      headers: { 'content-type': 'text/html' },
+    });
+  });
+  const nonJson = await runToolContract(searchRecordsTool, { source, last_name: 'Pompidou' });
+  expectInvalid(nonJson, 'HTTP 422', 'upstream_rejected');
+  expect(nonJson.structuredContent).toMatchObject({
+    error: { data: { status: 422, reason: 'upstream_rejected', retryable: false } },
+  });
+
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    return new Response(
+      JSON.stringify({ message: `${'x'.repeat(16_000)} temporary anonymous usage expired` }),
+      { status: 422, headers: { 'content-type': 'application/json' } },
+    );
+  });
+  const oversized = await runToolContract(searchRecordsTool, { source, last_name: 'Pompidou' });
+  expectInvalid(oversized, 'HTTP 422', 'upstream_rejected');
+});
+
+it('retries a 422 quota reply without a wait duration, bounds stalled 422 bodies to 2s, and honors caller abort', async () => {
+  // Run caller-abort first on real timers before fake-timer cases advance an isolated pacer clock.
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    markStarted();
+    return new Response(new ReadableStream({ start() {} }), {
+      status: 422,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+  const controller = new AbortController();
+  const aborted = searchRecords(
+    { source, last_name: 'Pompidou', limit: 10, offset: 0 },
+    controller.signal,
+  );
+  await started;
+  const reason = new DOMException('Cancelled by caller', 'AbortError');
+  controller.abort(reason);
+  await expect(aborted).rejects.toBe(reason);
+
+  // Isolate fake-timer tests on a fresh module graph so advancing timers cannot skew the shared pacer.
+  vi.resetModules();
+  vi.useFakeTimers();
+  const { searchRecordsTool: isolatedTool } = await import(
+    '../../src/mcp-server/tools/definitions/search-records.tool.js'
+  );
+  let retryCalls = 0;
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    retryCalls++;
+    return Response.json({ message: 'Temporary anonymous usage expired' }, { status: 422 });
+  });
+  const retryPending = runToolContract(isolatedTool, { source, last_name: 'Pompidou' });
+  await vi.advanceTimersByTimeAsync(10_000);
+  const retried = await retryPending;
+  expect(retryCalls).toBe(3);
+  expect(retried).toMatchObject({
+    isError: true,
+    structuredContent: {
+      error: {
+        code: JsonRpcErrorCode.RateLimited,
+        data: { reason: 'rate_limited', retryable: true, recovery: { hint: rateLimitedHint } },
+      },
+    },
+  });
+
+  // Stalled 422 body hits the 2-second error-body timeout and falls back to upstream_rejected.
+  mockFetch((url) => {
+    if (url.hostname !== 'deces.matchid.io') throw new Error(`Unexpected host ${url.hostname}`);
+    if (url.pathname.endsWith('/version')) return metadata;
+    return new Response(new ReadableStream({ start() {} }), {
+      status: 422,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+  const stalledPending = runToolContract(isolatedTool, { source, last_name: 'Pompidou' });
+  await vi.advanceTimersByTimeAsync(3_000);
+  const stalled = await stalledPending;
+  expectInvalid(stalled, 'HTTP 422', 'upstream_rejected');
+  expect(stalled.structuredContent).toMatchObject({
+    error: { data: { status: 422, reason: 'upstream_rejected', retryable: false } },
+  });
 });

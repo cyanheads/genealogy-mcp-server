@@ -11,6 +11,17 @@ export const trialFields = [
   'description.a1_description_2',
 ] as const;
 
+const unavailableDescription = /^Online description unavailable\b/iu;
+
+/**
+ * Reject non-person VPRS 30 text before name matching: sitting dates (`March 1859`, `6 December 1875`,
+ * `1888`), digit-bearing archival notes (`[Inc: Aug 1910 Newspapers]`, `REFER TO FILE 5/1938`,
+ * `part 1`), and PROV's `Online description unavailable...` boilerplate.
+ */
+function isNonPersonTrialText(value: string): boolean {
+  return /\d/u.test(value) || unavailableDescription.test(value.trimStart());
+}
+
 /** A brief may have an inverted name or a case number followed by free text naming the accused. */
 export function trialReader(input: RecordQuery) {
   const first = input.first_name && phraseMatcher(input.first_name);
@@ -22,10 +33,10 @@ export function trialReader(input: RecordQuery) {
     listing: string | undefined,
     details: GenealogyRecord['details'],
   ) => {
-    const numbered = heading && /\d/u.test(heading);
-    if (numbered) details.case_number = heading;
+    const numbered = Boolean(heading && /\d/u.test(heading));
     const raw = listing ?? (numbered ? undefined : heading);
-    if (!raw) return;
+    if (!raw || isNonPersonTrialText(raw)) return;
+    if (numbered && heading) details.case_number = heading;
     const persons: GenealogyRecord['persons'] = [];
     let matches = false;
     for (const part of raw.replace(/^\[|\]$/gu, '').split(/\s+(?:and|&)\s+/iu)) {
@@ -44,7 +55,7 @@ export function trialReader(input: RecordQuery) {
         }
         // Undelimited runs can contain several people. Keep the transcription, not a guessed split.
         const words = foldWords(text).split(' ');
-        if (words.length > 3 || /\d/u.test(text)) {
+        if (words.length > 3) {
           if (pair ? pair(text) : (!first || first(text)) && (!last || last(text))) matches = true;
           continue;
         }

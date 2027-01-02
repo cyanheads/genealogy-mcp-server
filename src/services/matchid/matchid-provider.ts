@@ -3,14 +3,19 @@
  * @module services/matchid/matchid-provider
  */
 import { z } from '@cyanheads/mcp-ts-core';
-import { invalidParams, serializationError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  invalidParams,
+  JsonRpcErrorCode,
+  McpError,
+  serializationError,
+} from '@cyanheads/mcp-ts-core/errors';
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import { datasetDate } from '../genealogy/dataset-date.js';
-import { requiredWords } from '../genealogy/name-folding.js';
+import { requiredWords, spacedWords, surnameMatcher } from '../genealogy/name-folding.js';
 import { recordedBirthNotice, toRecordPage } from '../genealogy/record-page.js';
 import type { GenealogyRecord, RecordProvider, RecordQuery } from '../genealogy/records.js';
 import { readPartialDate } from '../genealogy/source-date.js';
-import { requestJson } from '../genealogy/upstream.js';
+import { type ErrorBodyInspector, rateLimitedHint, requestJson } from '../genealogy/upstream.js';
 
 const site = 'https://deces.matchid.io/';
 const base = `${site}deces/api/v1/`;
@@ -24,14 +29,35 @@ const pacer = createPacer({
 });
 /** The maximum number of matchID hits the API allows callers to page through. */
 export const matchIdWindow = 10000;
-const sort = JSON.stringify([
-  { score: 'desc' },
-  { deathDate: 'asc' },
-  { birthDate: 'asc' },
-  { lastName: 'asc' },
-  { firstName: 'asc' },
-  { deathLocationCode: 'asc' },
-]);
+const matchIdPageLimit = 1000;
+/** Divisors of `matchIdWindow` so filtered pages stay aligned inside the 10,000-row window. */
+const filteredBatchSizes = [100, 200, 250, 500, matchIdPageLimit] as const;
+const maxFilteredRequests = 3;
+const sort = JSON.stringify([{ score: 'desc' }, { deathDate: 'asc' }]);
+const anonymousQuotaExpired = /temporary anonymous usage expired/iu;
+const quotaWaitHours = /\bwait\s+(\d+)\s+hours?\b/iu;
+const partialSurnameNotice =
+  'matchID matches any word of a multi-word surname, so total includes partial-word matches; only full-surname matches are returned and next_offset advances by upstream positions checked.';
+const windowLimitNotice =
+  'matchID exposes only the first 10,000 results. Narrow by year or place for the remainder.';
+const inspectMatchIdError: ErrorBodyInspector = {
+  statuses: [422],
+  inspect(_status, body, retryAfter) {
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) return;
+    const message = Reflect.get(body, 'message');
+    if (typeof message !== 'string' || !anonymousQuotaExpired.test(message)) return;
+    const waitHours = quotaWaitHours.exec(message)?.[1];
+    const waitSeconds = retryAfter ?? (waitHours ? Number(waitHours) * 3600 : undefined);
+    throw new McpError(JsonRpcErrorCode.RateLimited, 'matchID anonymous usage quota expired.', {
+      status: 422,
+      reason: 'rate_limited',
+      retryable: true,
+      ...(waitSeconds !== undefined &&
+        Number.isSafeInteger(waitSeconds) && { retryAfter: waitSeconds }),
+      recovery: { hint: rateLimitedHint },
+    });
+  },
+};
 const placeSyntax =
   'city name, department:75 for a department code or country:France for a country';
 const placeFields = new Map([
@@ -172,20 +198,61 @@ async function search(input: RecordQuery, signal: AbortSignal) {
   setPlace(params, 'birth', input.birth_place);
   setYears(params, 'birthDate', input.birth_year_from, input.birth_year_to);
   setYears(params, 'deathDate', input.year_from, input.year_to);
-  /**
-   * A partial final page still counts in full against the backend's window. Pick an aligned
-   * size only at that edge, so ordinary requests keep the caller's page size.
-   */
-  const end = Math.min(input.offset + input.limit, matchIdWindow);
-  let size = end - input.offset;
-  while (Math.ceil(end / size) * size > matchIdWindow) size++;
-  params.set('size', String(size));
-  const [page, updated] = await Promise.all([
-    readPage(input, url, end, size, signal),
-    asOf(input.source, signal),
-  ]);
+  const filterSurname =
+    input.last_name && spacedWords(input.last_name).split(' ').length > 1
+      ? surnameMatcher(input.last_name)
+      : undefined;
+  let pagePromise: ReturnType<typeof readPage>;
+  if (filterSurname) {
+    const size = filteredBatchSizes.find((batch) => batch >= input.limit) ?? matchIdPageLimit;
+    params.set('size', String(size));
+    pagePromise = readFilteredPage(input, url, size, filterSurname, signal);
+  } else {
+    /**
+     * A partial final page still counts in full against the backend's window. Pick an aligned
+     * size only at that edge, so ordinary requests keep the caller's page size.
+     */
+    const end = Math.min(input.offset + input.limit, matchIdWindow);
+    let size = end - input.offset;
+    while (Math.ceil(end / size) * size > matchIdWindow) size++;
+    params.set('size', String(size));
+    pagePromise = readPage(input, url, end, size, signal);
+  }
+  const [page, updated] = await Promise.all([pagePromise, asOf(input.source, signal)]);
   if (updated) page.as_of = updated;
   return page;
+}
+
+async function fetchSearchPage(
+  url: URL,
+  page: number,
+  size: number,
+  total: number | undefined,
+  start: number,
+  signal: AbortSignal,
+) {
+  url.searchParams.set('page', String(page));
+  const parsed = envelope.safeParse(
+    await requestJson(url, pacer, signal, 'matchID', undefined, inspectMatchIdError),
+  );
+  if (!parsed.success)
+    throw serializationError('matchID did not return a valid search page.', {
+      reason: 'invalid_response',
+      retryable: false,
+    });
+  const response = parsed.data.response;
+  const expectedTotal = total ?? response.total;
+  if (
+    response.page !== page ||
+    response.size !== size ||
+    response.total !== expectedTotal ||
+    response.persons.length !== Math.max(0, Math.min(size, expectedTotal - start))
+  )
+    throw serializationError('matchID returned inconsistent pagination. Restart at offset zero.', {
+      reason: 'invalid_response',
+      retryable: false,
+    });
+  return response;
 }
 
 async function readPage(
@@ -202,26 +269,8 @@ async function readPage(
     start < Math.min(end, total ?? end);
     start += size
   ) {
-    const page = start / size + 1;
-    url.searchParams.set('page', String(page));
-    const parsed = envelope.safeParse(await requestJson(url, pacer, signal, 'matchID'));
-    if (!parsed.success)
-      throw serializationError('matchID did not return a valid search page.', {
-        reason: 'invalid_response',
-        retryable: false,
-      });
-    const response = parsed.data.response;
+    const response = await fetchSearchPage(url, start / size + 1, size, total, start, signal);
     total ??= response.total;
-    if (
-      response.page !== page ||
-      response.size !== size ||
-      response.total !== total ||
-      response.persons.length !== Math.max(0, Math.min(size, total - start))
-    )
-      throw serializationError(
-        'matchID returned inconsistent pagination. Restart at offset zero.',
-        { reason: 'invalid_response', retryable: false },
-      );
     records.push(
       ...response.persons.slice(Math.max(0, input.offset - start), end - start).map(normalize),
     );
@@ -230,14 +279,62 @@ async function readPage(
   const notices: string[] = [];
   if (input.birth_year_from !== undefined || input.birth_year_to !== undefined)
     notices.push(recordedBirthNotice);
-  if (total > matchIdWindow)
-    notices.push(
-      'matchID exposes only the first 10,000 results. Narrow by year or place for the remainder.',
-    );
+  if (total > matchIdWindow) notices.push(windowLimitNotice);
   return toRecordPage(input, {
     total,
     records,
     positions: { read: records.length, total: Math.min(matchIdWindow, total) },
+    notices,
+    asOf: undefined,
+  });
+}
+
+async function readFilteredPage(
+  input: RecordQuery,
+  url: URL,
+  size: number,
+  filterSurname: (field: string) => boolean,
+  signal: AbortSignal,
+) {
+  const records: GenealogyRecord[] = [];
+  let total: number | undefined;
+  let cursor = input.offset;
+  for (
+    let start = input.offset - (input.offset % size), requests = 0;
+    start < Math.min(matchIdWindow, total ?? matchIdWindow) &&
+    cursor < Math.min(matchIdWindow, total ?? matchIdWindow) &&
+    records.length < input.limit &&
+    requests < maxFilteredRequests;
+    start += size, requests++
+  ) {
+    const response = await fetchSearchPage(url, start / size + 1, size, total, start, signal);
+    total ??= response.total;
+    for (let i = Math.max(0, cursor - start); i < response.persons.length; i++) {
+      const row = response.persons[i];
+      const matched = Boolean(row?.name.last && filterSurname(row.name.last));
+      if (records.length >= input.limit) {
+        if (matched) break;
+        cursor = start + i + 1;
+        continue;
+      }
+      cursor = start + i + 1;
+      if (row && matched) records.push(normalize(row));
+    }
+  }
+  if (total === undefined) throw new Error('Missing matchID page.');
+  const exactTotal =
+    total === 0 || (input.offset === 0 && cursor >= total && total <= matchIdWindow);
+  const notices: string[] = [];
+  if (input.birth_year_from !== undefined || input.birth_year_to !== undefined)
+    notices.push(recordedBirthNotice);
+  if (!exactTotal) notices.push(partialSurnameNotice);
+  if (total > matchIdWindow) notices.push(windowLimitNotice);
+  return toRecordPage(input, {
+    total: exactTotal ? records.length : total,
+    records,
+    ...(!exactTotal && {
+      positions: { read: cursor - input.offset, total: Math.min(matchIdWindow, total) },
+    }),
     notices,
     asOf: undefined,
   });
@@ -275,11 +372,11 @@ export const matchidProvider: RecordProvider = {
       },
       group: 'death',
       window: 'death',
-      pageLimit: 1300,
+      pageLimit: matchIdPageLimit,
     },
   ],
   nameSyntax:
-    'matchID searches given names and surname separately with fuzzy matching off. A token can match part of a multi-name field. For place and birth_place use a city, department:75 or country:France.',
+    'matchID searches given names and surname separately with fuzzy matching off. Given-name tokens can match part of a multi-name field; multi-word surnames are filtered locally to the complete surname. For place and birth_place use a city, department:75 or country:France.',
   asOf,
   search,
 };
