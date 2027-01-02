@@ -1251,3 +1251,172 @@ it('rejects mirrored Swedish court and mirror index IDs locally as invalid_ident
 
   expect(requests).toHaveLength(0);
 });
+
+it('rejects repeated RealName words and prefix bypasses on WikiTree candidates while keeping Eleanor (#159) and strips post-comma PersonNameLastName titles (#162)', async () => {
+  const elmptRecord = {
+    Person: [
+      {
+        '@pid': 'p-cornelia',
+        PersonName: { PersonNameFirstName: 'Cornelia', PersonNameLastName: 'Carbentus' },
+      },
+      {
+        '@pid': 'p-franklin',
+        PersonName: { PersonNameFirstName: 'Franklin James', PersonNameLastName: 'Roosevelt' },
+      },
+      {
+        '@pid': 'p-eleanor',
+        PersonName: { PersonNameFirstName: 'Eleanor', PersonNameLastName: 'Roosevelt' },
+      },
+      {
+        '@pid': 'p-elmpt',
+        PersonName: {
+          PersonNameFirstName: 'Anna Maria',
+          PersonNamePrefixLastName: 'van',
+          PersonNameLastName: 'Elmpt, Freule',
+        },
+      },
+    ],
+    Event: { '@eid': 'e1', EventType: 'Registratie', EventDate: { Year: '1900' } },
+    RelationEP: [
+      { PersonKeyRef: 'p-cornelia', EventKeyRef: 'e1', RelationType: 'Geregistreerde' },
+      { PersonKeyRef: 'p-franklin', EventKeyRef: 'e1', RelationType: 'Geregistreerde' },
+      { PersonKeyRef: 'p-eleanor', EventKeyRef: 'e1', RelationType: 'Geregistreerde' },
+      { PersonKeyRef: 'p-elmpt', EventKeyRef: 'e1', RelationType: 'Geregistreerde' },
+    ],
+    Source: {},
+  };
+
+  const { requests } = stubFetchByHost((url) => {
+    if (url.hostname === 'api.openarchieven.nl') return elmptRecord;
+    if (url.hostname === 'api.wikitree.com' && url.searchParams.get('action') === 'searchPerson') {
+      const first = url.searchParams.get('FirstName');
+      const last = url.searchParams.get('LastName');
+      if (first === 'Cornelia' && last === 'Carbentus') {
+        return [
+          {
+            status: 0,
+            start: 0,
+            limit: 10,
+            total: 1,
+            matches: [
+              {
+                Id: 3432,
+                Name: 'Carbentus-1',
+                Privacy: 60,
+                IsLiving: 0,
+                FirstName: 'Anna Cornelia',
+                RealName: 'Anna Cornelia',
+                LastNameAtBirth: 'Carbentus',
+                LastNameCurrent: 'van Gogh',
+                DeathDate: '1907-04-29',
+              },
+            ],
+          },
+        ];
+      }
+      if (first === 'Franklin James' && last === 'Roosevelt') {
+        return [
+          {
+            status: 0,
+            start: 0,
+            limit: 10,
+            total: 1,
+            matches: [
+              {
+                Id: 1,
+                Name: 'Roosevelt-1',
+                Privacy: 60,
+                IsLiving: 0,
+                FirstName: 'Franklin',
+                MiddleName: 'Delano',
+                RealName: 'Franklin',
+                Nicknames: 'FDR',
+                LastNameAtBirth: 'Roosevelt',
+                DeathDate: '1945-04-12',
+              },
+            ],
+          },
+        ];
+      }
+      if (first === 'Eleanor' && last === 'Roosevelt') {
+        return [
+          {
+            status: 0,
+            start: 0,
+            limit: 10,
+            total: 1,
+            matches: [
+              {
+                Id: 10,
+                Name: 'Roosevelt-10',
+                Privacy: 60,
+                IsLiving: 0,
+                FirstName: 'Anna',
+                MiddleName: 'Eleanor',
+                RealName: 'Eleanor',
+                LastNameAtBirth: 'Roosevelt',
+                DeathDate: '1962-11-07',
+              },
+            ],
+          },
+        ];
+      }
+      if (first === 'Anna Maria' && last === 'van Elmpt') {
+        return [
+          {
+            status: 0,
+            start: 0,
+            limit: 10,
+            total: 1,
+            matches: [
+              {
+                Id: 500,
+                Name: 'Van_Elmpt-1',
+                Privacy: 60,
+                IsLiving: 0,
+                FirstName: 'Anna Maria',
+                LastNameAtBirth: 'van Elmpt',
+                DeathDate: '1920-01-01',
+              },
+            ],
+          },
+        ];
+      }
+      return [{ status: 0, start: 0, limit: 10, total: 0, matches: [] }];
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const result = await runToolContract(matchProfilesTool, { record_id: 'rhl:elmpt-preferred' });
+  expectParity(result);
+  const data = matchProfilesTool.output.parse(result.structuredContent);
+  const byName = new Map((data.persons ?? []).map((p) => [p.name, p]));
+
+  expect(byName.get('Cornelia Carbentus')?.candidates[0]?.comparison).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: 'name', status: 'conflicts', note: 'Given names differ.' }),
+    ]),
+  );
+  expect(byName.get('Franklin James Roosevelt')?.candidates[0]?.comparison).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: 'name', status: 'conflicts', note: 'Given names differ.' }),
+    ]),
+  );
+  expect(byName.get('Eleanor Roosevelt')?.candidates[0]?.comparison).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        field: 'name',
+        status: 'agrees',
+        note: expect.stringContaining('preferred'),
+      }),
+    ]),
+  );
+  expect(
+    requests.some(
+      (r) => r.hostname === 'api.wikitree.com' && r.searchParams.LastName === 'van Elmpt',
+    ),
+  ).toBe(true);
+  expect(byName.get('Anna Maria van Elmpt, Freule')?.candidates[0]?.comparison).toEqual(
+    expect.arrayContaining([expect.objectContaining({ field: 'name', status: 'agrees' })]),
+  );
+});

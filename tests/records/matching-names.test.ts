@@ -3,6 +3,8 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { matchProfilesTool } from '../../src/mcp-server/tools/definitions/match-profiles.tool.js';
 import { matchRecordsTool } from '../../src/mcp-server/tools/definitions/match-records.tool.js';
+import type { GenealogyRecord } from '../../src/services/genealogy/records.js';
+import * as archiveAliasesModule from '../../src/services/mirror/archives/aliases.js';
 import { mirrorProvider } from '../../src/services/mirror/mirror-provider.js';
 import { expectParity, mockFetch } from './fixtures.js';
 
@@ -297,6 +299,409 @@ it('removes archive titles from both parent filters and direct searches', async 
             ]),
           },
         ],
+      },
+    ],
+  });
+});
+
+it('does not treat a relative’s repeated multi-word RealName as a preferred name (#159)', async () => {
+  const vanGogh = {
+    Id: 101,
+    Name: 'Van_Gogh-33',
+    Privacy: 60,
+    IsLiving: 0,
+    FirstName: 'Vincent Willem',
+    RealName: 'Vincent Willem',
+    LastNameAtBirth: 'van Gogh',
+    LastNameCurrent: 'van Gogh',
+    Mother: 102,
+  };
+  const mother = {
+    Id: 102,
+    Name: 'Carbentus-1',
+    Privacy: 60,
+    IsLiving: 0,
+    FirstName: 'Anna Cornelia',
+    RealName: 'Anna Cornelia',
+    LastNameAtBirth: 'Carbentus',
+    LastNameCurrent: 'van Gogh',
+  };
+  const recordId = '11111111-2222-3333-4444-555555555555';
+  mockFetch((url) => {
+    if (url.hostname === 'api.wikitree.com') {
+      const action = url.searchParams.get('action');
+      if (action === 'getPeople') {
+        const key = url.searchParams.get('keys') ?? '';
+        const person = key === 'Van_Gogh-33' ? vanGogh : mother;
+        return [
+          {
+            status: '',
+            resultByKey: { [key]: { Id: person.Id } },
+            people: { [person.Id]: person },
+          },
+        ];
+      }
+      if (action === 'getRelatives') {
+        return [{ status: 0, items: [{ person: { ...vanGogh, Parents: [mother] } }] }];
+      }
+    }
+    if (url.hostname === 'api.openarchieven.nl') {
+      if (url.pathname.endsWith('/show.json')) {
+        return {
+          Person: [
+            {
+              '@pid': 'p1',
+              PersonName: {
+                PersonNameFirstName: 'Vincent Willem',
+                PersonNamePrefixLastName: 'van',
+                PersonNameLastName: 'Gogh',
+              },
+            },
+            {
+              '@pid': 'p2',
+              PersonName: { PersonNameFirstName: 'Cornelia', PersonNameLastName: 'Carbentus' },
+            },
+          ],
+          Event: { '@eid': 'e', EventType: 'Geboorte', EventDate: { Year: '1853' } },
+          RelationEP: [
+            { PersonKeyRef: 'p1', EventKeyRef: 'e', RelationType: 'Kind' },
+            { PersonKeyRef: 'p2', EventKeyRef: 'e', RelationType: 'Moeder' },
+          ],
+          Source: { SourceType: 'BS Geboorte' },
+        };
+      }
+      return {
+        response: {
+          number_found: 1,
+          docs: [
+            {
+              pid: 'p1',
+              archive_code: 'bhi',
+              identifier: recordId,
+              personname: 'Vincent Willem van Gogh',
+              relationtype: 'Kind',
+              eventtype: 'Geboorte',
+              eventdate: { year: 1853 },
+            },
+          ],
+        },
+      };
+    }
+    return new Response(null, { status: 404 });
+  });
+  const result = await runToolContract(matchRecordsTool, {
+    id: 'Van_Gogh-33',
+    sources: ['openarchieven'],
+  });
+  expectParity(result);
+  expect(result.structuredContent).toMatchObject({
+    matches: [
+      {
+        comparison: expect.arrayContaining([
+          expect.objectContaining({
+            field: 'mother',
+            status: 'conflicts',
+            note: 'Given names differ.',
+          }),
+        ]),
+      },
+    ],
+  });
+});
+
+it('matches French, Swedish, and Finnish inverted/parenthesized surnames and uses publisher for se_sbl institution (#160, se_sbl fold-in)', async () => {
+  vi.spyOn(mirrorProvider, 'search').mockImplementation(async ({ source, offset, limit }) => {
+    const rows: Record<string, GenealogyRecord> = {
+      fr_leonore: {
+        record_type: 'honour dossier',
+        persons: [{ name: 'Ferdinand LESSEPS DE', role: 'recipient' }],
+        event_date: { year: 1805, month: 11, day: 19, raw: '1805-11-19' },
+        details: { first_name: 'Ferdinand', last_name: 'LESSEPS DE', event_type: 'birth' },
+      },
+      se_sbl: {
+        record_type: 'biographical dictionary',
+        persons: [{ name: 'Baltzar B Platen, von', role: 'subject' }],
+        event_date: { year: 1829, raw: '1829' },
+        details: {
+          first_name: 'Baltzar B',
+          last_name: 'Platen, von',
+          event_type: 'death',
+          birth_date: { year: 1766, month: 5, day: 29, raw: '1766-05-29' },
+          archive: 'Papper (bl a brev, anteckningar och handlingar i RA och UUB).',
+        },
+      },
+      fi_ww2_pows: {
+        record_type: 'prisoner of war',
+        persons: [{ name: 'Paavo Karhos (ent. Krohin)', role: 'prisoner of war' }],
+        details: {
+          first_name: 'Paavo',
+          last_name: 'Karhos (ent. Krohin)',
+          birth_date: { year: 1913, month: 2, day: 17, raw: '1913-02-17' },
+        },
+      },
+    };
+    const row = rows[source];
+    return {
+      source,
+      offset,
+      limit,
+      total: row ? 1 : 0,
+      has_more: false,
+      records: row ? [row] : [],
+    };
+  });
+
+  const leonoreRes = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Ferdinand', last_name: 'de Lesseps', birth_date: '1805-11-19' },
+    sources: ['fr_leonore'],
+  });
+  expectParity(leonoreRes);
+  expect(leonoreRes.structuredContent).toMatchObject({
+    matches: [
+      {
+        person_name: 'Ferdinand LESSEPS DE',
+        conflicts_count: 0,
+        comparison: expect.arrayContaining([
+          expect.objectContaining({
+            field: 'name',
+            record: 'Ferdinand LESSEPS DE',
+            status: 'agrees',
+          }),
+        ]),
+      },
+    ],
+  });
+
+  const sblRes = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Baltzar', last_name: 'von Platen', birth_date: '1766-05-29' },
+    sources: ['se_sbl'],
+  });
+  expectParity(sblRes);
+  expect(sblRes.structuredContent).toMatchObject({
+    matches: [
+      {
+        person_name: 'Baltzar B Platen, von',
+        institution: 'Swedish National Archives (Riksarkivet)',
+        conflicts_count: 0,
+        comparison: expect.arrayContaining([
+          expect.objectContaining({
+            field: 'name',
+            record: 'Baltzar B Platen, von',
+            status: 'agrees',
+          }),
+        ]),
+      },
+    ],
+  });
+
+  const fiPrimaryRes = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Paavo', last_name: 'Karhos', birth_date: '1913-02-17' },
+    sources: ['fi_ww2_pows'],
+  });
+  expectParity(fiPrimaryRes);
+  expect(fiPrimaryRes.structuredContent).toMatchObject({
+    matches: [
+      {
+        person_name: 'Paavo Karhos (ent. Krohin)',
+        conflicts_count: 0,
+        comparison: expect.arrayContaining([
+          expect.objectContaining({
+            field: 'name',
+            record: 'Paavo Karhos (ent. Krohin)',
+            status: 'agrees',
+          }),
+        ]),
+      },
+    ],
+  });
+
+  const fiAltRes = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Paavo', last_name: 'Krohin', birth_date: '1913-02-17' },
+    sources: ['fi_ww2_pows'],
+  });
+  expectParity(fiAltRes);
+  expect(fiAltRes.structuredContent).toMatchObject({
+    matches: [
+      {
+        person_name: 'Paavo Karhos (ent. Krohin)',
+        conflicts_count: 0,
+        comparison: expect.arrayContaining([
+          expect.objectContaining({
+            field: 'name',
+            record: 'Paavo Karhos (ent. Krohin)',
+            status: 'agrees',
+            note: expect.stringContaining('former or variant surname'),
+          }),
+        ]),
+      },
+    ],
+  });
+});
+
+it('matches titled Open Archives search rows even past the 10-record detail cap (#162)', async () => {
+  const untitled = Array.from({ length: 12 }, (_, idx) => ({
+    pid: `p-${idx}`,
+    archive_code: 'saa',
+    identifier: `id-${String(idx).padStart(2, '0')}`,
+    personname: 'Jan Six',
+    relationtype: 'Kind',
+    eventtype: 'Geboorte',
+    eventdate: { year: 1790 },
+  }));
+  const titled = [
+    {
+      pid: 'p-j1',
+      archive_code: 'saa',
+      identifier: 'titled-jonkheer',
+      personname: 'Jonkheer Jan Six',
+      relationtype: 'Kind',
+      eventtype: 'Geboorte',
+      eventdate: { year: 1790 },
+    },
+    {
+      pid: 'p-j2',
+      archive_code: 'saa',
+      identifier: 'titled-jhr',
+      personname: 'Jhr. Jan Six',
+      relationtype: 'Kind',
+      eventtype: 'Geboorte',
+      eventdate: { year: 1790 },
+    },
+    {
+      pid: 'p-j3',
+      archive_code: 'saa',
+      identifier: 'titled-paren',
+      personname: 'Jan (Jonkheer) Six',
+      relationtype: 'Kind',
+      eventtype: 'Geboorte',
+      eventdate: { year: 1790 },
+    },
+    {
+      pid: 'p-j4',
+      archive_code: 'saa',
+      identifier: 'titled-post-comma',
+      personname: 'Jan Six, Jhr.',
+      relationtype: 'Kind',
+      eventtype: 'Geboorte',
+      eventdate: { year: 1790 },
+    },
+  ];
+  mockFetch((url) => {
+    if (url.hostname === 'api.openarchieven.nl' && url.pathname.endsWith('/search.json')) {
+      return { response: { number_found: 16, docs: [...untitled, ...titled] } };
+    }
+    return new Response(null, { status: 404 });
+  });
+  const result = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Jan', last_name: 'Six', birth_date: '1790' },
+    sources: ['openarchieven'],
+    limit: 20,
+  });
+  expectParity(result);
+  const matches = (result.structuredContent as { matches: Array<Record<string, unknown>> }).matches;
+  for (const id of [
+    'saa:titled-jonkheer',
+    'saa:titled-jhr',
+    'saa:titled-paren',
+    'saa:titled-post-comma',
+  ]) {
+    const entry = matches.find((m) => m.record_id === id);
+    expect(entry, id).toMatchObject({
+      conflicts_count: 0,
+      comparison: expect.arrayContaining([
+        expect.objectContaining({ field: 'name', status: 'agrees' }),
+      ]),
+    });
+  }
+});
+
+it.each([
+  ['Gertrude Susanne', 'Six', 'Jkvr. Gertrude Susanne Six'],
+  ['Aarnoud', 'van Heemstra', 'Aarnoud baron van Heemstra'],
+  ['Anna Maria', 'van Elmpt', 'Anna Maria van Elmpt, Freule'],
+] as const)(
+  'strips noble title on Open Archives search row %s %s (%s) (#162)',
+  async (first_name, last_name, personname) => {
+    mockFetch((url) => {
+      if (url.hostname === 'api.openarchieven.nl' && url.pathname.endsWith('/search.json')) {
+        return {
+          response: {
+            number_found: 1,
+            docs: [
+              {
+                pid: 'p-1',
+                archive_code: 'rhl',
+                identifier: 'titled-row',
+                archive_org: 'Regionaal Historisch Centrum Limburg',
+                personname,
+                relationtype: 'Geregistreerde',
+                eventtype: 'Registratie',
+                eventdate: { year: 1850 },
+              },
+            ],
+          },
+        };
+      }
+      return new Response(null, { status: 404 });
+    });
+    const res = await runToolContract(matchRecordsTool, {
+      person: { first_name, last_name },
+      sources: ['openarchieven'],
+    });
+    expectParity(res);
+    expect(res.structuredContent).toMatchObject({
+      matches: [
+        {
+          institution: 'Regionaal Historisch Centrum Limburg',
+          conflicts_count: 0,
+          comparison: expect.arrayContaining([
+            expect.objectContaining({ field: 'name', record: personname, status: 'agrees' }),
+          ]),
+        },
+      ],
+    });
+  },
+);
+
+it('passes TNA_reference to archiveAliases and pairs given-only aliases with the primary surname (#157)', async () => {
+  const aliasSpy = vi.spyOn(archiveAliasesModule, 'archiveAliases');
+  vi.spyOn(mirrorProvider, 'search').mockImplementation(async ({ offset, limit }) => ({
+    source: 'uk_habitual_criminals',
+    offset,
+    limit,
+    total: 1,
+    has_more: false,
+    records: [
+      {
+        record_type: 'prison release',
+        persons: [{ name: 'Mary Ann Royce', role: 'prisoner' }],
+        details: {
+          first_name: 'Mary Ann',
+          last_name: 'Royce',
+          aliases: 'or Elizabeth',
+          TNA_reference: 'MEPO6/1',
+        },
+      },
+    ],
+  }));
+  const result = await runToolContract(matchRecordsTool, {
+    person: { first_name: 'Elizabeth', last_name: 'Royce' },
+    sources: ['uk_habitual_criminals'],
+  });
+  expectParity(result);
+  expect(aliasSpy).toHaveBeenCalledWith('uk_habitual_criminals', 'or Elizabeth', 'MEPO6/1');
+  expect(result.structuredContent).toMatchObject({
+    matches: [
+      {
+        conflicts_count: 0,
+        comparison: expect.arrayContaining([
+          expect.objectContaining({
+            field: 'name',
+            status: 'agrees',
+            record: 'Elizabeth Royce',
+            note: expect.stringContaining('Matched on a recorded alias.'),
+          }),
+        ]),
       },
     ],
   });

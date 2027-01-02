@@ -7,6 +7,7 @@ import {
   parseComparableDate,
 } from '../../src/services/genealogy/match-compare.js';
 import {
+  archiveName,
   buildStructuredName,
   compareNames,
   firstGivenAndSurname,
@@ -362,4 +363,494 @@ it('compares a known child and adds an unlisted one without a conflict', () => {
     expect(result.adds).toEqual([{ field: 'child', value: 'Theodorus van Gogh' }]);
     expect(result.conflictsCount).toBe(0);
   }
+});
+
+it('characterizes Surname, Given noble-title given names, internal/lone particles, and distinct preferred names', () => {
+  for (const raw of ['Baker, Baron', 'Baker, Graaf', 'van Dijk, Baron']) {
+    const parsed = parseFlatName(raw, 'unstructured');
+    expect(parsed?.surnames).toEqual([raw.split(',')[0]]);
+    expect(parsed?.given).toEqual([raw.split(',')[1]?.trim().toUpperCase()]);
+  }
+  expect(
+    archiveName(
+      {
+        PersonNameFirstName: 'Jan',
+        PersonNamePatronym: 'Pieters',
+        PersonNamePrefixLastName: 'Baron van',
+        PersonNameLastName: 'Heemstra',
+      },
+      'Jan Pieters Baron van Heemstra',
+    ),
+  ).toMatchObject({ given: ['JAN', 'PIETERS'], surnames: ['van Heemstra'] });
+
+  const theo = buildStructuredName({
+    first: 'Theodorus',
+    preferred: ['Theo'],
+    surnames: ['van Gogh'],
+  });
+  expect(compareNames('name', theo, parseFlatName('Theo van Gogh'))).toMatchObject({
+    status: 'agrees',
+    note: expect.stringContaining('preferred'),
+  });
+  const franklin = buildStructuredName({
+    first: 'Franklin',
+    middle: 'Delano',
+    preferred: ['Franklin', 'FDR'],
+    surnames: ['Roosevelt'],
+  });
+  expect(compareNames('name', franklin, parseFlatName('Franklin Roosevelt'))).toMatchObject({
+    status: 'agrees',
+  });
+  expect(compareNames('name', franklin, parseFlatName('Franklin Roosevelt'))?.note).toBeUndefined();
+  expect(compareNames('name', franklin, parseFlatName('FDR Roosevelt'))).toMatchObject({
+    status: 'agrees',
+    note: expect.stringContaining('preferred'),
+  });
+
+  // Internal particles, lone particle surnames, and unmarked parenthesized text keep their surnames distinct.
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Ferdinand', surnames: ['de Lesseps'] }),
+      buildStructuredName({ first: 'Ferdinand', surnames: ['VRIES DE'] }),
+    )?.status,
+  ).toBe('conflicts');
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Henri', surnames: ['DEL'] }),
+      buildStructuredName({ first: 'Henri', surnames: ['DEL'] }),
+    )?.status,
+  ).toBe('agrees');
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Alexandre', surnames: ['Abel de Pujol'] }),
+      buildStructuredName({ first: 'Alexandre', surnames: ['ABEL DE PUJOL'] }),
+    )?.status,
+  ).toBe('agrees');
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Jan', surnames: ['Jonkheer'] }),
+      buildStructuredName({ first: 'Jan', surnames: ['Six (Jonkheer)'] }),
+    )?.status,
+  ).toBe('conflicts');
+});
+
+it('stores preferred names as whole sequences and drops leading prefixes of given (#159)', () => {
+  const mother = buildStructuredName({
+    first: 'Anna Cornelia',
+    preferred: ['Anna Cornelia'],
+    surnames: ['Carbentus', 'van Gogh'],
+  });
+  expect(mother?.preferred).toBeUndefined();
+  expect(compareNames('mother', mother, parseFlatName('Cornelia Carbentus'))).toMatchObject({
+    status: 'conflicts',
+    note: 'Given names differ.',
+  });
+  expect(compareNames('mother', mother, parseFlatName('Anna Carbentus'))?.status).toBe('agrees');
+
+  const vincent = buildStructuredName({
+    first: 'Vincent Willem',
+    preferred: ['Vincent Willem'],
+    surnames: ['van Gogh'],
+  });
+  expect(compareNames('name', vincent, parseFlatName('Willem van Gogh'))?.status).toBe('conflicts');
+
+  const fdr = buildStructuredName({
+    first: 'Franklin',
+    middle: 'Delano',
+    preferred: ['Franklin', 'FDR'],
+    surnames: ['Roosevelt'],
+  });
+  expect(fdr?.preferred).toEqual([['FDR']]);
+  expect(compareNames('name', fdr, parseFlatName('Franklin James Roosevelt'))?.status).toBe(
+    'conflicts',
+  );
+  expect(compareNames('name', fdr, parseFlatName('Franklin Roosevelt'))?.note).toBeUndefined();
+  expect(compareNames('name', fdr, parseFlatName('FDR Roosevelt'))).toMatchObject({
+    status: 'agrees',
+    note: expect.stringContaining('preferred'),
+  });
+
+  const annaHalsted = buildStructuredName({
+    first: 'Anna',
+    middle: 'Eleanor',
+    preferred: ['Anna'],
+    surnames: ['Roosevelt', 'Halsted'],
+  });
+  expect(compareNames('child', annaHalsted, parseFlatName('Anna Marie Roosevelt'))?.status).toBe(
+    'conflicts',
+  );
+
+  const eleanor = buildStructuredName({
+    first: 'Anna',
+    middle: 'Eleanor',
+    preferred: ['Eleanor'],
+    surnames: ['Roosevelt'],
+  });
+  expect(eleanor?.preferred).toEqual([['ELEANOR']]);
+  expect(compareNames('spouse', eleanor, parseFlatName('Eleanor Roosevelt'))).toMatchObject({
+    status: 'agrees',
+    note: expect.stringContaining('preferred'),
+  });
+
+  // Multi-word nicknames compare as whole token sequences rather than matching lone later words.
+  const multiNick = buildStructuredName({
+    first: 'Margaret',
+    preferred: ['Mary Ann'],
+    surnames: ['Smith'],
+  });
+  expect(multiNick?.preferred).toEqual([['MARY', 'ANN']]);
+  expect(compareNames('name', multiNick, parseFlatName('Ann Smith'))?.status).toBe('conflicts');
+  expect(compareNames('name', multiNick, parseFlatName('Mary Jane Smith'))?.status).toBe(
+    'conflicts',
+  );
+  expect(compareNames('name', multiNick, parseFlatName('Mary Ann Smith'))).toMatchObject({
+    status: 'agrees',
+    note: expect.stringContaining('preferred'),
+  });
+  expect(compareNames('name', parseFlatName('Mary Ann Smith'), multiNick)).toMatchObject({
+    status: 'agrees',
+    note: expect.stringContaining('preferred'),
+  });
+
+  // Distinct short preferred names and nicknames remain intact.
+  const wil = buildStructuredName({
+    first: 'Willemina Jacoba',
+    preferred: ['Wil'],
+    surnames: ['van Gogh'],
+  });
+  expect(compareNames('name', wil, parseFlatName('Wil van Gogh'))?.status).toBe('agrees');
+  const cor = buildStructuredName({
+    first: 'Cornelis Vincent',
+    preferred: ['Cornelis Vincent', 'Cor'],
+    surnames: ['van Gogh'],
+  });
+  expect(compareNames('name', cor, parseFlatName('Cor van Gogh'))?.status).toBe('agrees');
+  expect(compareNames('name', cor, parseFlatName('Vincent van Gogh'))?.status).toBe('conflicts');
+});
+
+it.each([
+  ['Ferdinand', 'de Lesseps', 'LESSEPS DE'],
+  ['François', 'de La Rochefoucauld', 'LA ROCHEFOUCAULD DE'],
+  ['Michel', "de l'Hôpital", "L'HOPITAL DE"],
+  ['Jules', 'de Carsalade du Pont', 'CARSALADE DU PONT DE'],
+  ['Henri', "d'Abadie", "ABADIE D'"],
+  ['Jean', "d'Abadie de Nodrest", "ABADIE DE NODREST D'"],
+  ['Jean', "l'Abbé Dedoue", "ABBE DEDOUE L'"],
+  ['Karl', 'von der Heyden', 'DER HEYDEN VON'],
+  ['Hendrik', 'van Berkem', 'BERKEM VAN'],
+  ['Johann', 'von Ewald', 'EWALD VON'],
+  ['Baltzar', 'von Platen', 'Platen, von'],
+  ['Johan Gustaf', 'af Acrel', 'Acrel, af'],
+  ['Johan Gustaf', 'av Acrel', 'Acrel, av'],
+  ['Frédéric', 'de Coninch', 'Coninch, de'],
+  ['Pieter', 'van der Meulen', 'Meulen, van der'],
+  ['Jan', 'van Eijck', 'Eijck,van'],
+  ['Karl', 'von dem Borne', 'Borne, von dem'],
+  ['Berndt', 'von Stackelberg', 'Stackelberg von'],
+  ['Karl', 'af Hällström', 'Hällström, Af'],
+  ['Jakob', 'af Forselles', 'Forselles Af'],
+  ['Ivan', 'de Labinsky', 'Labinsky De'],
+  ['Alois', 'von und zu Liechtenstein', 'Liechtenstein, von und zu'],
+  ['Louis', "de l'Isle", "Isle, de l'"],
+] as const)(
+  'normalizes trailing particle surname %s (%s vs %s) without altering printed text (#160)',
+  (first, normalSurname, invertedSurname) => {
+    const printed = `${first} ${invertedSurname}`;
+    const subject = buildStructuredName({ first, surnames: [normalSurname] });
+    const record = buildStructuredName({ first, surnames: [invertedSurname], raw: printed });
+    const result = compareNames('name', subject, record);
+    expect(result).toMatchObject({
+      status: 'agrees',
+      record: printed,
+    });
+    expect(result?.note).toBeUndefined();
+  },
+);
+
+it.each([
+  ['Paavo', 'Karhos (ent. Krohin)', 'Karhos', 'Krohin', 'Korhonen'],
+  ['Laura', 'Aaltonen (o.s. Viljander)', 'Aaltonen', 'Viljander', 'Niemi'],
+  ['Laura', 'Aaltonen (o. s. Viljander)', 'Aaltonen', 'Viljander', 'Niemi'],
+  ['Euphrosyne', 'Abrahamson (f. Leman)', 'Abrahamson', 'Leman', 'Lind'],
+  ['Ida', 'Falkman (g. Rabenius)', 'Falkman', 'Rabenius', 'Berg'],
+  ['Marie', 'Curie (née Skłodowska)', 'Curie', 'Skłodowska', 'Sklod'],
+  ['Marie', 'Curie (ne\u0301e Skłodowska)', 'Curie', 'Skłodowska', 'Sklod'],
+  ['Jane', 'Smith (nee Jones)', 'Smith', 'Jones', 'Brown'],
+  ['Anna', 'Müller (geb. Schmidt)', 'Müller', 'Schmidt', 'Weber'],
+  ['Eva Sophie', 'Fersen, von (g. Piper)', 'von Fersen', 'Piper', 'Bonde'],
+  ['Melchior', 'Schlangenfeldt, von (genannt Degingk)', 'von Schlangenfeldt', 'Degingk', 'Platen'],
+  ['Gustaf', 'De la Brache (egentligen Magnusson)', 'De la Brache', 'Magnusson', 'Svensson'],
+  ['Anna', 'Lind (f. Platen, von)', 'Lind', 'von Platen', 'Ek'],
+] as const)(
+  'matches primary and marked parenthesized alternate surname %s (%s) (#160)',
+  (first, recordedSurname, primary, alternate, unrelated) => {
+    const printed = `${first} ${recordedSurname}`;
+    const record = buildStructuredName({ first, surnames: [recordedSurname], raw: printed });
+
+    const primaryMatch = compareNames(
+      'name',
+      buildStructuredName({ first, surnames: [primary] }),
+      record,
+    );
+    expect(primaryMatch).toMatchObject({ status: 'agrees', record: printed });
+    expect(primaryMatch?.note).toBeUndefined();
+
+    const altMatch = compareNames(
+      'name',
+      buildStructuredName({ first, surnames: [alternate] }),
+      record,
+    );
+    expect(altMatch).toMatchObject({
+      status: 'agrees',
+      record: printed,
+      note: expect.stringContaining('former or variant surname'),
+    });
+
+    expect(
+      compareNames('name', buildStructuredName({ first, surnames: [unrelated] }), record)?.status,
+    ).toBe('conflicts');
+  },
+);
+
+it('guards against false surname reordering, lone/internal particles, and unmarked parens (#160)', () => {
+  // Multiple parenthesized clauses and semicolon-separated clauses both extract.
+  const multi = buildStructuredName({
+    first: 'Anna',
+    surnames: ['Smith (f. Jones) (g. Brown)'],
+    raw: 'Anna Smith (f. Jones) (g. Brown)',
+  });
+  expect(
+    compareNames('name', buildStructuredName({ first: 'Anna', surnames: ['Jones'] }), multi),
+  ).toMatchObject({ status: 'agrees', note: expect.stringContaining('former or variant surname') });
+  expect(
+    compareNames('name', buildStructuredName({ first: 'Anna', surnames: ['Brown'] }), multi),
+  ).toMatchObject({ status: 'agrees', note: expect.stringContaining('former or variant surname') });
+
+  const semi = buildStructuredName({
+    first: 'Anna',
+    surnames: ['Smith (f. Jones; g. Brown)'],
+    raw: 'Anna Smith (f. Jones; g. Brown)',
+  });
+  expect(
+    compareNames('name', buildStructuredName({ first: 'Anna', surnames: ['Brown'] }), semi)?.status,
+  ).toBe('agrees');
+
+  // Internal particles are never moved to the front.
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Alexandre', surnames: ['de Pujol Abel'] }),
+      buildStructuredName({ first: 'Alexandre', surnames: ['ABEL DE PUJOL'] }),
+    )?.status,
+  ).toBe('conflicts');
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Louis', surnames: ['af Vega Palander'] }),
+      buildStructuredName({ first: 'Louis', surnames: ['Palander af Vega'] }),
+    )?.status,
+  ).toBe('conflicts');
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Carl', surnames: ['af Boije Gennäs'] }),
+      buildStructuredName({ first: 'Carl', surnames: ['Boije af Gennäs'] }),
+    )?.status,
+  ).toBe('conflicts');
+
+  // All-particle strings and bare single-letter initials (without apostrophe) are never reordered.
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Jean', surnames: ['LA DE'] }),
+      buildStructuredName({ first: 'Jean', surnames: ['DE LA'] }),
+    )?.status,
+  ).toBe('conflicts');
+  expect(
+    buildStructuredName({ first: 'Ingeborg', surnames: ['Ingeborg C C F L'] })?.surnames,
+  ).toEqual(['Ingeborg C C F L']);
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Jan', surnames: ['Jones'] }),
+      buildStructuredName({ first: 'Jan', surnames: ['Smith (f Jones)'] }),
+    )?.status,
+  ).toBe('conflicts');
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Jan', surnames: ['unknown'] }),
+      buildStructuredName({ first: 'Jan', surnames: ['Smith (unknown)'] }),
+    )?.status,
+  ).toBe('conflicts');
+
+  // Alternate surname note also survives when given name is absent on one side.
+  const noGiven = buildStructuredName({
+    surnames: ['Karhos (ent. Krohin)'],
+    raw: 'Karhos (ent. Krohin)',
+  });
+  expect(
+    compareNames('name', buildStructuredName({ first: 'Paavo', surnames: ['Krohin'] }), noGiven),
+  ).toMatchObject({
+    status: 'agrees',
+    note: expect.stringContaining('former or variant surname'),
+  });
+
+  // Malformed parentheses, empty marker clauses, digit-bearing date notes (f. 1850 / geb. 1885), and degenerate particle tokens stay safe.
+  for (const weird of [
+    'Smith ()',
+    'Smith (ent.)',
+    'Smith (o.s. )',
+    'Smith (ent. Krohin',
+    'Anderson (f. 1850)',
+    'Müller (geb. 1885)',
+    'Lind (g. 12/5 1850)',
+    'Platen,',
+    ', von',
+    'van, der',
+  ]) {
+    const parsed = buildStructuredName({ first: 'Jan', surnames: [weird] });
+    expect(parsed?.alternateSurnames, weird).toBeUndefined();
+  }
+  expect(
+    compareNames(
+      'name',
+      buildStructuredName({ first: 'Jan', surnames: ['Anderson (f. 1850)'] }),
+      buildStructuredName({ first: 'Jan', surnames: ['Johansson (f. 1850)'] }),
+    )?.status,
+  ).toBe('conflicts');
+  expect(buildStructuredName({ first: 'Anna', surnames: ['Lind (f.d. Johansson)'] })).toMatchObject(
+    {
+      surnames: ['Lind'],
+      alternateSurnames: ['Johansson'],
+    },
+  );
+  expect(parseFlatName('Jan , , Jonkheer')).toMatchObject({ surnames: ['Jan'] });
+});
+
+it('strips post-comma noble titles on full unstructured names and archiveName PersonNameLastName (#162)', () => {
+  for (const title of [
+    'Baron',
+    'Barones',
+    'Baronesse',
+    'Baroness',
+    'Jonkheer',
+    'Jonkvrouw',
+    'Jhr.',
+    'Jkvr.',
+    'Freule',
+    'Graaf',
+    'Gravin',
+  ]) {
+    expect(parseFlatName(`Jan Six, ${title}`)).toMatchObject({
+      raw: `Jan Six, ${title}`,
+      given: ['JAN'],
+      surnames: ['Six'],
+    });
+  }
+  expect(parseFlatName('Jan van Lennep, Jonkheer')).toMatchObject({
+    raw: 'Jan van Lennep, Jonkheer',
+    given: ['JAN'],
+    surnames: ['van Lennep'],
+  });
+  expect(parseFlatName('Anna Maria van Elmpt, Freule')).toMatchObject({
+    raw: 'Anna Maria van Elmpt, Freule',
+    given: ['ANNA', 'MARIA'],
+    surnames: ['van Elmpt'],
+  });
+  expect(parseFlatName('Jan Six,Jonkheer')).toMatchObject({
+    given: ['JAN'],
+    surnames: ['Six'],
+  });
+  expect(parseFlatName('Jan Six , Jonkheer')).toMatchObject({
+    given: ['JAN'],
+    surnames: ['Six'],
+  });
+  expect(parseFlatName('van Lennep, Jan, Jonkheer')).toMatchObject({
+    given: ['JAN'],
+    surnames: ['van Lennep'],
+  });
+
+  // Preserve Surname, Given when fewer than two words precede the comma or a surname particle leads.
+  expect(parseFlatName('Baker, Baron')).toMatchObject({ given: ['BARON'], surnames: ['Baker'] });
+  expect(parseFlatName('Baker , Baron')).toMatchObject({ given: ['BARON'], surnames: ['Baker'] });
+  expect(parseFlatName('Baker, Graaf')).toMatchObject({ given: ['GRAAF'], surnames: ['Baker'] });
+  expect(parseFlatName('van Dijk, Baron')).toMatchObject({
+    given: ['BARON'],
+    surnames: ['van Dijk'],
+  });
+  expect(parseFlatName("in 't Veld, Baron")).toMatchObject({
+    given: ['BARON'],
+    surnames: ["in 't Veld"],
+  });
+  expect(parseFlatName('Smith Jones, Baron', 'index')).toMatchObject({
+    given: ['BARON'],
+    surnames: ['Smith Jones'],
+  });
+
+  // Open Archives full records can carry `, Freule` inside PersonNameLastName.
+  expect(
+    archiveName(
+      {
+        PersonNameFirstName: 'Anna Maria',
+        PersonNamePrefixLastName: 'van',
+        PersonNameLastName: 'Elmpt, Freule',
+      },
+      'Anna Maria van Elmpt, Freule',
+    ),
+  ).toMatchObject({
+    raw: 'Anna Maria van Elmpt, Freule',
+    given: ['ANNA', 'MARIA'],
+    surnames: ['van Elmpt'],
+  });
+});
+
+it('combines preferred-name prefix filtering, trailing particles, marked alternates, and noble titles (#159/#160/#162)', () => {
+  const archive = archiveName(
+    {
+      PersonNameFirstName: 'Jhr. Eva Sophie',
+      PersonNameLastName: 'Fersen, von (g. Piper), Freule',
+    },
+    'Jhr. Eva Sophie Fersen, von (g. Piper), Freule',
+  );
+  expect(archive).toMatchObject({
+    raw: 'Jhr. Eva Sophie Fersen, von (g. Piper), Freule',
+    given: ['EVA', 'SOPHIE'],
+    surnames: ['von Fersen'],
+    alternateSurnames: ['Piper'],
+  });
+
+  const repeatedRealName = buildStructuredName({
+    first: 'Eva Sophie',
+    preferred: ['Eva Sophie'],
+    surnames: ['von Fersen'],
+  });
+  expect(compareNames('name', repeatedRealName, archive)).toMatchObject({ status: 'agrees' });
+
+  const loneSecondGiven = buildStructuredName({
+    first: 'Sophie',
+    surnames: ['von Fersen'],
+  });
+  expect(compareNames('name', repeatedRealName, loneSecondGiven)?.status).toBe('conflicts');
+
+  const distinctPreferred = buildStructuredName({
+    first: 'Eva Sophie',
+    preferred: ['Fia'],
+    surnames: ['Piper'],
+  });
+  const archiveFia = archiveName(
+    {
+      PersonNameFirstName: 'Freule Fia',
+      PersonNameLastName: 'Fersen, von (g. Piper), Freule',
+    },
+    'Freule Fia Fersen, von (g. Piper), Freule',
+  );
+  expect(compareNames('name', distinctPreferred, archiveFia)).toMatchObject({
+    status: 'agrees',
+    note: 'Matched on recorded preferred or alternate given name. Matched on recorded former or variant surname.',
+  });
 });

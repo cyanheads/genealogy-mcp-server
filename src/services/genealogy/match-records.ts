@@ -146,7 +146,7 @@ export const matchRecordsInput = z.object({
     .min(1)
     .optional()
     .describe(
-      'Filter Open Archives by event and other sources by group. Birth includes baptisms, marriage includes divorces, death includes burials, and court includes prison records. For Open Archives, other selects remaining registrations and unclassified events.',
+      'Filter Open Archives by event and other sources by group (including census for population schedules). Birth includes baptisms, marriage includes divorces, death includes burials, and court includes prison records. For Open Archives, other selects remaining registrations and unclassified events.',
     ),
   sources: z
     .array(z.enum(recordSourceIds))
@@ -995,6 +995,7 @@ function indexName(source: string, role: string | undefined, name: string) {
   if (source === 'se_births' && role === 'child' && !name.includes(',')) {
     return buildStructuredName({ first: name });
   }
+  if (source === 'openarchieven') return parseFlatName(name, 'unstructured');
   return parseFlatName(name, 'index');
 }
 
@@ -1240,9 +1241,13 @@ function compareIndexRow(
       (sourceDesc.id === 'fr_leonore' || Object.hasOwn(panopticon, sourceDesc.id)) &&
       outcome.comparison.some((field) => field.field === 'name' && field.status === 'conflicts')
     ) {
-      for (const alias of archiveAliases(sourceDesc.id, aliases)) {
-        const name = buildStructuredName({ first: alias.first || first, surnames: [alias.last] });
-        if (!name?.surnames.length || !name.given.length) continue;
+      for (const alias of archiveAliases(sourceDesc.id, aliases, detailString('TNA_reference'))) {
+        const name = buildStructuredName({
+          first: alias.first || first,
+          surnames: [alias.last || last],
+        });
+        if ((!name?.surnames.length && !name?.alternateSurnames?.length) || !name.given.length)
+          continue;
         const alternative = compareSubjectWithRecord(subject.facts, { ...facts, name });
         const comparison = alternative.comparison.find((field) => field.field === 'name');
         if (comparison?.status !== 'agrees') continue;
@@ -1259,7 +1264,7 @@ function compareIndexRow(
   const scanUrl = detailString('digitized_volume') ?? detailString('scan_url');
   const institution =
     detailString('institution') ??
-    detailString('archive') ??
+    (sourceDesc.id === 'se_sbl' ? undefined : detailString('archive')) ??
     detailString('publisher') ??
     sourceDesc.publisher;
   const archiveCode =
